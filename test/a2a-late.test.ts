@@ -54,7 +54,10 @@ describe("waking a thread", () => {
     await s.stop();
     expect(onWake).toHaveBeenCalledTimes(1);
     expect(onWake).toHaveBeenCalledWith(expect.objectContaining({ key: "b", thread, data: { n: 1 } }));
-    expect((await s.replies())[0]).toMatchObject({ target: { kind: "slack", team: "T1", channel: "C1", threadTs: "1.1" }, body: { text: "done", metadata: { event_type: "moose_relayed", event_payload: { from: "demo" } } } });
+    expect((await s.replies())[0]).toMatchObject({
+      target: { kind: "slack", team: "T1", channel: "C1", threadTs: "1.1" },
+      body: { text: "done", metadata: { event_type: "moose_relayed", event_payload: { from: "demo" } } },
+    });
   });
 
   it("is tried again after a failure, and posts nothing for undefined", async () => {
@@ -143,7 +146,14 @@ describe.skipIf(!admin)("late answers on PostgreSQL", () => {
   function options(get: () => Promise<A2aState>) {
     const cfg = a2aSchema.parse({ agents: { storage: { displayName: "Storage agent", description: "d", url: "https://a.example.com/" } } }).agents.storage!;
     const client = { get: vi.fn(get), cancel: vi.fn(async () => {}), send: async () => Promise.reject(new Error("unused")) };
-    const o: LateOptions = { db, tasks, sessions: createWaker({ extension: "a2a", inbox: new PgInbox() }), agents: new Map([["storage", { name: "storage", cfg, client }]]), count: () => {}, log: quiet };
+    const o: LateOptions = {
+      db,
+      tasks,
+      sessions: createWaker({ extension: "a2a", inbox: new PgInbox() }),
+      agents: new Map([["storage", { name: "storage", cfg, client }]]),
+      count: () => {},
+      log: quiet,
+    };
     return { o, client };
   }
   const add = async (agent = "storage") => {
@@ -176,7 +186,17 @@ describe.skipIf(!admin)("late answers on PostgreSQL", () => {
     expect(client.get).toHaveBeenCalledTimes(2);
 
     const worker = new InboxWorker({ db, inbox: new PgInbox(), holder: "pod", log: quiet, settleMs: 0, concurrency: 1, pollMs: 10 });
-    worker.handle(wakeKind("a2a"), wakeHandler({ extension: "a2a", onWake: async (w) => lateText(w.data as unknown as LateAnswer), outbox: new PgReplyOutbox(), sessions: new PgSessions(), goOn: async () => {}, team: async () => "T1" }));
+    worker.handle(
+      wakeKind("a2a"),
+      wakeHandler({
+        extension: "a2a",
+        onWake: async (w) => lateText(w.data as unknown as LateAnswer),
+        outbox: new PgReplyOutbox(),
+        sessions: new PgSessions(),
+        goOn: async () => {},
+        team: async () => "T1",
+      }),
+    );
     worker.start();
     await vi.waitFor(async () => expect(await rows("SELECT body FROM reply_outbox")).toHaveLength(1), 5000);
     await worker.drain(1000);
@@ -210,8 +230,20 @@ describe.skipIf(!admin)("late answers on PostgreSQL", () => {
     }).listen(0, "127.0.0.1");
     await new Promise((r) => server.once("listening", r));
     const cfg = (lateAnswers: boolean) =>
-      loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "s", DATABASE_URL: "postgres://u:p@h/d", MOOSE_CONFIG: "c" }, () => JSON.stringify({ database: { urlFromEnv: "DATABASE_URL" }, a2a: { agents: { storage: { displayName: "Storage agent", description: "d", url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, timeoutSec: 60, lateAnswers } } } }));
-    const parts = (late: boolean) => createA2a({ cfg: cfg(late), db, sessions: createWaker({ extension: "a2a", inbox: new PgInbox() }), log: pino({ level: "silent" }), clock: { now: () => Date.now() + skipped, sleep: async (ms) => void (skipped += ms) } })!;
+      loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "s", DATABASE_URL: "postgres://u:p@h/d", MOOSE_CONFIG: "c" }, () =>
+        JSON.stringify({
+          database: { urlFromEnv: "DATABASE_URL" },
+          a2a: { agents: { storage: { displayName: "Storage agent", description: "d", url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`, timeoutSec: 60, lateAnswers } } },
+        }),
+      );
+    const parts = (late: boolean) =>
+      createA2a({
+        cfg: cfg(late),
+        db,
+        sessions: createWaker({ extension: "a2a", inbox: new PgInbox() }),
+        log: pino({ level: "silent" }),
+        clock: { now: () => Date.now() + skipped, sleep: async (ms) => void (skipped += ms) },
+      })!;
     const on = parts(true);
     try {
       const run = await on.peers!.consult.forRun({ place: { source: "slack", channel: "C1", user: "U1", lang: "en", thread } });

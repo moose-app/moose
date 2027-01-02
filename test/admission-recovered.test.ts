@@ -15,7 +15,8 @@ const telemetry = startTelemetry({ exporter })!;
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a", LLM_MODEL: "m1" };
 const cfgOf = (admission: string) =>
-  loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`).admission;
+  loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`)
+    .admission;
 const log = { info: () => {}, warn: () => {} } as never;
 const history = { flappingGroups: async () => undefined, firingOnCluster: async () => undefined } as never;
 
@@ -29,7 +30,11 @@ const points = (...values: string[]): Series[] => [{ metric: {}, values: values.
 
 const request = (edit: (r: AdmissionRequest) => void = () => {}): AdmissionRequest => {
   const r = AdmissionRequest.parse(JSON.parse(readFileSync(new URL("./fixtures/admission/single-admit.request.json", import.meta.url), "utf8")));
-  const out: AdmissionRequest = { ...r, alert: { ...r.alert, name: "Rule", priority: 3, promql: PROMQL, threshold: { operator: ">", value: 10 } }, groups: [{ ...r.groups[0]!, labels: {}, value: 20 }] };
+  const out: AdmissionRequest = {
+    ...r,
+    alert: { ...r.alert, name: "Rule", priority: 3, promql: PROMQL, threshold: { operator: ">", value: 10 } },
+    groups: [{ ...r.groups[0]!, labels: {}, value: 20 }],
+  };
   edit(out);
   return out;
 };
@@ -56,7 +61,10 @@ function build(answer: (promql: string) => Series[] | undefined = () => points("
       exporter.reset();
       const out = await handle(async () => req);
       await telemetry.flush();
-      const events = exporter.getFinishedSpans().flatMap((s) => s.events).filter((e) => e.name === "admission.evidence");
+      const events = exporter
+        .getFinishedSpans()
+        .flatMap((s) => s.events)
+        .filter((e) => e.name === "admission.evidence");
       return { results: out.results, evidence: events.map((e) => String(e.attributes?.evidence)).join(" ") };
     },
   };

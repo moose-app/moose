@@ -59,7 +59,11 @@ describe("superviseSocket", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(client.starts).toBe(5);
     expect(onFatal).not.toHaveBeenCalled();
-    expect(states().filter(([, st]) => st === "reconnecting").every(([lvl]) => lvl === "warn")).toBe(true);
+    expect(
+      states()
+        .filter(([, st]) => st === "reconnecting")
+        .every(([lvl]) => lvl === "warn"),
+    ).toBe(true);
     expect(states().at(-1)).toEqual(["info", "connected"]);
   });
 

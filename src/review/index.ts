@@ -147,7 +147,13 @@ export function createReview(o: ReviewOptions) {
   /** Whether the host a job was queued for is still the project's: otherwise nothing of it may be read or posted. */
   const hosted = (spec: Pick<ReviewJobSpec, "provider" | "project">) => (spec.provider === "github" ? onGithub(spec.project) : !onGithub(spec.project) && !!o.gitlabUrl);
   /** A notice of Moose's own (never a model's text) in the host's words. */
-  const wording = (project: string, text: string) => (onGithub(project) ? text.replace(/merge request/g, "pull request").replace(/\bMR\b/g, "PR").replace(/GitLab/g, "GitHub") : text);
+  const wording = (project: string, text: string) =>
+    onGithub(project)
+      ? text
+          .replace(/merge request/g, "pull request")
+          .replace(/\bMR\b/g, "PR")
+          .replace(/GitLab/g, "GitHub")
+      : text;
   const projects = projectList(cfg.projects, o.spelled);
   const counts = { posted: 0, resolved: 0, shadow: 0, discarded: 0, failed: 0, useful: 0, false_positive: 0 };
   const improveCounts = { posted: 0, refused: 0, failed: 0, not_posted: 0 };
@@ -204,8 +210,7 @@ export function createReview(o: ReviewOptions) {
     ...at,
   });
 
-  const say = (tx: Tx, key: string, r: Review, body: GitlabBody, at: Partial<GitlabTarget> = {}) =>
-    o.outbox.add(tx, { idempotencyKey: key, sessionId: r.sessionId, target: target(r, at), body });
+  const say = (tx: Tx, key: string, r: Review, body: GitlabBody, at: Partial<GitlabTarget> = {}) => o.outbox.add(tx, { idempotencyKey: key, sessionId: r.sessionId, target: target(r, at), body });
 
   // ---- The summary comment's status line, while a run goes and when it posts nothing ----
 
@@ -366,12 +371,16 @@ export function createReview(o: ReviewOptions) {
     return db.transaction(async (tx) => {
       const { sessionId, all, seen } = await runs(tx);
       if (seen) return accepted;
-      if (!(await o.mayWrite(tx))) return refuse("Writes are stopped or frozen, so I am not looking for suggestions. Ask again afterwards.", "当前写操作已停止或冻结，暂不接受 `improve`。解除后请再试。");
+      if (!(await o.mayWrite(tx)))
+        return refuse("Writes are stopped or frozen, so I am not looking for suggestions. Ask again afterwards.", "当前写操作已停止或冻结，暂不接受 `improve`。解除后请再试。");
       const running = all.find((j) => j.kind === "review" && going(j));
       if (running) {
         return improvement(running)
           ? refuse("I am already looking for suggestions on this merge request. Ask again after it.", "这个 MR 上已有一个 `improve` 在进行，请等它结束后再试。")
-          : refuse("A review of this merge request is running; its comments carry the fixes it finds. Ask `improve` again after it.", "这个 MR 正在评审，可一键应用的修改会在评审评论中给出。评审结束后再试 `improve`。");
+          : refuse(
+              "A review of this merge request is running; its comments carry the fixes it finds. Ask `improve` again after it.",
+              "这个 MR 正在评审，可一键应用的修改会在评审评论中给出。评审结束后再试 `improve`。",
+            );
       }
       const job = await jobs.enqueue(tx, { idempotencyKey: `${note}${lang}:${c.discussion.id}`, sessionId, kind: "review", spec });
       log.info({ project, iid: c.iid, jobId: job.id, command: "improve" }, "command queued");
@@ -521,23 +530,45 @@ export function createReview(o: ReviewOptions) {
     return [
       zh ? `**代码评审** \`${r.headSha.slice(0, 8)}\`` : `**Code review** of \`${r.headSha.slice(0, 8)}\``,
       none
-        ? zh ? "没有发现值得提出的问题。" : "No issues worth raising."
-        : zh ? `新增评论 ${n.inline} 条，之前的 ${n.open} 条仍未解决。` : `New comments: ${n.inline}. Earlier ones still open: ${n.open}.`,
+        ? zh
+          ? "没有发现值得提出的问题。"
+          : "No issues worth raising."
+        : zh
+          ? `新增评论 ${n.inline} 条，之前的 ${n.open} 条仍未解决。`
+          : `New comments: ${n.inline}. Earlier ones still open: ${n.open}.`,
       // On GitHub the comment is only marked: resolving its thread would need more than Moose may have.
-      !n.resolved ? ""
-        : onGithub(r.project) ? (zh ? `${n.resolved} 条评论对应的代码已修改，已标注为已修复（讨论串未解决）。` : `Marked as fixed: ${n.resolved} (their threads stay open).`)
-        : zh ? `${n.resolved} 条评论对应的代码已修改，已标为解决。` : `Resolved as fixed: ${n.resolved}.`,
+      !n.resolved
+        ? ""
+        : onGithub(r.project)
+          ? zh
+            ? `${n.resolved} 条评论对应的代码已修改，已标注为已修复（讨论串未解决）。`
+            : `Marked as fixed: ${n.resolved} (their threads stay open).`
+          : zh
+            ? `${n.resolved} 条评论对应的代码已修改，已标为解决。`
+            : `Resolved as fixed: ${n.resolved}.`,
       partial ? (zh ? "本次评审不完整：部分文件或部分意见缺失。" : "This review is incomplete: some files or findings are missing.") : "",
       list(
         zh ? "其他问题（未单独评论）：" : "Also found, not commented on the line:",
-        n.listed.slice(0, MAX_LISTED).map((l) => `\`${l.path.replace(/`/g, "").replace(/\s+/g, " ").replaceAll("<!--", "<!\u200B--")}:${l.finding.start_line}\` ${oneLine(l.finding.issue_header)}: ${oneLine(l.finding.issue_content, 300)}`),
+        n.listed
+          .slice(0, MAX_LISTED)
+          .map(
+            (l) =>
+              `\`${l.path.replace(/`/g, "").replace(/\s+/g, " ").replaceAll("<!--", "<!\u200B--")}:${l.finding.start_line}\` ${oneLine(l.finding.issue_header)}: ${oneLine(l.finding.issue_content, 300)}`,
+          ),
       ),
-      list(zh ? "影响范围：" : "Services touched:", r.refs.services.map((s) => `${oneLine(s.name)} (${oneLine(s.team)})`)),
-      list(zh ? "相关历史事故：" : "Past incidents:", r.refs.incidents.map((i) => `${oneLine(i.title, 200)}: ${i.url}`)),
-      list(zh ? "可能相关的工单：" : "Possibly related tickets:", r.refs.tickets.map((t) => `${t.key} ${oneLine(t.summary, 200)}: ${t.url}`)),
-      n.inline || n.open
-        ? zh ? "在评论下 @ 我并回复“有用”或“误报”，可以帮助改进评审。" : "To rate a comment, mention me in its thread with `useful` or `false-positive`."
-        : "",
+      list(
+        zh ? "影响范围：" : "Services touched:",
+        r.refs.services.map((s) => `${oneLine(s.name)} (${oneLine(s.team)})`),
+      ),
+      list(
+        zh ? "相关历史事故：" : "Past incidents:",
+        r.refs.incidents.map((i) => `${oneLine(i.title, 200)}: ${i.url}`),
+      ),
+      list(
+        zh ? "可能相关的工单：" : "Possibly related tickets:",
+        r.refs.tickets.map((t) => `${t.key} ${oneLine(t.summary, 200)}: ${t.url}`),
+      ),
+      n.inline || n.open ? (zh ? "在评论下 @ 我并回复“有用”或“误报”，可以帮助改进评审。" : "To rate a comment, mention me in its thread with `useful` or `false-positive`.") : "",
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -552,7 +583,13 @@ export function createReview(o: ReviewOptions) {
     const url = github ? o.github?.webUrl : o.gitlabUrl;
     const key = url && (github ? sessionKey.githubPr : sessionKey.gitlabMr)(new URL(url).host, spec.project, spec.iid);
     const sessionId = key ? (await o.sessions.resolve(tx, key)).sessionId : job.sessionId;
-    await o.outbox.add(tx, { idempotencyKey: `review-skip:${job.id}`, sessionId, target: target({ project: spec.project, mrIid: spec.iid }, {}, github), body: {}, skip: "the repository is no longer configured" });
+    await o.outbox.add(tx, {
+      idempotencyKey: `review-skip:${job.id}`,
+      sessionId,
+      target: target({ project: spec.project, mrIid: spec.iid }, {}, github),
+      body: {},
+      skip: "the repository is no longer configured",
+    });
     const review = await getReview(tx, spec.project, spec.iid);
     if (review?.jobId === job.id && review.askers.length) await putReview(tx, { ...review, askers: [] });
     if (improvement(job)) improveCounts.not_posted++;
@@ -631,10 +668,21 @@ export function createReview(o: ReviewOptions) {
   const speaking = (earlier: StoredFinding[], discussions: Map<string, GitlabDiscussion>) =>
     earlier.filter((e) => e.state === "posted" || e.state === "resolved" || (e.state === "fixed" && discussions.get(e.id)?.notes[0]?.resolved === false));
 
-  async function postInline(tx: Tx, r: Pick<Review, "project" | "mrIid" | "headSha" | "sessionId">, inline: (Candidate & { at: Anchor })[], files: Map<string, FileDiff>, refs: Parameters<typeof position>[2]) {
+  async function postInline(
+    tx: Tx,
+    r: Pick<Review, "project" | "mrIid" | "headSha" | "sessionId">,
+    inline: (Candidate & { at: Anchor })[],
+    files: Map<string, FileDiff>,
+    refs: Parameters<typeof position>[2],
+  ) {
     for (const c of inline) {
       const id = await addFinding(tx, r, stored(c, "posted"));
-      await o.outbox.add(tx, { idempotencyKey: `review:${id}`, sessionId: r.sessionId, target: target(r, { position: position(files.get(c.path)!, c.at.line, refs) }), body: comment(c, files.get(c.path)!) });
+      await o.outbox.add(tx, {
+        idempotencyKey: `review:${id}`,
+        sessionId: r.sessionId,
+        target: target(r, { position: position(files.get(c.path)!, c.at.line, refs) }),
+        body: comment(c, files.get(c.path)!),
+      });
     }
   }
 
@@ -649,7 +697,13 @@ export function createReview(o: ReviewOptions) {
       improveCounts[outcome]++;
       log.warn({ ...run, why }, "no suggestions posted");
     };
-    const moved = () => end("not_posted", "the merge request moved on or closed", "The merge request got new commits or was closed, so I posted no suggestions. Ask again for the new ones.", "MR 有新提交或已关闭，没有发布任何建议。需要的话请重新发起。");
+    const moved = () =>
+      end(
+        "not_posted",
+        "the merge request moved on or closed",
+        "The merge request got new commits or was closed, so I posted no suggestions. Ask again for the new ones.",
+        "MR 有新提交或已关闭，没有发布任何建议。需要的话请重新发起。",
+      );
 
     const { output, why } = resultOf(job);
     // On GitHub the engine reads the current head only.
@@ -660,21 +714,45 @@ export function createReview(o: ReviewOptions) {
     }
     if (output.status === "skipped") return end("not_posted", "nothing to review", "There is nothing to review here.", "这次改动没有需要评审的内容。");
     if (output.reviewed_commit !== headSha) return moved();
-    if (!improves(project)) return end("not_posted", "improve is off", "The configuration changed and `improve` is no longer answered here, so I posted no suggestions.", "配置已变更，这里不再支持 `improve`，没有发布任何建议。");
-    if (!(await db.transaction((tx) => o.mayWrite(tx)))) return end("not_posted", "writes are stopped or frozen", "Writes are stopped or frozen, so I posted no suggestions. Ask again afterwards.", "当前写操作已停止或冻结，没有发布任何建议。解除后请重新发起。");
+    if (!improves(project))
+      return end(
+        "not_posted",
+        "improve is off",
+        "The configuration changed and `improve` is no longer answered here, so I posted no suggestions.",
+        "配置已变更，这里不再支持 `improve`，没有发布任何建议。",
+      );
+    if (!(await db.transaction((tx) => o.mayWrite(tx))))
+      return end(
+        "not_posted",
+        "writes are stopped or frozen",
+        "Writes are stopped or frozen, so I posted no suggestions. Ask again afterwards.",
+        "当前写操作已停止或冻结，没有发布任何建议。解除后请重新发起。",
+      );
 
     const files = parseDiffs(await api.diffs(project, iid));
     const { earlier, discussions } = await commented(project, iid, files);
     // After the diff and the discussions: the head they are of is still the latest.
     const mr = await api.mergeRequest(project, iid);
     if (mr?.state !== "opened" || mr.sha !== headSha || mr.diff_refs?.head_sha !== headSha) return moved();
-    if (mr.user?.can_merge !== false) return end("not_posted", "Moose's account could merge", "I did not post any suggestion: my GitLab account could merge this merge request, which it must not. An operator has to change that.", "没有发布任何建议：我的 GitLab 账号能合并这个 MR，这是不允许的。需要运维调整权限。");
+    if (mr.user?.can_merge !== false)
+      return end(
+        "not_posted",
+        "Moose's account could merge",
+        "I did not post any suggestion: my GitLab account could merge this merge request, which it must not. An operator has to change that.",
+        "没有发布任何建议：我的 GitLab 账号能合并这个 MR，这是不允许的。需要运维调整权限。",
+      );
 
     const refused = await refusedKeys(job.sessionId);
     // In memory only: the next review records it.
     for (const e of earlier) if (e.state === "posted" && !discussions.has(e.id) && refused.has(`review:${e.id}`)) e.state = "undelivered";
     const stale = await staleness(earlier, reader(project), headSha);
-    const found = fresh(candidates(output, files), speaking(earlier, discussions), stale, earlier.filter((e) => e.state === "undelivered"), (c) => !!fixOf(c, files.get(c.path)!));
+    const found = fresh(
+      candidates(output, files),
+      speaking(earlier, discussions),
+      stale,
+      earlier.filter((e) => e.state === "undelivered"),
+      (c) => !!fixOf(c, files.get(c.path)!),
+    );
     const posted = found.inline.length;
     const near = found.also.length;
     const unfixed = found.listed.length - found.over - found.rejected;
@@ -686,9 +764,19 @@ export function createReview(o: ReviewOptions) {
         : tr(`One-click suggestions posted for ${sha}: ${posted}.`, `已为提交 ${sha} 发布可一键应用的建议 ${posted} 条。`),
       found.repeated ? tr(`Already commented on: ${found.repeated}.`, `已评论过的问题：${found.repeated} 个。`) : "",
       near ? tr(`Similar to an earlier comment, not posted: ${near}. Ask \`review\` to see them.`, `与之前的评论相似、未发布的问题：${near} 个。发起 \`review\` 可查看。`) : "",
-      found.rejected ? tr(`Matching a comment GitLab refused before, not posted: ${found.rejected}. Ask \`review\` to see them.`, `与此前被 GitLab 拒绝的评论相符、未发布的问题：${found.rejected} 个。发起 \`review\` 可查看。`) : "",
+      found.rejected
+        ? tr(
+            `Matching a comment GitLab refused before, not posted: ${found.rejected}. Ask \`review\` to see them.`,
+            `与此前被 GitLab 拒绝的评论相符、未发布的问题：${found.rejected} 个。发起 \`review\` 可查看。`,
+          )
+        : "",
       unfixed ? tr(`Without a one-click fix, not posted: ${unfixed}. Ask \`review\` to see them.`, `没有可一键应用的修改、未发布的问题：${unfixed} 个。发起 \`review\` 可查看。`) : "",
-      found.over ? tr(`Over the limit of ${MAX_INLINE} a run, not posted: ${found.over}. Ask \`improve\` again for more.`, `超出单次上限 ${MAX_INLINE} 条、未发布：${found.over} 条。再次发起 \`improve\` 可获取更多。`) : "",
+      found.over
+        ? tr(
+            `Over the limit of ${MAX_INLINE} a run, not posted: ${found.over}. Ask \`improve\` again for more.`,
+            `超出单次上限 ${MAX_INLINE} 条、未发布：${found.over} 条。再次发起 \`improve\` 可获取更多。`,
+          )
+        : "",
       incomplete(output) ? tr("This run is incomplete: some files or findings are missing.", "本次运行不完整：部分文件或部分意见缺失。") : "",
     ]
       .filter(Boolean)
@@ -761,12 +849,24 @@ export function createReview(o: ReviewOptions) {
     if (mr?.state !== "opened" || mr.sha !== spec.headSha || mr.diff_refs?.head_sha !== spec.headSha) {
       counts.discarded++;
       log.info(mine, "review discarded: the merge request moved on or closed");
-      return withhold(r, job, "the merge request got new commits or was closed", "The merge request got new commits or was closed, so I did not post that review. Ask again for the new ones.", "MR 有新提交或已关闭，这次评审没有发布。需要的话请重新发起。");
+      return withhold(
+        r,
+        job,
+        "the merge request got new commits or was closed",
+        "The merge request got new commits or was closed, so I did not post that review. Ask again for the new ones.",
+        "MR 有新提交或已关闭，这次评审没有发布。需要的话请重新发起。",
+      );
     }
     if (mr.user?.can_merge !== false) {
       counts.discarded++;
       log.error(mine, "review not posted: Moose's account could merge this; protect the branch or lower its role");
-      return withhold(r, job, "Moose's GitLab account could merge this merge request", "I did not post the review: my GitLab account could merge this merge request, which it must not. An operator has to change that.", "评审没有发布：我的 GitLab 账号能合并这个 MR，这是不允许的。需要运维调整权限。");
+      return withhold(
+        r,
+        job,
+        "Moose's GitLab account could merge this merge request",
+        "I did not post the review: my GitLab account could merge this merge request, which it must not. An operator has to change that.",
+        "评审没有发布：我的 GitLab 账号能合并这个 MR，这是不允许的。需要运维调整权限。",
+      );
     }
 
     const all = candidates(output, files);
@@ -824,7 +924,16 @@ export function createReview(o: ReviewOptions) {
       }
     }
 
-    const { inline, listed: rest, also } = fresh(all, speaking(earlier, discussions), stale, earlier.filter((e) => e.state === "undelivered"));
+    const {
+      inline,
+      listed: rest,
+      also,
+    } = fresh(
+      all,
+      speaking(earlier, discussions),
+      stale,
+      earlier.filter((e) => e.state === "undelivered"),
+    );
     const listed = [...rest, ...also];
     return async (tx) => {
       for (const u of updates) await setFinding(tx, u.id, u);
@@ -931,13 +1040,15 @@ export function createReview(o: ReviewOptions) {
     /** Stops the stale run and tells who asked for it; no later run is sure to answer them. */
     const cancel = async (en: string, zh: string) => {
       if (!going) return;
-      await inFlow(going, () => db.transaction(async (tx) => {
-        const current = await getReview(tx, project, mr.iid);
-        if (current?.jobId !== going.id) return;
-        // It may have finished meanwhile: its `job_done` answers then.
-        if ((await jobs.cancel(tx, going.id)).state !== "cancelled") return;
-        await withhold(current, going, "new commits arrived", en, zh)(tx);
-      }));
+      await inFlow(going, () =>
+        db.transaction(async (tx) => {
+          const current = await getReview(tx, project, mr.iid);
+          if (current?.jobId !== going.id) return;
+          // It may have finished meanwhile: its `job_done` answers then.
+          if ((await jobs.cancel(tx, going.id)).state !== "cancelled") return;
+          await withhold(current, going, "new commits arrived", en, zh)(tx);
+        }),
+      );
     };
     if ((cfg.mode === "auto" || cfg.mode === "shadow") && !mr.draft) {
       if (await waitsForPlan(project, mr, now)) {
@@ -964,7 +1075,9 @@ export function createReview(o: ReviewOptions) {
         for (const { project, ...mr } of await list()) {
           if (!mr.sha) continue;
           // One merge request that cannot be read must not hide those after it.
-          await check(project, { ...mr, sha: mr.sha, title: mr.title ?? "" }, now).catch((err: unknown) => log.warn({ project, iid: mr.iid, err: (err as Error).message }, "could not check for new commits; the next pass does"));
+          await check(project, { ...mr, sha: mr.sha, title: mr.title ?? "" }, now).catch((err: unknown) =>
+            log.warn({ project, iid: mr.iid, err: (err as Error).message }, "could not check for new commits; the next pass does"),
+          );
         }
       } catch (err) {
         log.warn({ project, err: (err as Error).message }, "could not list merge requests; the next pass does");

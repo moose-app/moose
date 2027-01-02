@@ -66,9 +66,7 @@ export class S3ArtifactStore implements ArtifactStore {
           Bucket: this.bucket,
           Key: key,
           Body: body,
-          ContentType:
-            opts?.contentType ??
-            (key.endsWith(".json") ? "application/json" : key.endsWith(".html") ? "text/html; charset=utf-8" : "text/plain; charset=utf-8"),
+          ContentType: opts?.contentType ?? (key.endsWith(".json") ? "application/json" : key.endsWith(".html") ? "text/html; charset=utf-8" : "text/plain; charset=utf-8"),
           ...(cond.ifMatch !== undefined && { IfMatch: cond.ifMatch }),
           ...(cond.ifNoneMatch && { IfNoneMatch: cond.ifNoneMatch }),
         }),

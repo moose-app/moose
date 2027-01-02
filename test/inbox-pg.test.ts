@@ -130,9 +130,15 @@ describe.skipIf(!admin)("inbox on PostgreSQL", () => {
     let free!: () => void;
     const held = new Promise<void>((r) => (free = r));
     worker({ run: async (batch) => void (batch.sessionId === a && (await held)) });
-    await expect.poll(states).toEqual([["claimed", 1], ["done", 1]]);
+    await expect.poll(states).toEqual([
+      ["claimed", 1],
+      ["done", 1],
+    ]);
     free();
-    await expect.poll(states).toEqual([["done", 1], ["done", 1]]);
+    await expect.poll(states).toEqual([
+      ["done", 1],
+      ["done", 1],
+    ]);
   });
 
   it("commits a run's writes with its events or not at all", async () => {

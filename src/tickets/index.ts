@@ -55,10 +55,7 @@ export interface TicketsOptions {
 }
 
 /** `queued`: it will be created. `waiting`: an earlier request still is. `over_limit`: nothing was stored. */
-export type Requested =
-  | { outcome: "queued" | "waiting" | "unknown"; id: string }
-  | { outcome: "created"; id: string; issue: Issue }
-  | { outcome: "over_limit" };
+export type Requested = { outcome: "queued" | "waiting" | "unknown"; id: string } | { outcome: "created"; id: string; issue: Issue } | { outcome: "over_limit" };
 
 const labelOf = (id: string) => `moose-ref-${id}`;
 
@@ -101,9 +98,14 @@ export class Tickets {
   }
 
   start(ms = POLL_MS): Poller {
-    return poll("ticket creation", ms, async (stopped) => {
-      while (!stopped() && (await this.runDue(stopped)));
-    }, this.o.log);
+    return poll(
+      "ticket creation",
+      ms,
+      async (stopped) => {
+        while (!stopped() && (await this.runDue(stopped)));
+      },
+      this.o.log,
+    );
   }
 
   /** Works on the rows that are due; false when there is none. */
@@ -111,7 +113,11 @@ export class Tickets {
     const sources = Object.keys(this.o.settled);
     if (!sources.length) return false;
     const due = await this.o.db.transaction((tx) => this.store.claim(tx, sources, AT_ONCE, LEASE_MS));
-    await Promise.all(due.map((t) => inFlow(t, () => this.run(t, stopped).catch((err: unknown) => this.o.log.error({ err, ticket: t.id, source: t.source }, "ticket: outcome not saved; looked for once the lease ends")))));
+    await Promise.all(
+      due.map((t) =>
+        inFlow(t, () => this.run(t, stopped).catch((err: unknown) => this.o.log.error({ err, ticket: t.id, source: t.source }, "ticket: outcome not saved; looked for once the lease ends"))),
+      ),
+    );
     return due.length > 0;
   }
 
@@ -188,5 +194,4 @@ export class Tickets {
 const retryAfter = (err: unknown) => (err instanceof JiraError ? (err.retryAfterMs ?? 0) : 0);
 
 /** As long as Jira asks for, and longer with each try up to an hour. */
-const wait = (err: unknown, t: Leased) =>
-  Math.max(retryAfter(err), Math.min(HOUR_MS, AGAIN_MS * 2 ** Math.min(t.tries - 1, 10)));
+const wait = (err: unknown, t: Leased) => Math.max(retryAfter(err), Math.min(HOUR_MS, AGAIN_MS * 2 ** Math.min(t.tries - 1, 10)));

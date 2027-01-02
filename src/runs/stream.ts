@@ -1,10 +1,5 @@
 import type { StreamFn } from "@earendil-works/pi-agent-core";
-import {
-  createAssistantMessageEventStream,
-  type AssistantMessage,
-  type AssistantMessageEvent,
-  type SimpleStreamOptions,
-} from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEvent, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { isTransientError, mergeBody } from "../llm/client.js";
 import type { ChainStep } from "../llm/models.js";
 import type { Effort } from "../config/index.js";
@@ -148,14 +143,12 @@ export function resilientStream(inner: StreamFn, o: ResilientStreamOptions): Str
 
         if (final.stopReason === "error" || final.stopReason === "aborted") {
           if (timedOut && !userSignal?.aborted) {
-            const errorMessage =
-              timedOut === "first" ? `no first token within ${o.firstTokenMs / 1000}s (timed out)` : `stream stalled for ${(o.idleMs ?? 0) / 1000}s (timed out)`;
+            const errorMessage = timedOut === "first" ? `no first token within ${o.firstTokenMs / 1000}s (timed out)` : `stream stalled for ${(o.idleMs ?? 0) / 1000}s (timed out)`;
             final = { ...final, stopReason: "error", errorMessage };
           }
           ended?.(final);
           const error = final.errorMessage ?? `LLM stopped: ${final.stopReason}`;
-          const retry =
-            !forwarded && !userSignal?.aborted && final.stopReason === "error" && attempt < o.maxRetries && (timedOut === "first" || isTransientError(error));
+          const retry = !forwarded && !userSignal?.aborted && final.stopReason === "error" && attempt < o.maxRetries && (timedOut === "first" || isTransientError(error));
           o.onAttemptError?.(error, attempt, retry);
           if (retry) {
             await sleep(Math.min(500 * 2 ** attempt, 8000), userSignal);
@@ -178,9 +171,7 @@ export function resilientStream(inner: StreamFn, o: ResilientStreamOptions): Str
 }
 
 /** A thinking block to replay, in the gateway's `thinking_blocks` shape without stream-only fields. */
-type ReplayThinkingBlock =
-  | { type: "thinking"; thinking: string; signature?: string }
-  | { type: "redacted_thinking"; data: string };
+type ReplayThinkingBlock = { type: "thinking"; thinking: string; signature?: string } | { type: "redacted_thinking"; data: string };
 
 /** One successful response's thinking blocks, matched to the assistant message pi-ai later replays. */
 export interface CapturedTurn {
@@ -204,9 +195,7 @@ export function capturedTurn(model: CapturedTurn["model"], message: Pick<Assista
   return { model, toolCallIds, text, blocks };
 }
 
-type CapturedBlock =
-  | { kind: "thinking"; thinking: string; signature?: string }
-  | { kind: "redacted"; data: string };
+type CapturedBlock = { kind: "thinking"; thinking: string; signature?: string } | { kind: "redacted"; data: string };
 
 interface CapturedThinking {
   blocks: Map<number, CapturedBlock>;

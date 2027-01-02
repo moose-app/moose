@@ -19,12 +19,22 @@ const SAYS: Record<string, string> = {
 };
 
 function Waits({ waits: w }: { waits: NonNullable<Step["waits"]> }) {
-  const until = w.until && <> until <Time at={w.until} /></>;
+  const until = w.until && (
+    <>
+      {" "}
+      until <Time at={w.until} />
+    </>
+  );
   switch (w.for) {
     case "time":
       return until || null;
     case "people":
-      return <>for {w.people ?? "its approvers"}{until}</>;
+      return (
+        <>
+          for {w.people ?? "its approvers"}
+          {until}
+        </>
+      );
     case "slot":
       return <>for a free slot{until}</>;
     case "turn":
@@ -40,31 +50,68 @@ function Waits({ waits: w }: { waits: NonNullable<Step["waits"]> }) {
     case "outcome":
       return <>for an outcome</>;
     default:
-      return <>for {words(w.for)}{until}</>;
+      return (
+        <>
+          for {words(w.for)}
+          {until}
+        </>
+      );
   }
 }
 
 function standing(f: Flow): string {
-  const named = f.steps.filter((s) => s.status === f.status).slice(-2).map((s) => s.what).join(" and ") || "a private step";
+  const named =
+    f.steps
+      .filter((s) => s.status === f.status)
+      .slice(-2)
+      .map((s) => s.what)
+      .join(" and ") || "a private step";
   return f.status === "stuck" ? `is stuck at ${named}` : f.status === "running" ? `is running: ${named}` : f.status === "waiting" ? `waits for ${named}` : "has ended";
 }
 
 function FlowView({ flow: f }: { flow: Flow }) {
   return (
     <section>
-      <h2>{f.id === null ? "Steps without a flow id" : <>Flow <Link to={pathOf(f.id)}>{f.id}</Link></>}</h2>
+      <h2>
+        {f.id === null ? (
+          "Steps without a flow id"
+        ) : (
+          <>
+            Flow <Link to={pathOf(f.id)}>{f.id}</Link>
+          </>
+        )}
+      </h2>
       <p className={f.status === "stuck" ? "state failed long" : "long"}>{standing(f)}</p>
       {f.id === null && <p className="muted">Stored by an older version or outside an event, so what belongs together is not known.</p>}
       {f.noEvent && <p className="muted">No stored event has this id, as for a review of new commits.</p>}
       <table>
-        <thead><tr><th>#</th><th>Step</th><th>State</th><th>Since</th><th>Waits</th><th>Error</th></tr></thead>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Step</th>
+            <th>State</th>
+            <th>Since</th>
+            <th>Waits</th>
+            <th>Error</th>
+          </tr>
+        </thead>
         <tbody>
           {f.steps.map((s, i) => (
             <tr key={i}>
               <td>{i + 1}</td>
               <td className="long">{s.what}</td>
-              <td>{s.reason ? <><span className="state failed">stuck</span>, {words(s.state)} ({SAYS[s.reason] ?? words(s.reason)})</> : words(s.state)}</td>
-              <td><Time at={s.since} /></td>
+              <td>
+                {s.reason ? (
+                  <>
+                    <span className="state failed">stuck</span>, {words(s.state)} ({SAYS[s.reason] ?? words(s.reason)})
+                  </>
+                ) : (
+                  words(s.state)
+                )}
+              </td>
+              <td>
+                <Time at={s.since} />
+              </td>
               <td>{s.waits ? <Waits waits={s.waits} /> : "—"}</td>
               <td className="long">{s.error ? <code>{s.error}</code> : "—"}</td>
             </tr>
@@ -72,16 +119,34 @@ function FlowView({ flow: f }: { flow: Flow }) {
         </tbody>
       </table>
       {f.private.length > 0 && <p>A private step, or several: {f.private.join(", ")}</p>}
-      {f.meets.length > 0 && <p>Shares a ticket with flow {f.meets.map((id, i) => <span key={id}>{i > 0 && ", "}<Link to={pathOf(id)}>{id}</Link></span>)}</p>}
+      {f.meets.length > 0 && (
+        <p>
+          Shares a ticket with flow{" "}
+          {f.meets.map((id, i) => (
+            <span key={id}>
+              {i > 0 && ", "}
+              <Link to={pathOf(id)}>{id}</Link>
+            </span>
+          ))}
+        </p>
+      )}
     </section>
   );
 }
 
 export function FlowList({ flows, more }: Flows) {
-  if (!flows.length) return <p>Moose knows of no flow for that. Either nothing of it is stored, or none of it is in a place whose content may be shown here. The answer is the same while Slack or the code host cannot be asked who may read it, so look again in a minute.</p>;
+  if (!flows.length)
+    return (
+      <p>
+        Moose knows of no flow for that. Either nothing of it is stored, or none of it is in a place whose content may be shown here. The answer is the same while Slack or the code host cannot be
+        asked who may read it, so look again in a minute.
+      </p>
+    );
   return (
     <>
-      {flows.map((f) => <FlowView key={f.id} flow={f} />)}
+      {flows.map((f) => (
+        <FlowView key={f.id} flow={f} />
+      ))}
       {more && <p>There is more than Moose reads: only the newest are here.</p>}
     </>
   );

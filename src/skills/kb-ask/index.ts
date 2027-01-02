@@ -74,9 +74,7 @@ export function createKbAsk(): CodeSkill {
         return reply("I couldn't find anything about that in the knowledge base. If it's in a file or thread, ask me to save it first.");
       }
 
-      const context = sources
-        .map((s) => `<source n="${s.n}" title=${JSON.stringify(s.title)}>\n${s.content}\n</source>`)
-        .join("\n\n");
+      const context = sources.map((s) => `<source n="${s.n}" title=${JSON.stringify(s.title)}>\n${s.content}\n</source>`).join("\n\n");
       const r = await ctx.llm.chat(
         [
           { role: "system", content: SYSTEM },

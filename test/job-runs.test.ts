@@ -24,7 +24,9 @@ const flushed = async (): Promise<ReadableSpan[]> => {
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "test-job-key" };
 const cfgFor = (extra = "") =>
-  loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
+  loadConfig(
+    { ...base, MOOSE_CONFIG: "f" },
+    () => `llm:
   baseUrl: http://gw.test/v1
   models:
     flash: { id: flash-model, reasoning: true, thinkingLevelMap: { max: max } }
@@ -54,7 +56,8 @@ routines:
     mcp: [o2prod]
     params: { window: 24h }
     delivery: { slack: [{ channel: C0TEST, lang: zh }] }
-${extra}`);
+${extra}`,
+  );
 
 const index = new SkillPackIndex(
   new Map([
@@ -215,11 +218,7 @@ describe("submit_output", () => {
   });
 
   it("lets a job run read only its own packs and reference-only ones", async () => {
-    const { runner, stream } = piRunner([
-      callTool("read_skill", { name: "other" }),
-      callTool("read_skill_ref", { name: "method", file: "problems.md" }),
-      callTool(SUBMIT_TOOL, good),
-    ]);
+    const { runner, stream } = piRunner([callTool("read_skill", { name: "other" }), callTool("read_skill_ref", { name: "method", file: "problems.md" }), callTool(SUBMIT_TOOL, good)]);
     await expect(runner.run(job(), ctxFor())).resolves.toMatchObject({ output: good });
     const sent = transcriptText(stream.calls[2]!.context);
     expect(sent).toContain('unknown skill pack "other"');
@@ -279,7 +278,9 @@ describe("skill pack visibility outside routines", () => {
   it("counts a pack as routine-only unless an entry other than job lists it", () => {
     expect(jobOnlyPacks(cfgFor())).toEqual(["triage"]);
     // A pack an agent route names is the route's too: its Slack runs must see it.
-    expect(jobOnlyPacks({ ...cfgFor(), routes: { "ops-check": { description: "d", packs: ["triage"], mcp: [], triggers: [], allowedChannels: [], allowedDmUsers: [], ephemeral: false, linkHosts: [] } } })).toEqual([]);
+    expect(
+      jobOnlyPacks({ ...cfgFor(), routes: { "ops-check": { description: "d", packs: ["triage"], mcp: [], triggers: [], allowedChannels: [], allowedDmUsers: [], ephemeral: false, linkHosts: [] } } }),
+    ).toEqual([]);
     const entries = (e: string) => jobOnlyPacks({ ...cfgFor(), agent: { ...cfgFor().agent, entries: JSON.parse(e) } });
     expect(entries('{"job": ["triage"]}')).toEqual(["triage"]);
     expect(entries('{"slack": ["triage"]}')).toEqual([]);

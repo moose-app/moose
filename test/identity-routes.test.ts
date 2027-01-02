@@ -71,8 +71,15 @@ describe("identity route", () => {
   });
 
   it("reads the commands as Slack writes them", () => {
-    expect(parseIdentityCommand("identity link <@U12|kim> <mailto:Kim@example.com|Kim@example.com>")).toEqual({ kind: "admin-link", account: { platform: "slack", account: "U12" }, email: "kim@example.com" });
-    expect(parseIdentityCommand("identity unlink gitlab <http://git.example.com/kim|git.example.com/kim>.")).toEqual({ kind: "unlink", account: { platform: "gitlab", account: "git.example.com/kim" } });
+    expect(parseIdentityCommand("identity link <@U12|kim> <mailto:Kim@example.com|Kim@example.com>")).toEqual({
+      kind: "admin-link",
+      account: { platform: "slack", account: "U12" },
+      email: "kim@example.com",
+    });
+    expect(parseIdentityCommand("identity unlink gitlab <http://git.example.com/kim|git.example.com/kim>.")).toEqual({
+      kind: "unlink",
+      account: { platform: "gitlab", account: "git.example.com/kim" },
+    });
     expect(parseIdentityCommand("identity link kim@example.com")).toBeUndefined();
   });
 
@@ -94,7 +101,11 @@ describe("mayQuote", () => {
     shared: { kind: "place", place: "slack:T:C3", external: true },
   };
   it("never widens the audience", () => {
-    const allowed = Object.entries(places).flatMap(([from, a]) => Object.entries(places).filter(([, b]) => mayQuote(a, b)).map(([to]) => `${from}>${to}`));
+    const allowed = Object.entries(places).flatMap(([from, a]) =>
+      Object.entries(places)
+        .filter(([, b]) => mayQuote(a, b))
+        .map(([to]) => `${from}>${to}`),
+    );
     expect(allowed.filter((p) => !p.startsWith("public>")).sort()).toEqual(["org>org", "org>other", "org>private", "other>other", "private>private", "shared>shared"]);
     expect(allowed.filter((p) => p.startsWith("public>"))).toHaveLength(5);
   });
@@ -105,7 +116,9 @@ describe("retention's stop", () => {
     let end!: () => void;
     const pass = new Promise<number>((resolve) => (end = () => resolve(0)));
     let stopped = false;
-    const done = startRetention(new MemoryDatabase(), log, { purge: () => pass }).stop().then(() => (stopped = true));
+    const done = startRetention(new MemoryDatabase(), log, { purge: () => pass })
+      .stop()
+      .then(() => (stopped = true));
     await new Promise((r) => setImmediate(r));
     expect(stopped).toBe(false);
     end();

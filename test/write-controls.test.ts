@@ -270,7 +270,13 @@ describe("the writes Moose does today", () => {
     const kb = gateOnyx(onyx, gate);
     const tickets = gateJira(jira, gate);
     const page = gateFetch(gate, "page", fetched as unknown as typeof fetch);
-    const writes = [() => kb.upsert({} as never), () => kb.delete("d"), () => tickets.create({} as never), () => tickets.comment("1", [], "r"), () => page("https://x.example.com", { method: "POST" })];
+    const writes = [
+      () => kb.upsert({} as never),
+      () => kb.delete("d"),
+      () => tickets.create({} as never),
+      () => tickets.comment("1", [], "r"),
+      () => page("https://x.example.com", { method: "POST" }),
+    ];
     const reads = async () => {
       await kb.search("q" as never, 1 as never);
       await tickets.findOpen("P", "q", 1);
@@ -300,7 +306,20 @@ describe("the write controls API", () => {
   it("knows each SRE by their key, so a resume takes two", async () => {
     const s = setup();
     const [ka, kb] = ["a".repeat(32), "b".repeat(32)];
-    const port = createPortServer({ routes: { [API_PREFIX]: createApi({ keys: [{ user: A, key: ka }, { user: B, key: kb }], service: s.service, log }) }, log, name: "t" });
+    const port = createPortServer({
+      routes: {
+        [API_PREFIX]: createApi({
+          keys: [
+            { user: A, key: ka },
+            { user: B, key: kb },
+          ],
+          service: s.service,
+          log,
+        }),
+      },
+      log,
+      name: "t",
+    });
     await port.listen(0, "127.0.0.1");
     const base = `http://127.0.0.1:${(port.server.address() as { port: number }).port}${API_PREFIX}`;
     const call = async (path: string, key: string, body?: unknown) => {
@@ -330,8 +349,7 @@ describe("the write controls API", () => {
 });
 
 describe("write controls configuration", () => {
-  const load = (yaml: string) =>
-    loadConfig({ MOOSE_CONFIG: "c", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "x", DB: "postgres://x", READ_KEY: "r".repeat(32) }, () => yaml);
+  const load = (yaml: string) => loadConfig({ MOOSE_CONFIG: "c", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "x", DB: "postgres://x", READ_KEY: "r".repeat(32) }, () => yaml);
   const db = "database: { urlFromEnv: DB }\n";
 
   it("reads freezes in their own time zone", () => {
@@ -340,7 +358,10 @@ describe("write controls configuration", () => {
   });
 
   it("takes the wider reading of a repeated or skipped local time", () => {
-    const iso = (local: string) => instants(local, "Europe/Berlin").map((t) => new Date(t).toISOString()).sort();
+    const iso = (local: string) =>
+      instants(local, "Europe/Berlin")
+        .map((t) => new Date(t).toISOString())
+        .sort();
     expect(iso("2027-10-31T02:30")).toEqual(["2027-10-31T00:30:00.000Z", "2027-10-31T01:30:00.000Z"]);
     expect(iso("2027-03-28T02:30")).toEqual(["2027-03-28T00:30:00.000Z", "2027-03-28T01:30:00.000Z"]);
     expect(iso("2027-03-28T12:00")).toEqual(["2027-03-28T10:00:00.000Z"]);
@@ -365,7 +386,13 @@ describe("write controls configuration", () => {
   it("refuses an API key another caller holds", () => {
     const k = "k".repeat(32);
     const cfg = load(`${db}jobsApi: { enabled: true, callers: { job: { keyFromEnv: DB } } }\nwriteControls: { sre: [UAAA, UBBB], notifyChannel: C1, apiKeys: { UAAA: { keyFromEnv: K } } }`);
-    for (const other of [{ clusterKeys: { c1: [k] } }, { executorKeys: { c1: [k] } }, { connectorKeys: { c1: [k] } }, { investigateKeys: { workspace: [k] } }, { runners: { a: { keys: [k], kinds: ["code" as const], hosts: ["gitlab" as const] } } }]) {
+    for (const other of [
+      { clusterKeys: { c1: [k] } },
+      { executorKeys: { c1: [k] } },
+      { connectorKeys: { c1: [k] } },
+      { investigateKeys: { workspace: [k] } },
+      { runners: { a: { keys: [k], kinds: ["code" as const], hosts: ["gitlab" as const] } } },
+    ]) {
       const shared = { ...cfg, secrets: { ...cfg.secrets, ...other } };
       expect(() => createWriteControls({ cfg: shared, db: new MemoryDatabase(), post: async () => {}, log, env: { K: k } })).toThrow("another caller");
     }
@@ -374,7 +401,10 @@ describe("write controls configuration", () => {
   it("knows the configured clusters, the action types and the catalog's services", () => {
     const make = (yaml: string, catalog?: { names: () => string[] }) =>
       createWriteControls({ cfg: load(db + yaml), db: new MemoryDatabase(), post: async () => {}, log, ...(catalog && { catalog }) })!.service;
-    const full = make("catalog: { path: c.yaml }\nactions: { clusters: { prod1: { environment: production, namespaces: [a] } } }\nclusterReaders: { clusters: { read1: { keyFromEnv: READ_KEY } } }\nwriteControls: { nonProdClusters: [dev1] }", { names: () => ["api"] });
+    const full = make(
+      "catalog: { path: c.yaml }\nactions: { clusters: { prod1: { environment: production, namespaces: [a] } } }\nclusterReaders: { clusters: { read1: { keyFromEnv: READ_KEY } } }\nwriteControls: { nonProdClusters: [dev1] }",
+      { names: () => ["api"] },
+    );
     for (const scope of [{ cluster: "prod1" }, { service: "api" }, { actionType: "restart_deployment" }, { actionType: "code" }]) expect(full.warning({ level: "writes", scope })).toBeUndefined();
     for (const scope of [{ service: "Api" }, { actionType: "restart" }]) expect(full.warning({ level: "writes", scope })).toContain("unknown");
     // Neither a cluster Moose only reads nor a non-production one takes actions.
@@ -386,7 +416,9 @@ describe("write controls configuration", () => {
   it("is off without a database, and needs a real key per API caller", () => {
     const post = async () => {};
     expect(createWriteControls({ cfg: load(""), db: undefined, post, log })).toBeUndefined();
-    const cfg = load(`${db}o2Gateway: { enabled: false }\njobsApi: { enabled: true, callers: { job: { keyFromEnv: DB } } }\nwriteControls: { sre: [UAAA, UBBB], notifyChannel: C1, apiKeys: { UAAA: { keyFromEnv: K } } }`);
+    const cfg = load(
+      `${db}o2Gateway: { enabled: false }\njobsApi: { enabled: true, callers: { job: { keyFromEnv: DB } } }\nwriteControls: { sre: [UAAA, UBBB], notifyChannel: C1, apiKeys: { UAAA: { keyFromEnv: K } } }`,
+    );
     expect(() => createWriteControls({ cfg, db: new MemoryDatabase(), post, log, env: { K: "short" } })).toThrow("at least 32");
   });
 });
@@ -401,7 +433,11 @@ describe("a stop that names an unknown value", () => {
 
   it("records it and says which value is unknown", async () => {
     const s = make();
-    for (const [typed, name] of [["cluster=c9", "cluster"], ["action=restart", "action"], ["service=API", "service"]]) {
+    for (const [typed, name] of [
+      ["cluster=c9", "cluster"],
+      ["action=restart", "action"],
+      ["service=API", "service"],
+    ]) {
       const reply = await s.command(`stop ${typed}`, A, false);
       expect(reply).toContain("Recorded a stop");
       expect(reply).toContain(`${name === "cluster" ? "no action runs in cluster" : `unknown ${name}`} \`${typed!.split("=")[1]}\` (known: `);
@@ -415,7 +451,11 @@ describe("a stop that names an unknown value", () => {
     const port = createPortServer({ routes: { [API_PREFIX]: createApi({ keys: [{ user: A, key }], service: s.service, log }) }, log, name: "t" });
     await port.listen(0, "127.0.0.1");
     try {
-      const r = await fetch(`http://127.0.0.1:${(port.server.address() as { port: number }).port}${API_PREFIX}/stop`, { method: "POST", headers: { authorization: `Bearer ${key}` }, body: JSON.stringify({ scope: { cluster: "c9" } }) });
+      const r = await fetch(`http://127.0.0.1:${(port.server.address() as { port: number }).port}${API_PREFIX}/stop`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${key}` },
+        body: JSON.stringify({ scope: { cluster: "c9" } }),
+      });
       expect(await r.json()).toEqual({ stopId: (await s.service.state()).stops[0]!.id, warning: expect.stringContaining("no action runs in cluster `c9`") });
     } finally {
       await port.close(0);
@@ -438,7 +478,14 @@ describe("a stop that names an unknown value", () => {
   it("says that a `stop actions` does not cover a write type, in the reply and the announcement", async () => {
     const posts: string[] = [];
     const db = new MemoryDatabase();
-    const service = new WriteControlService({ cfg: { sre: [A], onCall: [], nonProdClusters: [], notifyChannel: "C1", freezes: [] }, db, controls: new MemoryWriteControls(db), post: async (_, text) => void posts.push(text), log, known });
+    const service = new WriteControlService({
+      cfg: { sre: [A], onCall: [], nonProdClusters: [], notifyChannel: "C1", freezes: [] },
+      db,
+      controls: new MemoryWriteControls(db),
+      post: async (_, text) => void posts.push(text),
+      log,
+      known,
+    });
     const reply = await createCommands(service, log)("stop action=kb", A, false);
     expect(reply).toContain("Recorded a stop");
     expect(reply).toContain("use `stop writes action=kb`");
@@ -448,7 +495,14 @@ describe("a stop that names an unknown value", () => {
   it("says Stopped, with a note, where a bot's type may have actions it does not hold", async () => {
     const posts: string[] = [];
     const db = new MemoryDatabase();
-    const service = new WriteControlService({ cfg: { sre: [A], onCall: [], nonProdClusters: [], notifyChannel: "C1", freezes: [] }, db, controls: new MemoryWriteControls(db), post: async (_, text) => void posts.push(text), log, known });
+    const service = new WriteControlService({
+      cfg: { sre: [A], onCall: [], nonProdClusters: [], notifyChannel: "C1", freezes: [] },
+      db,
+      controls: new MemoryWriteControls(db),
+      post: async (_, text) => void posts.push(text),
+      log,
+      known,
+    });
     service.register([{ name: "api_change", bot: true }]);
     const reply = await createCommands(service, log)("stop", A, false);
     expect(reply).toContain("Stopped *actions*");

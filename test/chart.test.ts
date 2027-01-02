@@ -7,11 +7,9 @@ import { BUILTIN_ROUTES } from "../src/config/index.js";
 const helm = spawnSync("helm", ["version", "--short"]).status === 0;
 
 function render(...set: string[]): Record<string, any>[] {
-  const out = execFileSync(
-    "helm",
-    ["template", "t", "deploy/helm/moose", "--namespace", "bots", "-f", "deploy/helm/moose/ci/full-values.yaml", ...set.flatMap((s) => ["--set", s])],
-    { encoding: "utf8" },
-  );
+  const out = execFileSync("helm", ["template", "t", "deploy/helm/moose", "--namespace", "bots", "-f", "deploy/helm/moose/ci/full-values.yaml", ...set.flatMap((s) => ["--set", s])], {
+    encoding: "utf8",
+  });
   return parseAllDocuments(out)
     .map((d) => d.toJS() as Record<string, any> | null)
     .filter((d): d is Record<string, any> => !!d);
@@ -115,11 +113,7 @@ describe.skipIf(!helm)("chart: routines", () => {
 
 describe.skipIf(!helm)("chart: AWS Secrets Manager", () => {
   it("passes secret ids and region to the moose container and env still overrides", () => {
-    const d = render(
-      "awsSecretsManager.enabled=true",
-      "awsSecretsManager.secretIds={moose/moose,moose/extra}",
-      "awsSecretsManager.region=us-east-1",
-    ).find((x) => x.kind === "Deployment")!;
+    const d = render("awsSecretsManager.enabled=true", "awsSecretsManager.secretIds={moose/moose,moose/extra}", "awsSecretsManager.region=us-east-1").find((x) => x.kind === "Deployment")!;
     const c = d.spec.template.spec.containers[0];
     expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_SECRET_IDS", value: "moose/moose,moose/extra" });
     expect(c.env).toContainEqual({ name: "AWS_SECRETS_MANAGER_REGION", value: "us-east-1" });
@@ -127,9 +121,7 @@ describe.skipIf(!helm)("chart: AWS Secrets Manager", () => {
   });
 
   it("omits the Secret mount when existingSecret is empty", () => {
-    const d = render("existingSecret=", "routines=null", "awsSecretsManager.enabled=true", "awsSecretsManager.secretIds={moose/moose}").find(
-      (x) => x.kind === "Deployment",
-    )!;
+    const d = render("existingSecret=", "routines=null", "awsSecretsManager.enabled=true", "awsSecretsManager.secretIds={moose/moose}").find((x) => x.kind === "Deployment")!;
     expect(d.spec.template.spec.containers[0].envFrom).toBeUndefined();
   });
 
@@ -165,14 +157,19 @@ describe.skipIf(!helm)("chart: AWS Secrets Manager", () => {
 describe.skipIf(!helm)("chart: other teams' agents", () => {
   it("gives a deployment whose only agent route is another team's agent the time to drain", () => {
     const grace = (...sets: string[]) => {
-      const spec = render("peerRelay.extensionPaths=null", "config.routes=null", "config.o2Gateway.enabled=false", "config.jobsApi.enabled=false", "routines=null", ...sets).find((d) => d.kind === "Deployment")!.spec.template.spec;
+      const spec = render("peerRelay.extensionPaths=null", "config.routes=null", "config.o2Gateway.enabled=false", "config.jobsApi.enabled=false", "routines=null", ...sets).find(
+        (d) => d.kind === "Deployment",
+      )!.spec.template.spec;
       return spec.terminationGracePeriodSeconds as number;
     };
     const none = grace("config.a2a.agents.storage.mode[0]=consult");
     expect(grace("config.a2a.agents.storage.mode[0]=delegate")).toBeGreaterThan(none);
     expect(grace("config.agents.a.reply=none")).toBeGreaterThan(none);
     // The chart cannot see whether an extension's agents are routes.
-    expect(render("config.routes=null", "config.o2Gateway.enabled=false", "config.jobsApi.enabled=false", "routines=null").find((d) => d.kind === "Deployment")!.spec.template.spec.terminationGracePeriodSeconds).toBeGreaterThan(none);
+    expect(
+      render("config.routes=null", "config.o2Gateway.enabled=false", "config.jobsApi.enabled=false", "routines=null").find((d) => d.kind === "Deployment")!.spec.template.spec
+        .terminationGracePeriodSeconds,
+    ).toBeGreaterThan(none);
     expect(grace("config.a2a.agents.storage.mode[0]=delegate", "config.a2a.agents.storage.entries[0]=o2")).toBe(none);
   });
 
@@ -184,11 +181,11 @@ describe.skipIf(!helm)("chart: other teams' agents", () => {
 describe.skipIf(!helm)("chart: the relay port", () => {
   it("refuses the configuration of the relay that 0.2 had, and says where to read on", () => {
     expect(renderError("config.peers.net.state=off")).toMatch(/config\.peers: this version has no relay for other teams' agents.*Upgrading from 0\.2/);
-    for (const key of ["issuer=x", "signingKeyFromEnv=K", "nextSigningKeyFromEnv=K", "maxQueued=5"]) expect(renderError(`config.peerRelay.${key}`), key).toContain(`config.peerRelay.${key.split("=")[0]}: this version has no relay`);
+    for (const key of ["issuer=x", "signingKeyFromEnv=K", "nextSigningKeyFromEnv=K", "maxQueued=5"])
+      expect(renderError(`config.peerRelay.${key}`), key).toContain(`config.peerRelay.${key.split("=")[0]}: this version has no relay`);
   });
 
-  const paths = (docs: Record<string, any>[]) =>
-    docs.find((d) => d.kind === "Ingress" && d.metadata.name.endsWith("-relay"))?.spec.rules[0].http.paths.map((p: any) => p.path) ?? [];
+  const paths = (docs: Record<string, any>[]) => docs.find((d) => d.kind === "Ingress" && d.metadata.name.endsWith("-relay"))?.spec.rules[0].http.paths.map((p: any) => p.path) ?? [];
 
   it("opens the relay port for an extension path alone", () => {
     const docs = render("peerRelay.extensionPaths[0]=/example/v1/");
@@ -334,8 +331,7 @@ describe.skipIf(!helm)("chart: service catalog", () => {
 describe.skipIf(!helm)("chart: replicas", () => {
   const two = ["replicaCount=2", "config.redis.urlFromEnv=REDIS_URL"];
   const metricsPeer = "networkPolicy.metrics[0].namespaceSelector.matchLabels.team=metrics";
-  const portRules = (docs: Record<string, any>[]) =>
-    docs.find((d) => d.kind === "NetworkPolicy")!.spec.ingress.filter((r: any) => r.ports[0].port === 3001);
+  const portRules = (docs: Record<string, any>[]) => docs.find((d) => d.kind === "NetworkPolicy")!.spec.ingress.filter((r: any) => r.ports[0].port === 3001);
 
   it("renders no PodDisruptionBudget by default, and one selecting the bot's Pods when enabled", () => {
     expect(render().some((d) => d.kind === "PodDisruptionBudget")).toBe(false);
@@ -353,7 +349,11 @@ describe.skipIf(!helm)("chart: replicas", () => {
     expect(renderError("podDisruptionBudget.enabled=true")).toMatch(/minAvailable \(1\) must be below replicaCount \(1\)/);
     expect(renderError(...two, "podDisruptionBudget.enabled=true", "podDisruptionBudget.minAvailable=2")).toMatch(/must be below replicaCount/);
     // A quoted "1" from a values file: --set would pass the quotes through.
-    const quoted = spawnSync("helm", ["template", "t", "deploy/helm/moose", "-f", "deploy/helm/moose/ci/full-values.yaml", "--set", "podDisruptionBudget.enabled=true", "--set-string", "podDisruptionBudget.minAvailable=1"], { encoding: "utf8" });
+    const quoted = spawnSync(
+      "helm",
+      ["template", "t", "deploy/helm/moose", "-f", "deploy/helm/moose/ci/full-values.yaml", "--set", "podDisruptionBudget.enabled=true", "--set-string", "podDisruptionBudget.minAvailable=1"],
+      { encoding: "utf8" },
+    );
     expect(quoted.stderr).toMatch(/minAvailable \(1\) must be below/);
     expect(renderError(...two, "podDisruptionBudget.enabled=true", "podDisruptionBudget.minAvailable=100%")).toMatch(/minAvailable \(100%\) must be below/);
   });
@@ -407,7 +407,9 @@ describe.skipIf(!helm)("chart: database", () => {
   it("runs the bot's migrate command with the chart's own values", () => {
     const set = ["image.repository=r", "image.tag=t", "existingSecret=s", "databaseMigration.enabled=true", "databaseMigration.existingSecret=m"];
     const out = execFileSync("helm", ["template", "t", "deploy/helm/moose", ...set.flatMap((s) => ["--set", s])], { encoding: "utf8" });
-    const job = parseAllDocuments(out).map((d) => d.toJS() as Record<string, any> | null).find((d) => d?.kind === "Job")!;
+    const job = parseAllDocuments(out)
+      .map((d) => d.toJS() as Record<string, any> | null)
+      .find((d) => d?.kind === "Job")!;
     expect(job.spec.template.spec.containers[0].args).toEqual(["node", "dist/index.js", "migrate"]);
   });
 
@@ -445,7 +447,9 @@ describe.skipIf(!helm)("chart: task API", () => {
   const docs = (...set: string[]) => {
     const r = template(...set);
     expect(r.stderr).toBe("");
-    return parseAllDocuments(r.stdout).map((d) => d.toJS() as Record<string, any> | null).filter((d): d is Record<string, any> => !!d);
+    return parseAllDocuments(r.stdout)
+      .map((d) => d.toJS() as Record<string, any> | null)
+      .filter((d): d is Record<string, any> => !!d);
   };
   const grace = (all: Record<string, any>[]) => all.find((d) => d.kind === "Deployment")!.spec.template.spec.terminationGracePeriodSeconds;
 

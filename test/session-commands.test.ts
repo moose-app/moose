@@ -83,9 +83,7 @@ describe.skipIf(!admin)("session commands on PostgreSQL", () => {
     await server(`DROP DATABASE ${name} WITH (FORCE)`);
   });
   const tx = <T>(fn: (tx: Tx) => Promise<T>) => db.transaction(fn);
-  beforeEach(
-    async () => void (await tx((t) => pgTx(t).query("TRUNCATE sessions, session_keys, session_entries, session_merges, session_erasures, tasks, incident_records, code_changes CASCADE"))),
-  );
+  beforeEach(async () => void (await tx((t) => pgTx(t).query("TRUNCATE sessions, session_keys, session_entries, session_merges, session_erasures, tasks, incident_records, code_changes CASCADE"))));
 
   let events = 0;
   const slack = {
@@ -116,7 +114,10 @@ describe.skipIf(!admin)("session commands on PostgreSQL", () => {
     await send(`${merge} confirm`);
     expect(await send("session undo", A, "UADMIN")).toContain("Undone");
     const { rows } = await tx((t) => pgTx(t).query("SELECT confirmed_by, undone_by FROM session_merges ORDER BY merged_at"));
-    expect(rows).toEqual([{ confirmed_by: "slack:U1", undone_by: "slack:U1" }, { confirmed_by: "slack:U1", undone_by: "slack:UADMIN" }]);
+    expect(rows).toEqual([
+      { confirmed_by: "slack:U1", undone_by: "slack:U1" },
+      { confirmed_by: "slack:U1", undone_by: "slack:UADMIN" },
+    ]);
   });
 
   it("refuses guests, apps, and another private channel's thread", async () => {
@@ -285,7 +286,10 @@ describe.skipIf(!admin)("session commands on PostgreSQL", () => {
     const places = new Places({ slack: () => slack, gitlab: { project: async (p) => ({ visibility: p === "g/open" ? "internal" : "private", merge_requests_access_level: "enabled" }) }, log: quiet });
     const logged = new SessionCommands({ db, tasks, cfg, sessionLog: new SessionLog({ db, places, log: quiet }), log: quiet });
     const ask = (at = A) =>
-      logged.run({ id: `e${++events}`, source: "slack", actor: { id: "U1" }, text: "session delete confirm", reply: { kind: "slack", channel: at.channel, threadTs: at.ts }, thread: { ts: at.ts } }, slack);
+      logged.run(
+        { id: `e${++events}`, source: "slack", actor: { id: "U1" }, text: "session delete confirm", reply: { kind: "slack", channel: at.channel, threadTs: at.ts }, thread: { ts: at.ts } },
+        slack,
+      );
     const a = await session(A);
     for (const place of [`slack:T1:${A.channel}`, "gitlab:git.example.com:g/open"]) await say(a, { kind: "place", place });
     expect(await ask()).toContain("Deleted 2");

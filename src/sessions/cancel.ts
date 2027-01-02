@@ -50,9 +50,7 @@ export function createCancel(o: CancelOptions) {
     const key = sessionKey.slack(m.team, m.channel, m.threadTs);
     try {
       const visibility = await o.sessionLog.places.source(slackPlace(m.team, m.channel));
-      const { stopped, others } = await o.db.transaction((tx) =>
-        o.sessionLog.cancel(tx, { key, user: m.user, admin: !m.viaApp && admins.has(m.user), event: m.event, visibility }),
-      );
+      const { stopped, others } = await o.db.transaction((tx) => o.sessionLog.cancel(tx, { key, user: m.user, admin: !m.viaApp && admins.has(m.user), event: m.event, visibility }));
       o.log.info({ by: m.user, channel: m.channel, stopped, others }, "cancel");
       if (stopped) {
         const rest = others ? (zh ? "这里还有别人发起的任务在继续，只有发起人或管理员可以取消。" : " Something that somebody else asked for goes on here: only they or an admin can cancel it.") : "";

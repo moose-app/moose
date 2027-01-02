@@ -509,9 +509,7 @@ export class RedisTriageState implements TriageState {
     return this.op(
       "join burst",
       async () =>
-        String(
-          await this.client.eval(JOIN_BURST, 1, `triage:burst-lead:${key}`, m.firing, windowMs, JSON.stringify(m), this.ttlMs, `${this.client.options.keyPrefix ?? ""}triage:burst-members:`),
-        ),
+        String(await this.client.eval(JOIN_BURST, 1, `triage:burst-lead:${key}`, m.firing, windowMs, JSON.stringify(m), this.ttlMs, `${this.client.options.keyPrefix ?? ""}triage:burst-members:`)),
       () => this.local.joinBurst(key, m, windowMs),
     );
   }

@@ -10,17 +10,14 @@ import type { PeerImage } from "./contract.js";
 
 /** A peer-supplied file name made safe for Slack: redacted, no markup, restricted to [A-Za-z0-9._-], at most 80 chars. */
 function safeName(name: string): string {
-  const clean = redact(displayName(name)).text.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 80);
+  const clean = redact(displayName(name))
+    .text.replace(/[^A-Za-z0-9._-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 80);
   return clean || "image.png";
 }
 
-export async function postPeerImages(o: {
-  images: PeerImage[];
-  files: ArtifactStore | undefined;
-  notifier: Notifier;
-  target: ReplyTarget;
-  log: Pick<Logger, "warn">;
-}): Promise<number> {
+export async function postPeerImages(o: { images: PeerImage[]; files: ArtifactStore | undefined; notifier: Notifier; target: ReplyTarget; log: Pick<Logger, "warn"> }): Promise<number> {
   if (!o.images.length) return 0;
   const upload = o.notifier.upload;
   if (!upload) {

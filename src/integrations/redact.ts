@@ -58,7 +58,10 @@ const CURL_USERS = [
   // "user:password"
   ...['"', "'"].map((q) => [String.raw`\\?${q}[^:${q}\r\n]{0,100}:`, q] as const),
   // user:"password", "user":password
-  ...['"', "'", ""].map((q) => [String.raw`(?:\\?"${NOT_CODE}(?:[^":\\\r\n]|\\(?!")){0,100}\\?"|\\?'${NOT_CODE}(?:[^':\\\r\n]|\\(?!')){0,100}\\?'|(?:[^\s:"'\\]|\\(?!["'])){0,100}):${q && String.raw`\\?${q}`}`, q] as const),
+  ...['"', "'", ""].map(
+    (q) =>
+      [String.raw`(?:\\?"${NOT_CODE}(?:[^":\\\r\n]|\\(?!")){0,100}\\?"|\\?'${NOT_CODE}(?:[^':\\\r\n]|\\(?!')){0,100}\\?'|(?:[^\s:"'\\]|\\(?!["'])){0,100}):${q && String.raw`\\?${q}`}`, q] as const,
+  ),
 ].map(([user, q]) => {
   // Up to the quote, less the `\` of an escaped one.
   const password = q ? String.raw`${atLeast(String.raw`[^\r\n${q}]`, 3)}(?<!\\(?=${q}))` : bare(3);
@@ -175,13 +178,19 @@ const PATTERNS: Pattern[] = [
   {
     // A quoted value runs to its quote; `","` is the next item of an argv array.
     name: "password-flag",
-    re: new RegExp(`(--(?:password|passwd|token|secret|api-key)(?:[ \\t]+(?:\\\\?["'])?|=\\\\?["']|["'][ \\t]*,[ \\t]*["']))(?!${REFERENCE}|id=|(?:[a-z_-]{1,40}|[\\w-]{0,40}(?:pass(?:word|wd)?|pwd|secret|token|key)s?)[:=](?![^\\s"']))${value(6)}`, "gi"),
+    re: new RegExp(
+      `(--(?:password|passwd|token|secret|api-key)(?:[ \\t]+(?:\\\\?["'])?|=\\\\?["']|["'][ \\t]*,[ \\t]*["']))(?!${REFERENCE}|id=|(?:[a-z_-]{1,40}|[\\w-]{0,40}(?:pass(?:word|wd)?|pwd|secret|token|key)s?)[:=](?![^\\s"']))${value(6)}`,
+      "gi",
+    ),
     replace: `$1${MARK}`,
   },
   {
     // `-p<password>` means a password to the MySQL tools only; `-p3306:3306` publishes a port.
     name: "mysql-password",
-    re: new RegExp(`\\b((?:mysql(?:dump|admin|check|import|pump|sh)?|mariadb(?:-dump|-admin)?)\\b[^\\r\\n]{0,200}?[ \\t]-p(?!rint[0f]?\\b|rune\\b|arallel\\b)(?:\\\\?["'])?)(?!${REFERENCE}|\\d+:\\d)${value(3)}`, "g"),
+    re: new RegExp(
+      `\\b((?:mysql(?:dump|admin|check|import|pump|sh)?|mariadb(?:-dump|-admin)?)\\b[^\\r\\n]{0,200}?[ \\t]-p(?!rint[0f]?\\b|rune\\b|arallel\\b)(?:\\\\?["'])?)(?!${REFERENCE}|\\d+:\\d)${value(3)}`,
+      "g",
+    ),
     replace: `$1${MARK}`,
   },
   { name: "xml-element", re: new RegExp(`(${XML_TAG})(?!${REFERENCE}|["'][ \\t]*\\+)[^<\\r\\n]+(?=</\\2[ \\t]*>)`, "gi"), replace: `$1${MARK}` },
@@ -394,7 +403,10 @@ export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; 
       found(p.name);
       if (!p.replace) return kept(was, MARK);
       // expand $1/$2 manually so the replacement can keep captured prefixes
-      return kept(was, p.replace.replace(/\$(\d)/g, (_, i) => String(args[Number(i)] ?? "")));
+      return kept(
+        was,
+        p.replace.replace(/\$(\d)/g, (_, i) => String(args[Number(i)] ?? "")),
+      );
     });
     if (known) text = writeEntities(text);
   }

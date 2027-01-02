@@ -134,7 +134,12 @@ describe.skipIf(!admin)("PostgreSQL", () => {
   it("ends the transaction of a callback that throws before returning a promise", async () => {
     const db = open(url);
     let kept: Tx | undefined;
-    await expect(db.transaction((tx: Tx) => { kept = tx; throw new Error("no"); })).rejects.toThrow("no");
+    await expect(
+      db.transaction((tx: Tx) => {
+        kept = tx;
+        throw new Error("no");
+      }),
+    ).rejects.toThrow("no");
     expect(kept!.done).toBe(true);
   });
 

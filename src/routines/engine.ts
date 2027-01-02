@@ -124,7 +124,7 @@ export function classifyInput(summary: unknown, previous: unknown, team: unknown
     input.triageOmitted = "the triage digest was left out: over the input limit";
   }
   // 4. the summary
-  for (let s = text; size() > MAX_JOB_INPUT_CHARS; ) {
+  for (let s = text; size() > MAX_JOB_INPUT_CHARS;) {
     s = s.slice(0, Math.max(0, s.length - (size() - MAX_JOB_INPUT_CHARS) - SUMMARY_CUT.length - 16));
     input.summary = s + SUMMARY_CUT;
     if (s.length === 0) break;
@@ -311,14 +311,7 @@ export async function runPipeline(h: PeriodHandle, d: EngineDeps): Promise<{ not
   return { notify: split.manifest.notify !== false };
 }
 
-async function runStep(
-  h: PeriodHandle,
-  d: EngineDeps,
-  pack: string,
-  step: { name: string; argv: string[] },
-  input: Record<string, unknown>,
-  budgetSec: number,
-): Promise<Record<string, unknown>> {
+async function runStep(h: PeriodHandle, d: EngineDeps, pack: string, step: { name: string; argv: string[] }, input: Record<string, unknown>, budgetSec: number): Promise<Record<string, unknown>> {
   const fields = { routine: h.name, period: h.period, step: step.name };
   const span = startRoutineStepSpan(h.span, { name: h.name, period: h.period, step: step.name, pack });
   const started = Date.now();
@@ -385,13 +378,7 @@ async function attempt(h: PeriodHandle, d: EngineDeps, pack: string, step: { nam
 }
 
 /** The classify run, through runJob (which takes its own slot). Not ok: the engine degrades. */
-async function classify(
-  h: PeriodHandle,
-  d: EngineDeps,
-  t: RoutineType,
-  summary: unknown,
-  triage?: TriageDigest | null,
-): Promise<{ ok: true; problems: unknown } | { ok: false; reason: string }> {
+async function classify(h: PeriodHandle, d: EngineDeps, t: RoutineType, summary: unknown, triage?: TriageDigest | null): Promise<{ ok: true; problems: unknown } | { ok: false; reason: string }> {
   const c = t.spec.classify!;
   const fields = { routine: h.name, period: h.period, step: "classify" };
   const budgetSec = c.budget?.wallClockSec ?? d.cfg.agent.wallClockSec.job;
@@ -408,7 +395,15 @@ async function classify(
     try {
       result = await h.refreshing(
         d.runJob(
-          { routine: h.name, period: h.period, dryRun: h.dryRun, packs: h.routine.packs, input: classifyInput(summary, prev, team, triage), outputSchema: t.outputSchema, ...(c.budget && { budget: c.budget }) },
+          {
+            routine: h.name,
+            period: h.period,
+            dryRun: h.dryRun,
+            packs: h.routine.packs,
+            input: classifyInput(summary, prev, team, triage),
+            outputSchema: t.outputSchema,
+            ...(c.budget && { budget: c.budget }),
+          },
           { caller: "job", signal: h.signal, ...(h.traceparent && { traceparent: h.traceparent }) },
         ),
       );

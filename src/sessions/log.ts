@@ -41,7 +41,11 @@ async function close(tx: Tx, state: "failed" | "cancelled", where: string, value
   const db = pgTx(tx);
   const { rows } = await db.query<{ id: string }>(`UPDATE runs SET state = '${state}', ${more}ended_at = clock_timestamp() WHERE ${OPEN} AND ${where} RETURNING id`, values);
   // A statement of its own: the first may have waited for a run that was storing a message, and does not see that.
-  if (rows.length) await forgetReplay(tx, rows.map((r) => r.id));
+  if (rows.length)
+    await forgetReplay(
+      tx,
+      rows.map((r) => r.id),
+    );
 }
 /** How often a run under way looks whether it was cancelled. */
 const WATCH_MS = 10_000;
@@ -60,8 +64,7 @@ export const erasedNotice = (request: string): string =>
     : "This thread's stored content was deleted after you asked, so I left this out. Ask again if you still need it.";
 
 /** In place of what was asked; in its language. */
-export const withdrawnNotice = (why: Withdrawn["why"], request: string): string =>
-  why === "erased" ? erasedNotice(request) : answerLang(request) === "zh" ? "已按要求停止。" : "Stopped, as asked.";
+export const withdrawnNotice = (why: Withdrawn["why"], request: string): string => (why === "erased" ? erasedNotice(request) : answerLang(request) === "zh" ? "已按要求停止。" : "Stopped, as asked.");
 
 export interface RunSpec {
   /** Its name within its event: the same when the event is handled again. */
@@ -295,7 +298,9 @@ export class SessionLog {
       if (!whose?.keys.some((k) => at.keys.includes(k))) continue;
       if (payload.for) {
         // An agent's delivery about a subject is of the subject's newest conclusion: whose that is, and since when.
-        const { rows: [given] } = await db.query<{ by: string | null; known: boolean; open: boolean }>(
+        const {
+          rows: [given],
+        } = await db.query<{ by: string | null; known: boolean; open: boolean }>(
           `SELECT given->>'by' AS by, given ? 'by' AS known, NOT EXISTS (SELECT 1 FROM run_stops s WHERE s.flow_id = $4 AND s.asked_at > (given->>'at')::timestamptz) AS open
            FROM agent_subjects WHERE agent = $1 AND subject = $2 AND delivery = $3`,
           [kind.slice(kind.indexOf(":") + 1), payload.subject, key, flow],
@@ -335,9 +340,18 @@ export class SessionLog {
     await close(tx, "cancelled", "id = ANY($1::uuid[])", [runs], "epoch = epoch + 1, ");
     const by = `slack:${c.user}`;
     await this.sessions.stop(tx, { sessionId: at.id, flows, actor: by, event: c.event });
-    await this.write(tx, {
-      key: c.key, kind: "note", body: { note: "stopped", by, runs, jobs: jobs.rows.map((j) => j.id) }, visibility: c.visibility, dedupeKey: `stop:${c.event}`, askedAt: new Date(),
-    }, new Map([[c.key, at.id]]));
+    await this.write(
+      tx,
+      {
+        key: c.key,
+        kind: "note",
+        body: { note: "stopped", by, runs, jobs: jobs.rows.map((j) => j.id) },
+        visibility: c.visibility,
+        dedupeKey: `stop:${c.event}`,
+        askedAt: new Date(),
+      },
+      new Map([[c.key, at.id]]),
+    );
     return { stopped, others };
   }
 
@@ -364,40 +378,73 @@ export class SessionLog {
     const origin = c?.event ? `${c.event.key}:${spec.name}` : randomUUID();
     // Nor outside its handling.
     const resumable = this.runs === "resume" && !!c?.event && !!inboxRun.getStore() && !spec.private;
-    const started = await this.attempt("start", async (tx): Promise<Started | Withdrawn["why"] | undefined> => {
-      const held = await this.sessions.holdAll(tx, keys);
-      const why = c && (await this.why(tx, keys, c));
-      if (why) return why;
-      if (!held.has(spec.key)) return undefined;
-      const had = resumable ? await this.found(tx, origin) : undefined;
-      const going = had?.resumable && had.route === spec.route ? await this.goOn(tx, had, spec, visibility) : undefined;
-      if (going) return going;
-      // Without a cause it is asked now: by the database's clock, as a deletion is.
-      const { rows } = await pgTx(tx).query<Pick<RunRow, "id" | "epoch" | "askedAt">>(
-        `INSERT INTO runs (origin, event_id, keys, work, route, phase, state, asked_by, asked_at, private, resumable, given, flow_id)
+    const started = await this.attempt(
+      "start",
+      async (tx): Promise<Started | Withdrawn["why"] | undefined> => {
+        const held = await this.sessions.holdAll(tx, keys);
+        const why = c && (await this.why(tx, keys, c));
+        if (why) return why;
+        if (!held.has(spec.key)) return undefined;
+        const had = resumable ? await this.found(tx, origin) : undefined;
+        const going = had?.resumable && had.route === spec.route ? await this.goOn(tx, had, spec, visibility) : undefined;
+        if (going) return going;
+        // Without a cause it is asked now: by the database's clock, as a deletion is.
+        const { rows } = await pgTx(tx).query<Pick<RunRow, "id" | "epoch" | "askedAt">>(
+          `INSERT INTO runs (origin, event_id, keys, work, route, phase, state, asked_by, asked_at, private, resumable, given, flow_id)
          VALUES ($1, $2, $3, $4, $5, $6, 'running', $7, coalesce($8, clock_timestamp()), $9, $10, $11, $12)
          ON CONFLICT (origin) DO UPDATE SET state = 'running', epoch = runs.epoch + 1, event_id = EXCLUDED.event_id, route = EXCLUDED.route, private = EXCLUDED.private,
            resumable = EXCLUDED.resumable, given = EXCLUDED.given, created_at = clock_timestamp(), ended_at = NULL, ${AGAIN}
          RETURNING id, epoch, asked_at AS "askedAt"`,
-        [origin, c?.event?.id ?? null, keys, spec.work, spec.route, spec.phase ?? null, spec.askedBy ?? null, c ? new Date(c.at) : null, spec.private, resumable, spec.given === undefined ? null : JSON.stringify(spec.given), flow.getStore() ?? null],
-      );
-      const run = rows[0]!;
-      if (run.epoch > 1) await forgetReplay(tx, [run.id]);
-      return { ...run, again: !!had, ...(spec.given !== undefined && { given: spec.given }) };
-    }, resumable);
+          [
+            origin,
+            c?.event?.id ?? null,
+            keys,
+            spec.work,
+            spec.route,
+            spec.phase ?? null,
+            spec.askedBy ?? null,
+            c ? new Date(c.at) : null,
+            spec.private,
+            resumable,
+            spec.given === undefined ? null : JSON.stringify(spec.given),
+            flow.getStore() ?? null,
+          ],
+        );
+        const run = rows[0]!;
+        if (run.epoch > 1) await forgetReplay(tx, [run.id]);
+        return { ...run, again: !!had, ...(spec.given !== undefined && { given: spec.given }) };
+      },
+      resumable,
+    );
     if (typeof started === "string") throw new Withdrawn(started);
     if (!started) return undefined;
     const { before, again, ...run } = started;
     if (run.ended) countResumed("ended");
     else if (before) countResumed("continued");
     else if (again) countResumed("restarted");
-    if (run.ended || before || again) this.o.log.info({ run: run.id, epoch: run.epoch, route: spec.route, phase: spec.phase, steps: before?.steps.length, activeMs: before?.activeMs, how: run.ended ? "ended" : before ? "continued" : "restarted" }, "session log: a run's event is handled again");
+    if (run.ended || before || again)
+      this.o.log.info(
+        { run: run.id, epoch: run.epoch, route: spec.route, phase: spec.phase, steps: before?.steps.length, activeMs: before?.activeMs, how: run.ended ? "ended" : before ? "continued" : "restarted" },
+        "session log: a run's event is handled again",
+      );
     const { sealer } = this;
-    const journal = sealer && !spec.private && !run.ended && new SessionJournal({
-      sealer,
-      run, key: spec.key, visibility, askedAt: run.askedAt, resumable, check: this.runs === "record", before, sessions: this.sessions, log: this.o.log,
-      attempt: (what, fn) => this.attempt(what, fn, resumable, false),
-    });
+    const journal =
+      sealer &&
+      !spec.private &&
+      !run.ended &&
+      new SessionJournal({
+        sealer,
+        run,
+        key: spec.key,
+        visibility,
+        askedAt: run.askedAt,
+        resumable,
+        check: this.runs === "record",
+        before,
+        sessions: this.sessions,
+        log: this.o.log,
+        attempt: (what, fn) => this.attempt(what, fn, resumable, false),
+      });
     return { ...run, spec, visibility, resumable, ...(journal && { journal }) };
   }
 
@@ -435,7 +482,15 @@ export class SessionLog {
     }
     const { rows } = await db.query<{ epoch: number; resumes: number }>("UPDATE runs SET state = 'running', epoch = epoch + 1, resumes = resumes + 1 WHERE id = $1 RETURNING epoch, resumes", [id]);
     const { epoch, resumes } = rows[0]!;
-    await this.write(tx, { key: spec.key, kind: "note", body: { note: "went on after its Pod was lost", route: spec.route, times: resumes }, visibility, runId: id, dedupeKey: `run:${id}:${epoch}:note`, askedAt });
+    await this.write(tx, {
+      key: spec.key,
+      kind: "note",
+      body: { note: "went on after its Pod was lost", route: spec.route, times: resumes },
+      visibility,
+      runId: id,
+      dedupeKey: `run:${id}:${epoch}:note`,
+      askedAt,
+    });
     return { id, epoch, askedAt, ...given, before };
   }
 
@@ -447,7 +502,9 @@ export class SessionLog {
     const event = cause.getStore()?.event;
     if (this.runs !== "resume" || !event) return undefined;
     const found = await this.attempt("route", async (tx) => {
-      const { rows } = await pgTx(tx).query<{ route: string }>("SELECT route FROM runs WHERE event_id = $1 AND work = 'chat' AND resumable AND state <> 'cancelled' ORDER BY created_at DESC LIMIT 1", [event.id]);
+      const { rows } = await pgTx(tx).query<{ route: string }>("SELECT route FROM runs WHERE event_id = $1 AND work = 'chat' AND resumable AND state <> 'cancelled' ORDER BY created_at DESC LIMIT 1", [
+        event.id,
+      ]);
       return rows[0]?.route;
     });
     return found;
@@ -460,7 +517,8 @@ export class SessionLog {
 
   /** The run stopped here and is to go on elsewhere. As it is without this, but for who looks at it meanwhile. */
   async interrupted(run: LoggedRun | undefined): Promise<void> {
-    if (run && !inboxRun.getStore()?.signal.aborted) await this.attempt("interrupt", (tx) => pgTx(tx).query("UPDATE runs SET state = 'queued' WHERE id = $1 AND epoch = $2 AND state = 'running'", [run.id, run.epoch]));
+    if (run && !inboxRun.getStore()?.signal.aborted)
+      await this.attempt("interrupt", (tx) => pgTx(tx).query("UPDATE runs SET state = 'queued' WHERE id = $1 AND epoch = $2 AND state = 'running'", [run.id, run.epoch]));
   }
 
   /**
@@ -473,21 +531,34 @@ export class SessionLog {
     const keys: [string, ...string[]] = [spec.key, ...(storing ? (cause.getStore()?.keys ?? []).filter((k) => k !== spec.key) : [])];
     const body = { route: spec.route, ...(spec.phase && { phase: spec.phase }), state: r.state, ...(r.errorType && { errorType: r.errorType }) };
     const told = spec.told ? spec.told(r) : r;
-    const ended = await this.attempt("end", async (tx) => {
-      const held = await this.sessions.holdAll(tx, keys);
-      const { rowCount } = await pgTx(tx).query("UPDATE runs SET state = $3, ended_at = clock_timestamp() WHERE id = $1 AND epoch = $2 AND state = 'running'", [run.id, run.epoch, r.state]);
-      if (!rowCount) {
-        // Another Pod's by now, or cancelled: by a person, or with its session's content.
-        return (await this.sessions.cancelled(tx, run.id)) ?? "lost";
-      }
-      if (run.journal) await forgetReplay(tx, [run.id]);
-      await this.write(tx, {
-        key: spec.key, kind: "result", visibility: run.visibility, runId: run.id, dedupeKey: `run:${run.id}:${run.epoch}:end`, askedAt: run.askedAt,
-        ...(spec.private ? { body } : { body: { ...body, ...(told && (told.output !== undefined ? { output: told.output as Json } : { answer: told.answer })) }, data: r as unknown as Json }),
-      }, held);
-      await storing?.(tx, keys);
-      return "ended";
-    }, run.resumable);
+    const ended = await this.attempt(
+      "end",
+      async (tx) => {
+        const held = await this.sessions.holdAll(tx, keys);
+        const { rowCount } = await pgTx(tx).query("UPDATE runs SET state = $3, ended_at = clock_timestamp() WHERE id = $1 AND epoch = $2 AND state = 'running'", [run.id, run.epoch, r.state]);
+        if (!rowCount) {
+          // Another Pod's by now, or cancelled: by a person, or with its session's content.
+          return (await this.sessions.cancelled(tx, run.id)) ?? "lost";
+        }
+        if (run.journal) await forgetReplay(tx, [run.id]);
+        await this.write(
+          tx,
+          {
+            key: spec.key,
+            kind: "result",
+            visibility: run.visibility,
+            runId: run.id,
+            dedupeKey: `run:${run.id}:${run.epoch}:end`,
+            askedAt: run.askedAt,
+            ...(spec.private ? { body } : { body: { ...body, ...(told && (told.output !== undefined ? { output: told.output as Json } : { answer: told.answer })) }, data: r as unknown as Json }),
+          },
+          held,
+        );
+        await storing?.(tx, keys);
+        return "ended";
+      },
+      run.resumable,
+    );
     if (ended === "cancelled" || ended === "erased") throw new Withdrawn(ended);
     if (ended === "lost" && run.resumable) throw new Interrupted("the run was taken over, or has to start again");
     return ended === "ended";
@@ -538,7 +609,11 @@ export class SessionLog {
 
   /** Holds the sessions that the ends of these jobs are written to: before the jobs' own rows. */
   async holdJobs(tx: Tx, jobs: readonly Job[]): Promise<void> {
-    await this.sessions.holdAll(tx, jobs.flatMap((j) => this.o.jobKey?.(j) ?? []), jobs.map((j) => j.sessionId));
+    await this.sessions.holdAll(
+      tx,
+      jobs.flatMap((j) => this.o.jobKey?.(j) ?? []),
+      jobs.map((j) => j.sessionId),
+    );
   }
 
   /** A job that has succeeded, failed or been cancelled, in that transaction. */
@@ -552,7 +627,12 @@ export class SessionLog {
     await this.write(tx, {
       ...(found ? { key: key! } : { sessionId: job.sessionId }),
       kind: "job",
-      body: { job: job.id, kind: job.kind, state: job.state, ...(Object.fromEntries(Object.entries(text).filter(([, v]) => typeof v === "string" || typeof v === "number")) as { [key: string]: Json }) },
+      body: {
+        job: job.id,
+        kind: job.kind,
+        state: job.state,
+        ...(Object.fromEntries(Object.entries(text).filter(([, v]) => typeof v === "string" || typeof v === "number")) as { [key: string]: Json }),
+      },
       visibility: place ? this.places.known(place) : { kind: "place", place: `session:${job.sessionId}` },
       dedupeKey: `job:${job.id}`,
       askedAt: job.createdAt,
@@ -573,7 +653,10 @@ export class SessionLog {
       "SELECT dedupe_key, key, visibility, asked_at FROM session_entries WHERE dedupe_key = ANY($1) AND key IS NOT NULL",
       [ids.map((id) => `action:${id}:proposed`)],
     );
-    await this.sessions.holdAll(tx, rows.map((r) => r.key));
+    await this.sessions.holdAll(
+      tx,
+      rows.map((r) => r.key),
+    );
     const at = new Map(rows.map((r) => [r.dedupe_key, r]));
     return async (a) => {
       const p = at.get(`action:${a.id}:proposed`);
@@ -599,13 +682,19 @@ export class SessionLog {
       first: async (root, keys) => {
         const later = "(resumable AND asked_at > $2)";
         const at = [keys, e.askedAt ?? "infinity"];
-        const { rows } = await db.query<{ asked_by: string | null }>(`SELECT DISTINCT asked_by FROM runs WHERE ${OPEN} AND keys && $1 AND NOT ${later} AND created_at > now() - make_interval(hours => $3)`, [...at, RUN_HOURS]);
+        const { rows } = await db.query<{ asked_by: string | null }>(
+          `SELECT DISTINCT asked_by FROM runs WHERE ${OPEN} AND keys && $1 AND NOT ${later} AND created_at > now() - make_interval(hours => $3)`,
+          [...at, RUN_HOURS],
+        );
         if (!rows.every((r) => e.mayStop(r.asked_by ?? undefined))) return "run";
         if (!(await this.endJobs(tx, root, keys))) return "job";
         // The epoch rises: what they still find is not written.
         await close(tx, "cancelled", `keys && $1 AND NOT ${later}`, at, "epoch = epoch + 1, ");
         const again = await db.query<{ id: string }>(`UPDATE runs SET state = 'queued', epoch = epoch + 1, ${AGAIN} WHERE ${OPEN} AND keys && $1 AND ${later} RETURNING id`, at);
-        await forgetReplay(tx, again.rows.map((r) => r.id));
+        await forgetReplay(
+          tx,
+          again.rows.map((r) => r.id),
+        );
         await this.o.onErase?.(tx, keys);
         return undefined;
       },

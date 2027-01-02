@@ -71,7 +71,6 @@ const last = (a: Kept | undefined, b: Kept, order: Order) => (a && order(a, b) >
 const asked: Order = (a, b) => (a.asked ?? -1) - (b.asked ?? -1);
 const concluded: Order = (a, b) => a.concluded - b.concluded;
 /** At equal times one that does not match counts as later; the rest only makes the result independent of the order of arrival. */
-const tie: Order = (a, b) =>
-  Number(a.event === undefined) - Number(b.event === undefined) || asked(a, b) || Number((a.event ?? "") > (b.event ?? "")) - Number((a.event ?? "") < (b.event ?? ""));
+const tie: Order = (a, b) => Number(a.event === undefined) - Number(b.event === undefined) || asked(a, b) || Number((a.event ?? "") > (b.event ?? "")) - Number((a.event ?? "") < (b.event ?? ""));
 const byAsked: Order = (a, b) => asked(a, b) || concluded(a, b) || tie(a, b);
 const byConcluded: Order = (a, b) => concluded(a, b) || tie(a, b);

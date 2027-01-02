@@ -87,7 +87,14 @@ export function createInternalApi(o: InternalApiOptions): { route: Route } {
       );
       log.info({ routine: body.routine, period: body.period, source, runId: result.runId, state: result.state, degraded: result.degraded }, "internal run finished");
       if (res.destroyed) return;
-      sendJson(res, { runId: result.runId ?? null, traceId: result.traceId ?? null, state: result.state, output: result.output, degraded: result.degraded, ...(result.reason && { reason: result.reason }) });
+      sendJson(res, {
+        runId: result.runId ?? null,
+        traceId: result.traceId ?? null,
+        state: result.state,
+        output: result.output,
+        degraded: result.degraded,
+        ...(result.reason && { reason: result.reason }),
+      });
     } catch (err) {
       if (err instanceof JobRequestError) throw new HttpError(err.status, err.code, err.message);
       throw err;
@@ -99,7 +106,10 @@ export function createInternalApi(o: InternalApiOptions): { route: Route } {
     const parsed = FireRequest.safeParse(await readBody(req, 64 * 1024, 413));
     if (!parsed.success) throw new HttpError(400, "bad_request", z.prettifyError(parsed.error));
     const answer = await o.routines!.fire(name, parsed.data, source);
-    log.info({ routine: name, period: parsed.data.period, dryRun: parsed.data.dryRun ?? false, source, status: answer.status, ...("state" in answer.body && { state: answer.body.state }) }, "period submitted");
+    log.info(
+      { routine: name, period: parsed.data.period, dryRun: parsed.data.dryRun ?? false, source, status: answer.status, ...("state" in answer.body && { state: answer.body.state }) },
+      "period submitted",
+    );
     sendJson(res, answer.body, answer.status);
   }
 

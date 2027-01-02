@@ -62,7 +62,9 @@ describe("LiteLLM/Claude cache usage", () => {
 
   it("splits prompt tokens into uncached, cache-read and cache-write and prices each at its own rate", async () => {
     const baseUrl = await fakeGateway([CALL_1_USAGE, CALL_2_USAGE]);
-    const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
+    const cfg = loadConfig(
+      { ...base, MOOSE_CONFIG: "f" },
+      () => `llm:
   baseUrl: ${baseUrl}
   models:
     sonnet:
@@ -73,7 +75,8 @@ describe("LiteLLM/Claude cache usage", () => {
     job: [{ model: sonnet }]
     gate: [{ model: sonnet }]
     summary: [{ model: sonnet }]
-`);
+`,
+    );
     const llm = createLlm(cfg);
 
     const first = await llm.chat([{ role: "user", content: "first" }]);

@@ -19,7 +19,7 @@ secrets:
 	@if command -v gitleaks >/dev/null 2>&1; then gitleaks git --config .gitleaks.toml --verbose .; else echo "gitleaks not installed; skipping (brew install gitleaks)"; fi
 
 hooks:
-	git config core.hooksPath .githooks && echo "git hooks enabled (.githooks/pre-commit runs gitleaks on staged changes)"
+	git config core.hooksPath .githooks && echo "git hooks enabled (.githooks/pre-commit formats staged files and runs gitleaks on staged changes)"
 
 run:
 	npm run dev

@@ -30,7 +30,10 @@ function checkedTable(table: string): string {
 export async function pendingMigrations(tx: PgTx, dir = MIGRATIONS_DIR, table = MIGRATIONS_TABLE): Promise<string[]> {
   checkedTable(table);
   // The library records a file under its name without the extension.
-  const wanted = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort().map((f) => f.slice(0, -4));
+  const wanted = readdirSync(dir)
+    .filter((f) => f.endsWith(".sql"))
+    .sort()
+    .map((f) => f.slice(0, -4));
   if (!wanted.length) {
     await tx.query("SELECT 1");
     return [];

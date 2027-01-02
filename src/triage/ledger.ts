@@ -94,7 +94,11 @@ export class Ledger implements PeerLedger {
     const code = isCodeTool(call.name);
     const cluster = call.name === K8S_TOOL ? (call.args as { cluster?: unknown } | null)?.cluster : undefined;
     if (call.isError || !(splitToolName(call.name) || cluster || code) || this.added >= MAX_ENTRIES) return undefined;
-    const t = code ? { server: "code", tool: call.name, args: call.args as Record<string, unknown> } : cluster ? { server: `cluster:${String(cluster)}`, tool: K8S_TOOL, args: call.args as Record<string, unknown> } : panelTool(call.name, call.args);
+    const t = code
+      ? { server: "code", tool: call.name, args: call.args as Record<string, unknown> }
+      : cluster
+        ? { server: `cluster:${String(cluster)}`, tool: K8S_TOOL, args: call.args as Record<string, unknown> }
+        : panelTool(call.name, call.args);
     if (!t.server) return undefined;
     const id = `E${this.next++}`;
     this.added++;

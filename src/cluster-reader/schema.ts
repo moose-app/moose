@@ -54,7 +54,11 @@ export type ClusterQuery = z.infer<typeof querySchema>;
 export const QUERIES = ["workloads", "pods", "events", "nodes", "rollout", "logs"] as const satisfies readonly ClusterQuery["query"][];
 
 /** A zod error as one line for the model or a log: field and problem, never the value. */
-export const issuesText = (e: z.ZodError): string => e.issues.map((i) => `${i.path.join(".") || "query"}: ${i.message}`).join("; ").slice(0, 500);
+export const issuesText = (e: z.ZodError): string =>
+  e.issues
+    .map((i) => `${i.path.join(".") || "query"}: ${i.message}`)
+    .join("; ")
+    .slice(0, 500);
 
 const dataSchema = z.strictObject({
   items: z.array(z.record(z.string(), z.unknown())).max(MAX_ITEMS).optional(),
@@ -83,7 +87,18 @@ export type ClusterResult = z.infer<typeof resultSchema>;
  * the cluster's reader needs one, so a read of any that it serves answers it.
  */
 export function covers(read: ClusterQuery, missed: ClusterQuery, o: { truncated?: boolean; anyNamespace?: boolean } = {}): boolean {
-  type Target = { namespace?: string; kind?: string; name?: string; container?: string; previous?: boolean; labels?: Record<string, string>; warningsOnly?: boolean; sinceMinutes?: number; lines?: number; limit?: number };
+  type Target = {
+    namespace?: string;
+    kind?: string;
+    name?: string;
+    container?: string;
+    previous?: boolean;
+    labels?: Record<string, string>;
+    warningsOnly?: boolean;
+    sinceMinutes?: number;
+    lines?: number;
+    limit?: number;
+  };
   const [r, m] = [read as Target, missed as Target];
   if (read.query !== missed.query || r.container !== m.container || r.previous !== m.previous) return false;
   // Logs: as far back as was asked. A read without a window goes back further than any.

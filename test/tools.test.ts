@@ -37,7 +37,8 @@ describe("redact", () => {
   });
   it("keeps a URL's port and path; only user:pass@ or a random part is redacted", () => {
     // An O2 MCP error: the port and the path (with an org identifier) once read as one random token.
-    const timeout = "MCP error -32603: Tool execution failed: Network error: Request timeout after 30 seconds while calling POST http://localhost:5080/api/7Qx2Lr9TfK4mWb8ZsN1cVdH5pYe/_search?type=logs";
+    const timeout =
+      "MCP error -32603: Tool execution failed: Network error: Request timeout after 30 seconds while calling POST http://localhost:5080/api/7Qx2Lr9TfK4mWb8ZsN1cVdH5pYe/_search?type=logs";
     expect(redact(timeout)).toEqual({ text: timeout, count: 0 });
     const prom = "calling POST http://localhost:5080/api/default/prometheus/api/v1/query_range";
     expect(redact(prom)).toEqual({ text: prom, count: 0 });
@@ -111,13 +112,16 @@ describe("HttpOnyxClient", () => {
 describe("createSlackReader", () => {
   const api = (over: Partial<SlackWebApi["conversations"]> = {}): SlackWebApi => ({
     conversations: {
-      replies: vi.fn().mockResolvedValueOnce({
-        messages: [
-          { ts: "1", user: "U1", text: "hi <@U2> see <https://x.test/a|the doc> &amp; <#C9|ops>", files: [{ name: "log.txt" }] },
-          { ts: "2", subtype: "channel_join", user: "U3", text: "joined" },
-        ],
-        response_metadata: { next_cursor: "c2" },
-      }).mockResolvedValueOnce({ messages: [{ ts: "3", bot_id: "B1", username: "alertbot", text: "firing" }] }),
+      replies: vi
+        .fn()
+        .mockResolvedValueOnce({
+          messages: [
+            { ts: "1", user: "U1", text: "hi <@U2> see <https://x.test/a|the doc> &amp; <#C9|ops>", files: [{ name: "log.txt" }] },
+            { ts: "2", subtype: "channel_join", user: "U3", text: "joined" },
+          ],
+          response_metadata: { next_cursor: "c2" },
+        })
+        .mockResolvedValueOnce({ messages: [{ ts: "3", bot_id: "B1", username: "alertbot", text: "firing" }] }),
       info: vi.fn().mockResolvedValue({ channel: { id: "C1", name: "ops", is_private: false } }),
       ...over,
     },
@@ -143,7 +147,10 @@ describe("createSlackReader", () => {
 
   it("does not remember a failed lookup", async () => {
     const a = api();
-    a.users.info = vi.fn().mockRejectedValueOnce(new Error("rate limited")).mockResolvedValue({ user: { real_name: "Ann" } });
+    a.users.info = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("rate limited"))
+      .mockResolvedValue({ user: { real_name: "Ann" } });
     const r = createSlackReader(a);
     expect(await r.userName("U9")).toBe("U9");
     expect(await r.userName("U9")).toBe("Ann");
@@ -160,8 +167,7 @@ describe("createSlackReader", () => {
 
   it("reports a channel it cannot describe as unknown rather than failing", async () => {
     const boom = (data: object) => Object.assign(new Error("An API error occurred"), { data });
-    const r = (data: object) =>
-      createSlackReader(api({ info: vi.fn().mockRejectedValue(boom(data)) })).channel("C9");
+    const r = (data: object) => createSlackReader(api({ info: vi.fn().mockRejectedValue(boom(data)) })).channel("C9");
     // private channel without groups:read (the real production case), DM scopes, bot not a member
     expect(await r({ error: "missing_scope", needed: "groups:read" })).toMatchObject({ id: "C9", kind: "unknown" });
     expect((await r({ error: "missing_scope", needed: "im:read" })).kind).toBe("unknown");

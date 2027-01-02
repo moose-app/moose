@@ -37,7 +37,9 @@ export class Sealer {
     const all = Buffer.from(sealed, "base64");
     if (all.length < NONCE + TAG) return undefined;
     try {
-      const decipher = createDecipheriv("aes-256-gcm", this.key, all.subarray(0, NONCE), { authTagLength: TAG }).setAAD(Buffer.from(of)).setAuthTag(all.subarray(NONCE, NONCE + TAG));
+      const decipher = createDecipheriv("aes-256-gcm", this.key, all.subarray(0, NONCE), { authTagLength: TAG })
+        .setAAD(Buffer.from(of))
+        .setAuthTag(all.subarray(NONCE, NONCE + TAG));
       return JSON.parse(decipher.update(all.subarray(NONCE + TAG), undefined, "utf8") + decipher.final("utf8")) as Json;
     } catch {
       return undefined;

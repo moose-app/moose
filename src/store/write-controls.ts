@@ -82,17 +82,10 @@ export const covers = (scope: Scope, target: Scope): boolean =>
     return a === undefined || b === undefined || (f === "actionType" ? written(a) === written(b) : a === b);
   });
 
-export const describeScope = (scope: Scope): string =>
-  FIELDS.flatMap((f) => (scope[f] === undefined ? [] : [`${f === "actionType" ? "action" : f}=${scope[f]}`])).join(" ") || "everything";
+export const describeScope = (scope: Scope): string => FIELDS.flatMap((f) => (scope[f] === undefined ? [] : [`${f === "actionType" ? "action" : f}=${scope[f]}`])).join(" ") || "everything";
 
 /** The decision, from the stops in force for this check and whether the action has an exemption. */
-export function decide(
-  stops: readonly { id: string; level: StopLevel; scope: Scope }[],
-  freezes: readonly Freeze[],
-  target: WriteTarget,
-  exempted: boolean,
-  now = new Date(),
-): WriteDecision {
+export function decide(stops: readonly { id: string; level: StopLevel; scope: Scope }[], freezes: readonly Freeze[], target: WriteTarget, exempted: boolean, now = new Date()): WriteDecision {
   const stop = stops.find((s) => (s.level === "writes" || target.kind === "action" || target.production) && covers(s.scope, target));
   if (stop) return { allowed: false, by: "stop", reason: `stopped: ${stop.level}, ${describeScope(stop.scope)} (stop ${stop.id})` };
   if (target.kind !== "action" || exempted) return { allowed: true };

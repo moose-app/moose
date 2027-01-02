@@ -71,7 +71,15 @@ const note = (c: Comment): GitlabNote => ({
 function parsed(kind: CommentKind, c: Comment): GithubComment {
   const pr = kind === "review" ? /\/pulls\/(\d+)$/.exec(c.pull_request_url ?? "")?.[1] : /\/pull\/(\d+)#/.exec(c.html_url ?? "")?.[1];
   const diff = kind === "review" && c.path && c.subject_type !== "file" && { path: c.path, line: c.line, startLine: c.start_line, side: c.side, startSide: c.start_side, commit: c.commit_id };
-  return { ...(diff && { diff }), kind, pr: pr ? Number(pr) : undefined, note: note(c), bot: c.user?.type !== "User", ...(c.in_reply_to_id && { rootId: c.in_reply_to_id }), ...(c.pull_request_review_id && { reviewId: c.pull_request_review_id }) };
+  return {
+    ...(diff && { diff }),
+    kind,
+    pr: pr ? Number(pr) : undefined,
+    note: note(c),
+    bot: c.user?.type !== "User",
+    ...(c.in_reply_to_id && { rootId: c.in_reply_to_id }),
+    ...(c.pull_request_review_id && { reviewId: c.pull_request_review_id }),
+  };
 }
 
 export interface GithubApiOptions {
@@ -133,7 +141,10 @@ export class GithubApi {
   /** Comments of the repository touched since then; those on diff lines since `diffSince`. */
   async commentsSince(repo: string, since: Date, diffSince = since): Promise<GithubComment[]> {
     const all: GithubComment[] = [];
-    for (const [kind, at, from] of [["issue", "issues", since], ["review", "pulls", diffSince]] as const) {
+    for (const [kind, at, from] of [
+      ["issue", "issues", since],
+      ["review", "pulls", diffSince],
+    ] as const) {
       const q = `sort=updated&direction=asc&since=${encodeURIComponent(from.toISOString())}`;
       for await (const page of this.pages<Comment>(`${path(repo)}/${at}/comments?${q}`)) all.push(...page.map((c) => parsed(kind, c)));
     }

@@ -55,7 +55,12 @@ async function answer(q: ClusterQuery, kube: Kube, signal: AbortSignal): Promise
     case "workloads": {
       const kinds = q.kind ? [q.kind] : WORKLOAD_KINDS;
       const lists = await Promise.all(kinds.map((k) => list(kube, inNamespace("/apis/apps/v1", q.namespace, PLURAL[k]), selector(q.labels), signal, (o) => workload(k, o))));
-      return pick(lists.flatMap((l) => l.entries), lists.some((l) => l.more), q.limit, "not fully available");
+      return pick(
+        lists.flatMap((l) => l.entries),
+        lists.some((l) => l.more),
+        q.limit,
+        "not fully available",
+      );
     }
     case "pods": {
       const params = { ...selector(q.labels), ...(q.name && { fieldSelector: `metadata.name=${q.name}` }) };
@@ -109,7 +114,13 @@ async function answer(q: ClusterQuery, kube: Kube, signal: AbortSignal): Promise
 const inNamespace = (api: string, namespace: string | undefined, plural: string) => (namespace ? `${api}/namespaces/${namespace}/${plural}` : `${api}/${plural}`);
 
 const selector = (labels: Record<string, string> | undefined): Record<string, string> =>
-  labels && Object.keys(labels).length ? { labelSelector: Object.entries(labels).map(([k, v]) => `${k}=${v}`).join(",") } : {};
+  labels && Object.keys(labels).length
+    ? {
+        labelSelector: Object.entries(labels)
+          .map(([k, v]) => `${k}=${v}`)
+          .join(","),
+      }
+    : {};
 
 /** Reads a list page by page, keeping only the picked fields of each page. `more`: there were pages beyond the last. */
 async function list(kube: Kube, path: string, params: Record<string, string>, signal: AbortSignal, project: (o: Obj) => Entry): Promise<{ entries: Entry[]; more: boolean }> {
@@ -139,8 +150,7 @@ function cutNote(found: number, limit: number, more: boolean): Pick<ResultData, 
 /** Without the fields that are absent, so a result carries no nulls. */
 const compact = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && !(Array.isArray(v) && v.length === 0)));
 
-const conditions = (o: Obj) =>
-  ((o.status?.conditions ?? []) as Obj[]).map((c) => compact({ type: c.type, status: c.status, reason: c.reason, message: c.message, since: c.lastTransitionTime }));
+const conditions = (o: Obj) => ((o.status?.conditions ?? []) as Obj[]).map((c) => compact({ type: c.type, status: c.status, reason: c.reason, message: c.message, since: c.lastTransitionTime }));
 
 function counts(kind: WorkloadKind, o: Obj) {
   const s = o.status ?? {};

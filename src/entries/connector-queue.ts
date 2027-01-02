@@ -56,7 +56,8 @@ export function createConnectors(o: ConnectorsOptions) {
   const redis = o.store ? undefined : o.redis?.duplicate({ commandTimeout: REDIS_TIMEOUT_MS });
   // The store logs what fails; without a listener ioredis prints every reconnect.
   redis?.on("error", () => {});
-  const store = o.store ?? (redis ? new RedisQueryStore<ConnectorQuery, Stored>(redis, o.log, { prefix: "connector", op: "connector", what: "connector" }) : new MemoryQueryStore<ConnectorQuery, Stored>());
+  const store =
+    o.store ?? (redis ? new RedisQueryStore<ConnectorQuery, Stored>(redis, o.log, { prefix: "connector", op: "connector", what: "connector" }) : new MemoryQueryStore<ConnectorQuery, Stored>());
   const names = Object.keys(o.keys);
   const up = new Map(names.map((n) => [n, false]));
   const counts = new Map(names.map((n) => [n, Object.fromEntries(OUTCOMES.map((k) => [k, 0])) as Record<(typeof OUTCOMES)[number], number>]));

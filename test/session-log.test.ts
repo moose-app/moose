@@ -56,7 +56,11 @@ describe("places", () => {
   });
 
   it("does not wait for a platform that hangs or fails", async () => {
-    const p = placesOf({ slack: () => ({ channel: () => new Promise(() => {}), botWorkspace: () => new Promise(() => {}) }), gitlab: { project: () => Promise.reject(new Error("down")) }, waitMs: 20 });
+    const p = placesOf({
+      slack: () => ({ channel: () => new Promise(() => {}), botWorkspace: () => new Promise(() => {}) }),
+      gitlab: { project: () => Promise.reject(new Error("down")) },
+      waitMs: 20,
+    });
     expect(await p.source("slack:T1:CPUB")).toEqual({ kind: "place", place: "slack:T1:CPUB" });
     expect(await p.team()).toBeUndefined();
     expect(await p.source("gitlab:h:g/open")).toEqual({ kind: "place", place: "gitlab:h:g/open" });
@@ -133,13 +137,31 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
       if (!added.duplicate) await log.message(t, { event: added.id, key, dedupeKey: `slack:${dedupeKey}`, body: { from: "U1", text }, visibility: o.visibility ?? org });
       return added.id;
     });
-  const bodies = async (key = thread) => (await sql("SELECT e.body FROM session_entries e JOIN session_keys k ON k.session_id = e.session_id WHERE k.key = $1 ORDER BY e.seq", [key])).map((r) => r.body);
+  const bodies = async (key = thread) =>
+    (await sql("SELECT e.body FROM session_entries e JOIN session_keys k ON k.session_id = e.session_id WHERE k.key = $1 ORDER BY e.seq", [key])).map((r) => r.body);
   const spec = (more: Partial<RunSpec> = {}): RunSpec => ({ name: "answer", work: "chat", route: "kb", askedBy: "U1", key: thread, place, private: false, ...more });
-  const result = (more: Partial<RunResult> = {}): RunResult => ({ id: "r", sessionId: "s", state: "done", answer: "it was the disk", steps: 1, toolCalls: 2, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 5, ...more });
-  const asked = (key: string, more: Partial<Cause> = {}): Cause => ({ keys: [thread], at: new Date(Date.now() + 60_000).toISOString(), event: { id: "00000000-0000-4000-8000-000000000001", key: `slack:${key}` }, ...more });
+  const result = (more: Partial<RunResult> = {}): RunResult => ({
+    id: "r",
+    sessionId: "s",
+    state: "done",
+    answer: "it was the disk",
+    steps: 1,
+    toolCalls: 2,
+    usage: { inputTokens: 1, outputTokens: 1 },
+    durationMs: 5,
+    ...more,
+  });
+  const asked = (key: string, more: Partial<Cause> = {}): Cause => ({
+    keys: [thread],
+    at: new Date(Date.now() + 60_000).toISOString(),
+    event: { id: "00000000-0000-4000-8000-000000000001", key: `slack:${key}` },
+    ...more,
+  });
   const erase = async (key = thread, more: Partial<EraseRequest> = {}) => {
     const askedAt = more.askedAt ?? (await now());
-    return tx(async (t) => log.erase(t, { sessionId: (await sessions.find(t, key))!, actor: "slack:U1", may: () => true, mayStop: (by) => by === undefined || by === "U1", event: `del${++events}`, ...more, askedAt }));
+    return tx(async (t) =>
+      log.erase(t, { sessionId: (await sessions.find(t, key))!, actor: "slack:U1", may: () => true, mayStop: (by) => by === undefined || by === "U1", event: `del${++events}`, ...more, askedAt }),
+    );
   };
 
   it("writes a message once with its event, redacted and cut, and a result that is too large without its text", async () => {
@@ -164,7 +186,10 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
   });
 
   it("keeps what a run says of its result to others in its place, and none of it when it says nothing", async () => {
-    for (const [event, told] of [["E1", { answer: "", output: { verdict: "real" } }], ["E2", undefined]] as const) {
+    for (const [event, told] of [
+      ["E1", { answer: "", output: { verdict: "real" } }],
+      ["E2", undefined],
+    ] as const) {
       await sql("TRUNCATE session_entries CASCADE");
       await session(thread);
       const run = await cause.run(asked(event), () => log.start(spec({ told: () => told })));
@@ -178,12 +203,18 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
 
   it("records a run and its result, and of a private one only how it ended", async () => {
     await session(thread);
-    for (const [event, hidden] of [["E1", false], ["E2", true]] as const) {
+    for (const [event, hidden] of [
+      ["E1", false],
+      ["E2", true],
+    ] as const) {
       const run = await cause.run(asked(event), () => log.start(spec({ private: hidden })));
       expect((await sql("SELECT state, asked_by, keys FROM runs WHERE origin = $1", [`slack:${event}:answer`]))[0]).toEqual({ state: "running", asked_by: "U1", keys: [thread] });
       await log.finish(run, result());
     }
-    expect(await bodies()).toEqual([{ route: "kb", state: "done", answer: "it was the disk" }, { route: "kb", state: "done" }]);
+    expect(await bodies()).toEqual([
+      { route: "kb", state: "done", answer: "it was the disk" },
+      { route: "kb", state: "done" },
+    ]);
     expect(await sql("SELECT r.state, r.ended_at IS NOT NULL AS ended, e.data->>'answer' AS data FROM runs r JOIN session_entries e ON e.run_id = r.id ORDER BY e.seq")).toEqual([
       { state: "done", ended: true, data: "it was the disk" },
       { state: "done", ended: true, data: null },
@@ -207,12 +238,21 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
   it("goes on unrecorded without the database, but not without its lease", async () => {
     await session(thread);
     let tries = 0;
-    const away = { write: async () => { tries++; throw new DatabaseUnavailable("away"); } } as unknown as InboxRun;
+    const away = {
+      write: async () => {
+        tries++;
+        throw new DatabaseUnavailable("away");
+      },
+    } as unknown as InboxRun;
     expect(await inboxRun.run(away, () => log.start(spec()))).toBeUndefined();
     expect(tries).toBe(3);
     expect(away.failed).toBeUndefined();
     await log.finish(undefined, result());
-    const lost = { write: async () => { throw new LeaseLost("s"); } } as unknown as InboxRun;
+    const lost = {
+      write: async () => {
+        throw new LeaseLost("s");
+      },
+    } as unknown as InboxRun;
     await expect(inboxRun.run(lost, () => log.start(spec()))).rejects.toThrow(LeaseLost);
     expect(lost.failed).toBeInstanceOf(LeaseLost);
   });
@@ -224,7 +264,10 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
     const two = await cause.run(asked("E2", { keys: [other] }), () => log.start(spec({ key: other })));
     await log.finish(two, result({ answer: "two" }));
     await log.finish(one, result({ answer: "one" }));
-    expect((await tx((t) => sessions.history(t, a, org))).map((e) => [e.runId, (e.body as { answer: string }).answer])).toEqual([[two!.id, "two"], [one!.id, "one"]]);
+    expect((await tx((t) => sessions.history(t, a, org))).map((e) => [e.runId, (e.body as { answer: string }).answer])).toEqual([
+      [two!.id, "two"],
+      [one!.id, "one"],
+    ]);
     await tx((t) => sessions.unmerge(t, { mergeId, actor: "u" }));
     expect((await bodies(thread)).map((x) => x.answer)).toEqual(["one"]);
     expect((await bodies(other)).map((x) => x.answer)).toEqual(["two"]);
@@ -293,7 +336,18 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
     it("leaves no trace of a job that was asked for before it", async () => {
       const sessionId = await session(thread);
       const createdAt = await now();
-      const job = (more: Partial<Job>): Job => ({ id: "j1", idempotencyKey: "j1", sessionId, kind: "code", spec: { repo: "r", prompt: "p" }, state: "succeeded", attempts: 1, createdAt, result: { status: "ok", patch: "secret diff" }, ...more });
+      const job = (more: Partial<Job>): Job => ({
+        id: "j1",
+        idempotencyKey: "j1",
+        sessionId,
+        kind: "code",
+        spec: { repo: "r", prompt: "p" },
+        state: "succeeded",
+        attempts: 1,
+        createdAt,
+        result: { status: "ok", patch: "secret diff" },
+        ...more,
+      });
       await tx((t) => log.job(t, job({})));
       await tx((t) => log.job(t, job({})));
       expect(await bodies()).toEqual([{ job: "j1", kind: "code", state: "succeeded", repo: "r", status: "ok" }]);
@@ -339,7 +393,10 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
     for (const answer of ["first try", "it was the disk"]) await log.finish(await cause.run(c, () => log.start(spec({ key: other }))), result({ answer }));
     await log.finish(await cause.run(asked("E2", { keys: [other] }), () => log.start(spec({ key: other, private: true }))), result());
     const got = await log.recall(thread, place);
-    expect(got.map((e) => [e.kind, e.text ?? e.answer, e.where])).toEqual([["message", "there", "Slack thread 2.2 in <#CPUB>"], ["result", "it was the disk", "Slack thread 2.2 in <#CPUB>"]]);
+    expect(got.map((e) => [e.kind, e.text ?? e.answer, e.where])).toEqual([
+      ["message", "there", "Slack thread 2.2 in <#CPUB>"],
+      ["result", "it was the disk", "Slack thread 2.2 in <#CPUB>"],
+    ]);
     expect(JSON.stringify(await log.recall(thread, "slack:T1:CPRIV"))).toContain("TOPSECRET");
     expect(await log.recall(thread, "slack:T1:CEXT")).toEqual([]);
     expect(await log.recall("slack:T1:CPUB:none", place)).toEqual([]);

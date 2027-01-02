@@ -44,9 +44,7 @@ export function systemPrompt(o: { botName: string; index: SkillPackIndex; entryP
       const desc = p.body === undefined ? `: reference files only, no read_skill; read them with read_skill_ref("${p.name}", file)` : p.description ? `: ${p.description}` : "";
       return `- ${p.name}${desc}${refs.length ? ` (references: ${refs.join(", ")})` : ""}`;
     });
-    parts.push(
-      `Skill packs (read one's instructions with read_skill(name), a reference file with read_skill_ref(name, file) when it applies):\n${lines.join("\n")}`,
-    );
+    parts.push(`Skill packs (read one's instructions with read_skill(name), a reference file with read_skill_ref(name, file) when it applies):\n${lines.join("\n")}`);
   }
   for (const name of o.entryPacks) {
     const body = o.index.skill(name);
@@ -67,9 +65,7 @@ export function systemPrompt(o: { botName: string; index: SkillPackIndex; entryP
   );
   // Last, so that a server going down or coming back changes only the end of the cached prefix.
   if (o.unavailable?.length) {
-    parts.push(
-      `Unavailable data sources right now: ${o.unavailable.join(", ")}. Their tools fail. When the question needs one, say it could not be checked; never guess its data.`,
-    );
+    parts.push(`Unavailable data sources right now: ${o.unavailable.join(", ")}. Their tools fail. When the question needs one, say it could not be checked; never guess its data.`);
   }
   return parts.join("\n\n");
 }

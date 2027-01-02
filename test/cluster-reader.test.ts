@@ -51,7 +51,15 @@ const pod = (name: string, ready: boolean, over: Record<string, unknown> = {}) =
   status: {
     phase: "Running",
     conditions: [{ type: "Ready", status: ready ? "True" : "False", reason: ready ? undefined : "ContainersNotReady" }],
-    containerStatuses: [{ name: "app", ready, restartCount: ready ? 0 : 7, state: ready ? { running: {} } : { waiting: { reason: "CrashLoopBackOff" } }, lastState: { terminated: { reason: "OOMKilled", exitCode: 137 } } }],
+    containerStatuses: [
+      {
+        name: "app",
+        ready,
+        restartCount: ready ? 0 : 7,
+        state: ready ? { running: {} } : { waiting: { reason: "CrashLoopBackOff" } },
+        lastState: { terminated: { reason: "OOMKilled", exitCode: 137 } },
+      },
+    ],
   },
   ...over,
 });
@@ -142,7 +150,11 @@ describe("query set", () => {
     const d = await okData({ query: "pods", namespace: "payments", labels: { app: "api" }, limit: 1 });
     expect(d).toMatchObject({ truncated: true, note: "2 matched, 1 not ready; 1 more not shown" });
     expect(d.items).toHaveLength(1);
-    expect(d.items![0]).toMatchObject({ name: POD, node: "node-1", containers: [{ name: "app", restarts: 7, state: "waiting", reason: "CrashLoopBackOff", last: { reason: "OOMKilled", exitCode: 137 } }] });
+    expect(d.items![0]).toMatchObject({
+      name: POD,
+      node: "node-1",
+      containers: [{ name: "app", restarts: 7, state: "waiting", reason: "CrashLoopBackOff", last: { reason: "OOMKilled", exitCode: 137 } }],
+    });
     expect(JSON.stringify(d)).not.toMatch(/hunter2|DB_PASSWORD|last-applied|secretName/);
     expect(kube.requests).toMatchObject([{ method: "GET", auth: "Bearer sa-token-1", params: { labelSelector: "app=api" } }]);
   });
@@ -158,14 +170,24 @@ describe("query set", () => {
   it("reads workloads of every kind, rollouts, nodes and events", async () => {
     kube.routes["/apis/apps/v1/namespaces/payments/deployments"] = { items: [deployment] };
     kube.routes["/apis/apps/v1/namespaces/payments/statefulsets"] = { items: [] };
-    kube.routes["/apis/apps/v1/namespaces/payments/daemonsets"] = { items: [{ metadata: { name: "agent" }, status: { desiredNumberScheduled: 2, updatedNumberScheduled: 2, numberReady: 2, numberAvailable: 2 } }] };
+    kube.routes["/apis/apps/v1/namespaces/payments/daemonsets"] = {
+      items: [{ metadata: { name: "agent" }, status: { desiredNumberScheduled: 2, updatedNumberScheduled: 2, numberReady: 2, numberAvailable: 2 } }],
+    };
     kube.routes["/apis/apps/v1/namespaces/payments/deployments/api"] = deployment;
-    kube.routes["/api/v1/nodes"] = { items: [{ metadata: { name: "n1" }, status: { conditions: [{ type: "Ready", status: "True" }] } }, { metadata: { name: "n2" }, status: { conditions: [{ type: "Ready", status: "Unknown" }] } }] };
+    kube.routes["/api/v1/nodes"] = {
+      items: [
+        { metadata: { name: "n1" }, status: { conditions: [{ type: "Ready", status: "True" }] } },
+        { metadata: { name: "n2" }, status: { conditions: [{ type: "Ready", status: "Unknown" }] } },
+      ],
+    };
     const at = (n: number, type: string) => ({ type, reason: `r${n}`, message: `password=${SECRET}`, involvedObject: { kind: "Pod", name: POD }, lastTimestamp: `2026-12-01T00:00:0${n}Z` });
     kube.routes["/api/v1/namespaces/payments/events"] = { items: [at(1, "Warning"), at(3, "Normal"), at(2, "Warning")] };
 
     const w = await okData({ query: "workloads", namespace: "payments" });
-    expect(w.items).toMatchObject([{ kind: "deployment", name: "api", revision: "7", replicas: { desired: 3, updated: 2 } }, { kind: "daemonset", name: "agent" }]);
+    expect(w.items).toMatchObject([
+      { kind: "deployment", name: "api", revision: "7", replicas: { desired: 3, updated: 2 } },
+      { kind: "daemonset", name: "agent" },
+    ]);
     expect(JSON.stringify(w)).not.toMatch(/hunter2|TOKEN|last-applied/);
     expect((await okData({ query: "rollout", namespace: "payments", kind: "deployment", name: "api" })).items).toMatchObject([{ rollout: { state: "in_progress", detail: "2 of 3 Pods updated" } }]);
     expect((await okData({ query: "nodes" })).items!.map((n) => n.name)).toEqual(["n2", "n1"]);
@@ -270,7 +292,14 @@ describe("the reader's connection", () => {
     }
     let failed = 0;
     const stop = new AbortController();
-    const done = runReader({ url: `http://127.0.0.1:${(moved.address() as AddressInfo).port}`, key: KEY_A, kube: client(), log: { ...quiet, warn: () => void failed++ }, signal: stop.signal, sleep: async () => void stop.abort() });
+    const done = runReader({
+      url: `http://127.0.0.1:${(moved.address() as AddressInfo).port}`,
+      key: KEY_A,
+      kube: client(),
+      log: { ...quiet, warn: () => void failed++ },
+      signal: stop.signal,
+      sleep: async () => void stop.abort(),
+    });
     await done;
     expect(failed).toBe(1);
     expect(seen).toEqual([]);
@@ -296,7 +325,12 @@ describe("the reader's connection", () => {
 
 describe("the reader's API access", () => {
   it("answers only for its own namespaces", async () => {
-    for (const q of [{ query: "pods" }, { query: "pods", namespace: "other" }, { query: "logs", namespace: "other", name: "p" }, { query: "rollout", namespace: "other", kind: "deployment", name: "x" }]) {
+    for (const q of [
+      { query: "pods" },
+      { query: "pods", namespace: "other" },
+      { query: "logs", namespace: "other", name: "p" },
+      { query: "rollout", namespace: "other", kind: "deployment", name: "x" },
+    ]) {
       // Asked without a namespace: a retry with one can read it.
       expect(await ask(q, ["payments"])).toMatchObject({ ok: false, code: "namespace" in q ? "refused" : "namespace_required" });
     }
@@ -321,7 +355,7 @@ describe("the reader's API access", () => {
   });
 
   it("reports a missing object, the API's refusal, a timeout, an oversized body and an unreachable API apart", async () => {
-    kube.routes["/api/v1/namespaces/payments/pods/p/log"] = new Error('a container name must be specified for pod p, choose one of: [app proxy]');
+    kube.routes["/api/v1/namespaces/payments/pods/p/log"] = new Error("a container name must be specified for pod p, choose one of: [app proxy]");
     kube.routes["/api/v1/nodes/slow"] = "hang";
     kube.routes["/api/v1/nodes/big"] = "x".repeat(2000);
     expect(await ask({ query: "nodes", name: "gone" })).toMatchObject({ code: "not_found" });
@@ -339,7 +373,9 @@ describe("the reader's API access", () => {
     const dir = mkdtempSync(join(tmpdir(), "ca-"));
     dirs.push(dir);
     const [key, crt] = [join(dir, "k"), join(dir, "c")];
-    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt, "-days", "2", "-subj", "/CN=t", "-addext", "subjectAltName=IP:127.0.0.1"], { stdio: "ignore" });
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", crt, "-days", "2", "-subj", "/CN=t", "-addext", "subjectAltName=IP:127.0.0.1"], {
+      stdio: "ignore",
+    });
     const s = createHttpsServer({ key: readFileSync(key), cert: readFileSync(crt) }, (_q, r) => r.end("{}"));
     await new Promise<void>((ok) => s.listen(0, "127.0.0.1", ok));
     stops.push(() => s.close());
@@ -497,7 +533,10 @@ describe("the queue's port", () => {
 
 const redisUrl = process.env.MOOSE_TEST_REDIS_URL;
 const Q: ClusterQuery = { query: "nodes", limit: 1 };
-for (const [name, on] of [["memory", true], ["redis", !!redisUrl]] as const) {
+for (const [name, on] of [
+  ["memory", true],
+  ["redis", !!redisUrl],
+] as const) {
   describe.runIf(on)(`${name} cluster store`, () => {
     let store: ClusterStore;
     beforeEach(async () => {

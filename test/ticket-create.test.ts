@@ -17,8 +17,14 @@ const log = pino({ level: "silent" });
 const FAKE = ["abcd1234", "efgh5678", "ijkl"].join("");
 const FAKE_PW = ["hunter", "2hunter2"].join("");
 const goodDraft = {
-  ticket: true, reason: "", type: "task", project: "SRE", label: "obs-operation", search: "onboard cluster",
-  summary: "Onboard test cluster to staging.", description: "## Goal\nOnboard it.\n\n## Acceptance criteria\n- Logs appear.",
+  ticket: true,
+  reason: "",
+  type: "task",
+  project: "SRE",
+  label: "obs-operation",
+  search: "onboard cluster",
+  summary: "Onboard test cluster to staging.",
+  description: "## Goal\nOnboard it.\n\n## Acceptance criteria\n- Logs appear.",
 };
 
 function fakes(o: { draft?: object; jira?: Partial<JiraClient>; deps?: Partial<TicketDeps>; messages?: SlackMessage[]; kind?: "public" | "private" | "dm" | "unknown"; allowPrivate?: boolean } = {}) {
@@ -50,15 +56,27 @@ function fakes(o: { draft?: object; jira?: Partial<JiraClient>; deps?: Partial<T
     ...o.jira,
   };
   const tickets: TicketDeps = {
-    jira, drafts: new MemoryDraftStore(), projects: ["SRE", "OPS"], issueTypes: { task: "Task", story: "Story", bug: "Bug" },
-    labels: { "obs-operation": "onboarding targets" }, createdBy: "requester", maxDuplicates: 3, ...o.deps,
+    jira,
+    drafts: new MemoryDraftStore(),
+    projects: ["SRE", "OPS"],
+    issueTypes: { task: "Task", story: "Story", bug: "Bug" },
+    labels: { "obs-operation": "onboarding targets" },
+    createdBy: "requester",
+    maxDuplicates: 3,
+    ...o.deps,
   };
   const ctx = { notifier, slack, llm, log, botName: "moose", maxInputTokens: 60000, charsPerToken: 4, tickets, allowPrivateChannels: o.allowPrivate ?? false } as unknown as SkillContext;
   return { sent, hidden, ctx, llm, jira, created, tickets };
 }
 const task = (over: Partial<Task> = {}): Task => ({
-  id: "e1", source: "slack", actor: { id: "U1" }, text: "建单",
-  reply: { kind: "slack", channel: "C1", threadTs: "100" }, triggerTs: "102", thread: { ts: "100" }, ...over,
+  id: "e1",
+  source: "slack",
+  actor: { id: "U1" },
+  text: "建单",
+  reply: { kind: "slack", channel: "C1", threadTs: "100" },
+  triggerTs: "102",
+  thread: { ts: "100" },
+  ...over,
 });
 const draftId = (f: ReturnType<typeof fakes>) => {
   const actions = (f.sent[0]!.blocks as { type: string; elements?: { value: string }[] }[]).find((b) => b.type === "actions")!;
@@ -75,7 +93,7 @@ describe("ticket-create: drafting", () => {
     expect(f.created).toHaveLength(0);
     const blocks = JSON.stringify(f.sent[0]!.blocks);
     expect(blocks).toContain("Onboard test cluster to staging"); // trailing period stripped
-    expect(blocks).not.toContain("staging.\"");
+    expect(blocks).not.toContain('staging."');
     expect(blocks).toContain("ticket-create:create");
     expect(blocks).toContain("ticket-create:cancel");
     expect(blocks).toContain("Nothing is in Jira yet");
@@ -104,7 +122,13 @@ describe("ticket-create: drafting", () => {
     expect(JSON.stringify(a.sent[0]!.blocks)).toContain("SRE-3");
     expect(JSON.stringify(a.sent[0]!.blocks)).toContain("Create anyway");
 
-    const b = fakes({ jira: { findOpen: vi.fn(async () => { throw new JiraError("down"); }) } });
+    const b = fakes({
+      jira: {
+        findOpen: vi.fn(async () => {
+          throw new JiraError("down");
+        }),
+      },
+    });
     await createTicketCreate().run(task(), b.ctx);
     expect(JSON.stringify(b.sent[0]!.blocks)).toContain("duplicate check failed");
   });
@@ -181,7 +205,14 @@ describe("ticket-create: buttons", () => {
     expect(await click(f, draftId(f), "create")).toContain("expired or was already used");
 
     let fail = true;
-    const g = fakes({ jira: { create: vi.fn(async (i) => { if (fail) throw new JiraError("Jira answered 400: labels: bad", 400); return { key: "SRE-8", summary: i.summary, status: "", url: "u" }; }) } });
+    const g = fakes({
+      jira: {
+        create: vi.fn(async (i) => {
+          if (fail) throw new JiraError("Jira answered 400: labels: bad", 400);
+          return { key: "SRE-8", summary: i.summary, status: "", url: "u" };
+        }),
+      },
+    });
     await createTicketCreate().run(task(), g.ctx);
     const id = draftId(g);
     expect(await click(g, id, "create")).toBeUndefined();
@@ -196,7 +227,12 @@ describe("jira client", () => {
 
   it("cloud: Basic auth, v3 ADF, the /search/jql endpoint", async () => {
     const calls: { url: string; init: RequestInit }[] = [];
-    const f = vi.fn(async (url: string, init: RequestInit) => (calls.push({ url, init }), url.includes("/search") ? res({ issues: [{ key: "SRE-1", fields: { summary: "S", status: { name: "To Do" } } }] }) : res({ key: "SRE-2" }))) as unknown as typeof fetch;
+    const f = vi.fn(
+      async (url: string, init: RequestInit) => (
+        calls.push({ url, init }),
+        url.includes("/search") ? res({ issues: [{ key: "SRE-1", fields: { summary: "S", status: { name: "To Do" } } }] }) : res({ key: "SRE-2" })
+      ),
+    ) as unknown as typeof fetch;
     const c = new HttpJiraClient({ baseUrl: "https://jira.test/", flavor: "cloud", email: "bot@example.com", token: "tok" }, f);
     expect(await c.findOpen("SRE", 'say "hi" -x', 3)).toEqual([{ key: "SRE-1", summary: "S", status: "To Do", url: "https://jira.test/browse/SRE-1" }]);
     expect(calls[0]!.url).toContain("/rest/api/3/search/jql?");
@@ -316,8 +352,18 @@ describe("ticket-create: review fixes", () => {
 
   it("restores the draft only after a refusal; after a timeout or 5xx the ticket may exist", async () => {
     const click = (f: ReturnType<typeof fakes>, id: string) => createTicketCreate().onAction!({ id: "create", value: id, actor: { id: "U1" }, channel: "C1" }, f.ctx);
-    for (const [err, kept] of [[new JiraError("Jira is unreachable: timeout"), false], [new JiraError("Jira answered 503: x", 503), false], [new JiraError("Jira answered 400: x", 400), true]] as const) {
-      const f = fakes({ jira: { create: vi.fn(async () => { throw err; }) } });
+    for (const [err, kept] of [
+      [new JiraError("Jira is unreachable: timeout"), false],
+      [new JiraError("Jira answered 503: x", 503), false],
+      [new JiraError("Jira answered 400: x", 400), true],
+    ] as const) {
+      const f = fakes({
+        jira: {
+          create: vi.fn(async () => {
+            throw err;
+          }),
+        },
+      });
       await createTicketCreate().run(task(), f.ctx);
       const id = draftId(f);
       expect(await click(f, id)).toBeUndefined();
@@ -349,13 +395,27 @@ describe("RedisDraftStore", () => {
   const draft: TicketDraft = { requester: "U1", channel: "C1", threadTs: "1", project: "SRE", type: "Task", summary: "s", description: "d", labels: [] };
   const fakeRedis = (fail = false) => {
     const m = new Map<string, string>();
-    const boom = () => { if (fail) throw new Error("down"); };
+    const boom = () => {
+      if (fail) throw new Error("down");
+    };
     return {
       m,
       client: {
-        set: vi.fn(async (k: string, v: string) => { boom(); m.set(k, v); return "OK"; }),
-        get: vi.fn(async (k: string) => { boom(); return m.get(k) ?? null; }),
-        getdel: vi.fn(async (k: string) => { boom(); const v = m.get(k) ?? null; m.delete(k); return v; }),
+        set: vi.fn(async (k: string, v: string) => {
+          boom();
+          m.set(k, v);
+          return "OK";
+        }),
+        get: vi.fn(async (k: string) => {
+          boom();
+          return m.get(k) ?? null;
+        }),
+        getdel: vi.fn(async (k: string) => {
+          boom();
+          const v = m.get(k) ?? null;
+          m.delete(k);
+          return v;
+        }),
       },
     };
   };

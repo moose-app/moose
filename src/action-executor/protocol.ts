@@ -12,7 +12,10 @@ export const DEPLOYMENT = /^(?=.{1,253}$)[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/;
 
 /** What an approval is of. */
 export const paramsHash = (p: { type: string; cluster: string; namespace: string; name: string }): string =>
-  createHash("sha256").update(JSON.stringify([p.type, p.cluster, p.namespace, p.name])).digest("hex").slice(0, 32);
+  createHash("sha256")
+    .update(JSON.stringify([p.type, p.cluster, p.namespace, p.name]))
+    .digest("hex")
+    .slice(0, 32);
 
 /** A claimed action with no result by then is `unknown`: it is never handed out again. */
 export const LEASE_MS = 10 * 60_000;
@@ -33,8 +36,7 @@ export const CHANGED = "nothing was changed: the Deployment's version changed si
  * hears the real reason, then changes nothing and says `UNRECORDED`, on which Moose voids the action.
  */
 export const NO_VERSION = "unrecorded";
-export const UNRECORDED =
-  "nothing was changed: the Deployment's version was not recorded when it was proposed, so a change since cannot be ruled out";
+export const UNRECORDED = "nothing was changed: the Deployment's version was not recorded when it was proposed, so a change since cannot be ruled out";
 
 /** `POST /executors/v1/claim` sends `{checksVersion: true}`; an executor that does not is handed no version. */
 export const claimReplySchema = z.object({

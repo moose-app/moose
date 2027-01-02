@@ -102,9 +102,7 @@ export class GitlabError extends ForgeError {
 export class GitlabApi {
   private self: Promise<GitlabUser> | undefined;
 
-  constructor(
-    private o: { baseUrl: string; token: string; fetch?: typeof fetch },
-  ) {}
+  constructor(private o: { baseUrl: string; token: string; fetch?: typeof fetch }) {}
 
   /** The token's own account: the bot. */
   me(): Promise<GitlabUser> {
@@ -268,7 +266,7 @@ export class GitlabApi {
   private async *pages<T>(url: string): AsyncGenerator<T[]> {
     let size = 0;
     // A page counts as its full size, however many items it held; a 413 and its retry count as nothing.
-    for (let page = "1", asked = 0; page; ) {
+    for (let page = "1", asked = 0; page;) {
       // Named as too large, so that whoever asked is told.
       if (asked >= MAX_PAGES * PER_PAGE) throw new GitlabError(`GitLab: HTTP 413 (more than ${MAX_PAGES * PER_PAGE} items)`, 413);
       let r: { body: T[]; nextPage: string };

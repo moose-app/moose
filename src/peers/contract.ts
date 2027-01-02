@@ -61,16 +61,7 @@ export interface PeerPlace {
 /** Evidence of a triage run: another agent's answer gets a number to be cited by, with trust `agent`. */
 export interface PeerLedger {
   /** The evidence id; undefined when the ledger is full. */
-  addPeer(e: {
-    peer: string;
-    displayName: string;
-    skill: string;
-    taskId: string;
-    question: string;
-    params?: Record<string, unknown>;
-    output: string;
-    durationMs: number;
-  }): string | undefined;
+  addPeer(e: { peer: string; displayName: string; skill: string; taskId: string; question: string; params?: Record<string, unknown>; output: string; durationMs: number }): string | undefined;
 }
 
 export interface PeerRunRequest {

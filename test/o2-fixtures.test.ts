@@ -5,9 +5,7 @@ import { describe, expect, it } from "vitest";
 // Shape checks for the O2 assistant SSE contract (docs/design/002-o2-gateway-contract.md).
 const dir = join(import.meta.dirname, "fixtures", "o2");
 
-const EVENT_TYPES = new Set([
-  "title", "message_delta", "tool_call", "tool_result", "navigation_action", "error", "complete", "cancelled",
-]);
+const EVENT_TYPES = new Set(["title", "message_delta", "tool_call", "tool_result", "navigation_action", "error", "complete", "cancelled"]);
 const TERMINAL = new Set(["complete", "error", "cancelled"]);
 
 type Event = { type: string; [key: string]: unknown };

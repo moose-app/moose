@@ -120,7 +120,9 @@ const KEY = "test-agent-key-0123456789";
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: KEY };
 
 function configFor(o2: FakeO2, auth: "user" | "service" = "user") {
-  return loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
+  return loadConfig(
+    { ...base, MOOSE_CONFIG: "f" },
+    () => `llm:
   baseUrl: http://gw.test/v1
   models:
     flash: { id: flash-model, reasoning: true }
@@ -138,7 +140,8 @@ o2Gateway:
   auth: ${auth}
   orgs: { default: o2, ${PROD}: o2prod }
 telemetry: { captureContent: true }
-`);
+`,
+  );
 }
 
 async function setup(auth: "user" | "service" = "user", env: NodeJS.ProcessEnv = { O2_AUTH: SERVICE }) {
@@ -250,7 +253,11 @@ describe("McpHub.forRun", () => {
     await o2.stop();
     // The shared client fails, reconnects once, fails again: both servers are down for the shared client.
     for (const name of ["o2__SearchSQL", "o2prod__SearchSQL"]) {
-      await mcp.tools().find((t) => t.name === name)!.execute("c", mcp.guard.prepare(name, SQL) as never, undefined, undefined as never).catch(() => undefined);
+      await mcp
+        .tools()
+        .find((t) => t.name === name)!
+        .execute("c", mcp.guard.prepare(name, SQL) as never, undefined, undefined as never)
+        .catch(() => undefined);
     }
     expect(mcp.unavailable()).toEqual(["o2", "o2prod"]);
     // A user run calls o2prod on its own client with the tools listed at startup, and has no o2 at all.
@@ -376,11 +383,7 @@ describe("O2 entry as the user, end to end", () => {
   }
 
   it("answers with the user's token on the page org's server only; the token is nowhere else", async () => {
-    const { o2, stream, ask, logs } = await serveAll("user", [
-      callTool("o2__SearchSQL", SQL as never, "t1"),
-      callTool("o2prod__SearchSQL", SQL as never, "t2"),
-      say("1 log line."),
-    ]);
+    const { o2, stream, ask, logs } = await serveAll("user", [callTool("o2__SearchSQL", SQL as never, "t1"), callTool("o2prod__SearchSQL", SQL as never, "t2"), say("1 log line.")]);
     const res = await ask(TOKEN_A);
     expect(res.status).toBe(200);
     const sse = await res.text();

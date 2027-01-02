@@ -5,15 +5,17 @@ import { renderMarkdown, summarizeThread } from "../src/skills/kb-collect/summar
 import type { SlackMessage } from "../src/integrations/slack.js";
 
 const m = (ts: number, userName: string, text: string, extra: Partial<SlackMessage> = {}): SlackMessage => ({
-  ts: String(1_700_000_000 + ts), userName, text, files: [], bot: false, ...extra,
+  ts: String(1_700_000_000 + ts),
+  userName,
+  text,
+  files: [],
+  bot: false,
+  ...extra,
 });
 
 describe("prepare", () => {
   it("drops acknowledgements and empties but keeps confirmations like 'done'", () => {
-    const p = prepare([
-      m(1, "Ann", "checkout is down"), m(2, "Bob", "👍"), m(3, "Bob", "thanks!"), m(4, "Ann", "ok"),
-      m(5, "Bob", ""), m(6, "Bob", "done"), m(7, "Ann", ":+1:"),
-    ]);
+    const p = prepare([m(1, "Ann", "checkout is down"), m(2, "Bob", "👍"), m(3, "Bob", "thanks!"), m(4, "Ann", "ok"), m(5, "Bob", ""), m(6, "Bob", "done"), m(7, "Ann", ":+1:")]);
     expect(p.msgs.map((x) => x.text)).toEqual(["checkout is down", "done"]);
     expect(p.filtered).toBe(5);
     expect(p.msgs.map((x) => x.n)).toEqual([1, 2]); // renumbered after filtering
@@ -26,10 +28,7 @@ describe("prepare", () => {
 
   it("collapses repeated bot noise into one message with a count", () => {
     const bot = (t: number, text: string) => m(t, "alertbot", text, { bot: true });
-    const p = prepare([
-      m(1, "Ann", "seeing alerts"), bot(2, "FIRING cpu 91% on pod-1"), bot(3, "FIRING cpu 93% on pod-1"),
-      bot(4, "FIRING cpu 95% on pod-1"), bot(5, "RESOLVED cpu on pod-1"),
-    ]);
+    const p = prepare([m(1, "Ann", "seeing alerts"), bot(2, "FIRING cpu 91% on pod-1"), bot(3, "FIRING cpu 93% on pod-1"), bot(4, "FIRING cpu 95% on pod-1"), bot(5, "RESOLVED cpu on pod-1")]);
     expect(p.msgs).toHaveLength(3);
     expect(p.msgs[1]).toMatchObject({ bot: true, repeats: 3 });
     expect(line(p.msgs[1]!)).toContain("(repeated ×3)");
@@ -44,8 +43,10 @@ describe("prepare", () => {
 
   it("flags technical and salient messages", () => {
     const p = prepare([
-      m(1, "Ann", "hello team"), m(2, "Bob", "got FATAL: too many clients already"),
-      m(3, "Bob", "see https://example.com/runbook"), m(4, "Ann", "root cause was the cache flush"),
+      m(1, "Ann", "hello team"),
+      m(2, "Bob", "got FATAL: too many clients already"),
+      m(3, "Bob", "see https://example.com/runbook"),
+      m(4, "Ann", "root cause was the cache flush"),
       m(5, "Bob", "x".repeat(200)),
     ]);
     expect(p.msgs.map((x) => x.technical)).toEqual([false, true, true, true, false]);
@@ -54,8 +55,7 @@ describe("prepare", () => {
 });
 
 describe("fitToBudget / chunk / excerpts", () => {
-  const long = (n: number) =>
-    prepare(Array.from({ length: n }, (_, i) => m(i + 1, i % 2 ? "Ann" : "Bob", i === 20 ? "error: disk full on node-7" : `status update ${i} ${"y".repeat(30)}`)));
+  const long = (n: number) => prepare(Array.from({ length: n }, (_, i) => m(i + 1, i % 2 ? "Ann" : "Bob", i === 20 ? "error: disk full on node-7" : `status update ${i} ${"y".repeat(30)}`)));
 
   it("is a no-op when the thread fits", () => {
     const p = long(10);
@@ -97,9 +97,19 @@ describe("fitToBudget / chunk / excerpts", () => {
 });
 
 const good = {
-  title: "Disk full on node-7", type: "incident", summary: "node-7 ran out of disk.", problem: "pods evicted",
-  root_cause: "log volume grew", resolution: "rotated logs", ruled_out: ["network"], outcome: "resolved",
-  follow_ups: [], services: ["node-7"], tags: [], confidence: "high", evidence: [2, "#3", 99],
+  title: "Disk full on node-7",
+  type: "incident",
+  summary: "node-7 ran out of disk.",
+  problem: "pods evicted",
+  root_cause: "log volume grew",
+  resolution: "rotated logs",
+  ruled_out: ["network"],
+  outcome: "resolved",
+  follow_ups: [],
+  services: ["node-7"],
+  tags: [],
+  confidence: "high",
+  evidence: [2, "#3", 99],
 };
 const notes = { symptoms: ["evictions"], tried: ["restart"], findings: ["disk full"], actions: [], outcome: "", key: [2] };
 
@@ -108,7 +118,13 @@ function fakeLlm() {
   const llm: LlmClient = {
     chat: vi.fn(async (msgs: ChatMessage[]) => {
       const system = msgs.find((x) => x.role === "system")!.content;
-      calls.push({ system, user: msgs.filter((x) => x.role === "user").map((x) => x.content).join("\n") });
+      calls.push({
+        system,
+        user: msgs
+          .filter((x) => x.role === "user")
+          .map((x) => x.content)
+          .join("\n"),
+      });
       return { text: JSON.stringify(system.includes("ONE PART") ? notes : good), usage: { promptTokens: 1, completionTokens: 1 } };
     }),
   };
@@ -135,7 +151,10 @@ describe("summarizeThread", () => {
     const llm: LlmClient = {
       chat: vi.fn(async (msgs: ChatMessage[]) => {
         const system = msgs.find((x) => x.role === "system")!.content;
-        const user = msgs.filter((x) => x.role === "user").map((x) => x.content).join("\n");
+        const user = msgs
+          .filter((x) => x.role === "user")
+          .map((x) => x.content)
+          .join("\n");
         if (!system.includes("ONE PART")) return { text: JSON.stringify(good), usage: { promptTokens: 1, completionTokens: 1 } };
         inFlight++;
         peak = Math.max(peak, inFlight);
@@ -151,7 +170,11 @@ describe("summarizeThread", () => {
     await summarizeThread(llm, p, "", 800);
     expect(peak).toBeGreaterThan(1);
     expect(peak).toBeLessThanOrEqual(3);
-    const final = calls.mock.calls.at(-1)![0].filter((x) => x.role === "user").map((x) => x.content).join("\n");
+    const final = calls.mock.calls
+      .at(-1)![0]
+      .filter((x) => x.role === "user")
+      .map((x) => x.content)
+      .join("\n");
     const starts = [...final.matchAll(/starts at #(\d+)/g)].map((x) => Number(x[1]));
     expect(starts).toEqual([...starts].sort((a, b) => a - b)); // notes passed to the reduce step in thread order
     expect(starts.length).toBeGreaterThan(2);
@@ -176,7 +199,12 @@ describe("summarizeThread", () => {
 describe("renderMarkdown", () => {
   it("includes ruled-out, key message links and provenance notes", () => {
     const md = renderMarkdown({ ...good, evidence: [2] } as never, {
-      participants: ["Ann"], permalink: "https://slack.test/p", redactions: 1, filtered: 4, budgetDropped: 0, parts: 3,
+      participants: ["Ann"],
+      permalink: "https://slack.test/p",
+      redactions: 1,
+      filtered: 4,
+      budgetDropped: 0,
+      parts: 3,
       evidence: [{ n: 2, who: "Bob", when: "2026-10-18 09:05", snippet: "error: disk full", url: "https://slack.test/m2" }],
     });
     expect(md).toContain("## Ruled out\n- network");

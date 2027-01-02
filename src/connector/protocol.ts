@@ -38,7 +38,10 @@ export const pollReplySchema = z.object({
 
 export const resultSchema = z.strictObject({
   status: z.number().int().min(200).max(599),
-  nextPage: z.string().regex(/^\d{0,9}$/).optional(),
+  nextPage: z
+    .string()
+    .regex(/^\d{0,9}$/)
+    .optional(),
   retryAfterSec: z.number().int().min(0).max(86_400).optional(),
   /** Of an error, empty; or why the connector itself refused a call of the publishing account. */
   body: z.string(),

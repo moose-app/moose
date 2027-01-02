@@ -30,7 +30,8 @@ export function withoutCode(ledger: Pick<Ledger, "codeLines">): (text: string) =
       .split("\n")
       .filter((l) => !copies(l).some((c) => read.has(c)))
       .join("\n")
-      .trim() || (text && "(source code, left out)");
+      .trim() ||
+    (text && "(source code, left out)");
 }
 
 /**
@@ -39,7 +40,8 @@ export function withoutCode(ledger: Pick<Ledger, "codeLines">): (text: string) =
  */
 export function cleanOutput(out: TriageOutput, ledger: Pick<Ledger, "get" | "codeLines">): TriageOutput {
   const clean = withoutCode(ledger);
-  const text = (v: unknown): unknown => (typeof v === "string" ? clean(v) : Array.isArray(v) ? v.map(text) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, text(x)])) : v);
+  const text = (v: unknown): unknown =>
+    typeof v === "string" ? clean(v) : Array.isArray(v) ? v.map(text) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, text(x)])) : v;
   const evidence = out.evidence.map((e) => ({ id: e.id, label: ledger.get(e.id)?.code?.label ?? clean(e.label) }));
   return { ...(text({ ...out, evidence: [] }) as TriageOutput), ...withoutText(out), evidence };
 }

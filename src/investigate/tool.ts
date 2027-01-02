@@ -3,7 +3,20 @@ import { RESULT_DATA } from "../agent/index.js";
 import { confidential, HELD, KEPT, repeatable, type RunPart } from "../agent/parts.js";
 import type { Config } from "../config/index.js";
 import type { CodeCalls } from "./calls.js";
-import { type AllowedRepo, type CodeQuery, type CodeResult, type CodeTool, DEFAULT_BRANCH, type ErrorCode, issuesText, MAX_COMMITS, MAX_READ_LINES, querySchema, type Source, TOOLS } from "./protocol.js";
+import {
+  type AllowedRepo,
+  type CodeQuery,
+  type CodeResult,
+  type CodeTool,
+  DEFAULT_BRANCH,
+  type ErrorCode,
+  issuesText,
+  MAX_COMMITS,
+  MAX_READ_LINES,
+  querySchema,
+  type Source,
+  TOOLS,
+} from "./protocol.js";
 
 // The tools over an investigation workspace (docs/design/036 §6): one call each, for the repositories and versions
 // that code chose for the run. What comes back is text that somebody wrote: it is fenced, and what the run may do
@@ -62,11 +75,18 @@ const pathParam = (description: string) => ({ type: "string", description });
 const SPECS: Record<CodeTool, { label: string; description: string; required: string[]; properties: Record<string, unknown> }> = {
   code_search: {
     label: "Search source code",
-    description: "Finds a regular expression (ripgrep, line by line) in the repositories at the versions that ran: up to 20 places with the lines around them. Use it for an error text, a log line, a setting, a route, or who else does the same.",
+    description:
+      "Finds a regular expression (ripgrep, line by line) in the repositories at the versions that ran: up to 20 places with the lines around them. Use it for an error text, a log line, a setting, a route, or who else does the same.",
     required: ["pattern"],
     properties: {
       pattern: { type: "string", description: "A regular expression; escape ( ) [ ] { } . in fixed text." },
-      repos: { type: "array", minItems: 1, maxItems: 20, description: "Default: all of them whose version is known.", items: { type: "object", additionalProperties: false, required: ["repo"], properties: { repo: repoParam, version: versionParam } } },
+      repos: {
+        type: "array",
+        minItems: 1,
+        maxItems: 20,
+        description: "Default: all of them whose version is known.",
+        items: { type: "object", additionalProperties: false, required: ["repo"], properties: { repo: repoParam, version: versionParam } },
+      },
       under: pathParam("Only in this directory or file."),
       glob: { type: "string", description: "Only files that match, e.g. `*.go`." },
     },
@@ -75,7 +95,13 @@ const SPECS: Record<CodeTool, { label: string; description: string; required: st
     label: "Read a source file",
     description: `Lines of one file, numbered, at most ${MAX_READ_LINES}.`,
     required: ["repo", "path"],
-    properties: { repo: repoParam, version: versionParam, path: pathParam("From the repository's root."), line: { type: "integer", minimum: 1, description: "The first line; default 1." }, lines: { type: "integer", minimum: 1, maximum: MAX_READ_LINES, description: "Default 80." } },
+    properties: {
+      repo: repoParam,
+      version: versionParam,
+      path: pathParam("From the repository's root."),
+      line: { type: "integer", minimum: 1, description: "The first line; default 1." },
+      lines: { type: "integer", minimum: 1, maximum: MAX_READ_LINES, description: "Default 80." },
+    },
   },
   code_list: {
     label: "List a directory",
@@ -85,9 +111,17 @@ const SPECS: Record<CodeTool, { label: string; description: string; required: st
   },
   code_history: {
     label: "Read the history of code",
-    description: "Commits up to a version, newest first: id, date, title and files. With `path`, those that changed it; with `lines` too, those that changed these lines; with `since`, only those that an older version does not have.",
+    description:
+      "Commits up to a version, newest first: id, date, title and files. With `path`, those that changed it; with `lines` too, those that changed these lines; with `since`, only those that an older version does not have.",
     required: ["repo"],
-    properties: { repo: repoParam, version: versionParam, since: { type: "string", description: "An older version." }, path: pathParam("A file or directory."), lines: { type: "string", pattern: "^[1-9]\\d*-[1-9]\\d*$", description: "Of `path`, e.g. 120-140." }, limit: { type: "integer", minimum: 1, maximum: MAX_COMMITS, description: "Default 20." } },
+    properties: {
+      repo: repoParam,
+      version: versionParam,
+      since: { type: "string", description: "An older version." },
+      path: pathParam("A file or directory."),
+      lines: { type: "string", pattern: "^[1-9]\\d*-[1-9]\\d*$", description: "Of `path`, e.g. 120-140." },
+      limit: { type: "integer", minimum: 1, maximum: MAX_COMMITS, description: "Default 20." },
+    },
   },
   code_diff: {
     label: "Compare two versions",
@@ -113,7 +147,11 @@ const page = (link: string, kind: "blob" | "tree" | "commits", commit: string, p
 
 function shown(q: ToolQuery, r: ToolResult, linkOf: (repo: string) => string): Shown {
   const commits = (all: readonly { id: string; date: string; title: string; files: readonly string[] }[]) =>
-    all.flatMap((c) => [`${c.id.slice(0, SHORT_ID)} ${c.date} ${c.title}`, ...c.files.slice(0, 20).map((f) => `    ${f}`), ...(c.files.length > 20 ? [`    and ${c.files.length - 20} more files`] : [])]);
+    all.flatMap((c) => [
+      `${c.id.slice(0, SHORT_ID)} ${c.date} ${c.title}`,
+      ...c.files.slice(0, 20).map((f) => `    ${f}`),
+      ...(c.files.length > 20 ? [`    and ${c.files.length - 20} more files`] : []),
+    ]);
   switch (r.tool) {
     case "code_search": {
       const { sources, places, more, skipped } = r.data;
@@ -130,7 +168,10 @@ function shown(q: ToolQuery, r: ToolResult, linkOf: (repo: string) => string): S
         skipped,
         cited: () =>
           first && source
-            ? { label: `${first.path}:${first.line} @ ${versionOf(source)}${places.length > 1 ? ` +${places.length - 1}` : ""}`, url: page(linkOf(first.repo), "blob", source.commit, first.path, `#L${first.line}`) }
+            ? {
+                label: `${first.path}:${first.line} @ ${versionOf(source)}${places.length > 1 ? ` +${places.length - 1}` : ""}`,
+                url: page(linkOf(first.repo), "blob", source.commit, first.path, `#L${first.line}`),
+              }
             : { label: `no match in ${sources.map((s) => s.repo).join(", ")}` },
         sources,
       };
@@ -182,12 +223,21 @@ function shown(q: ToolQuery, r: ToolResult, linkOf: (repo: string) => string): S
 }
 
 /** A line of code as it is compared: without its number, its mark in a difference or a list, and its indentation. */
-export const bareLine = (line: string): string => line.replace(/^[-+]?\s*(?:(?:\d+\||[-+*•>](?=\s))\s*)*/, "").replace(/\s+/g, " ").trim();
+export const bareLine = (line: string): string =>
+  line
+    .replace(/^[-+]?\s*(?:(?:\d+\||[-+*•>](?=\s))\s*)*/, "")
+    .replace(/\s+/g, " ")
+    .trim();
 
 /** The lines of code in what a tool returned, so; not names of files or titles of commits, which an answer may repeat. */
 export function codeLines(tool: string, args: Record<string, unknown>, text: string): string[] {
   const code = tool === "code_diff" ? (args.path ? /^[-+ ]/ : undefined) : tool === "code_search" || tool === "code_read" ? /^\d+\|/ : undefined;
-  return code ? text.split("\n").filter((l) => code.test(l)).map(bareLine) : [];
+  return code
+    ? text
+        .split("\n")
+        .filter((l) => code.test(l))
+        .map(bareLine)
+    : [];
 }
 
 const numbered = (from: number, lines: readonly string[]): string[] => lines.map((l, i) => `${from + i}| ${l}`);
@@ -213,7 +263,12 @@ const REASON_CHARS = 200;
 const plain = (version: string) => version.replace(/^v(?=\d)/, "");
 
 /** The five tools for one run. */
-export function codeTools(o: { cfg: Pick<NonNullable<Config["investigate"]>, "repos">; calls: Pick<CodeCalls, "call">; access: CodeAccess; maxChars: number }): (part?: Pick<RunPart, "earlier">) => AgentTool<any>[] {
+export function codeTools(o: {
+  cfg: Pick<NonNullable<Config["investigate"]>, "repos">;
+  calls: Pick<CodeCalls, "call">;
+  access: CodeAccess;
+  maxChars: number;
+}): (part?: Pick<RunPart, "earlier">) => AgentTool<any>[] {
   const { access } = o;
   const linkOf = (repo: string) => o.cfg.repos[repo]!.link;
   const ran = new Map(access.repos.map((r) => [r.name, r]));
@@ -221,50 +276,59 @@ export function codeTools(o: { cfg: Pick<NonNullable<Config["investigate"]>, "re
   const unseen = (sources: readonly Source[]): string[] => {
     // What is read as of the alert comes with that time and no version; a name that the executor filtered comes with neither.
     const other = sources.filter((s) => (ran.get(s.repo)?.at ? s.version !== undefined || s.asOf === undefined : !s.version || !ran.get(s.repo)?.versions.map(plain).includes(plain(s.version))));
-    return other.length === sources.length || new Set(sources.map((s) => s.repo)).size > 1 ? [...new Set(other.map((s) => `${s.repo} ${s.version === DEFAULT_BRANCH ? "default branch" : versionOf(s)}`))] : [];
+    return other.length === sources.length || new Set(sources.map((s) => s.repo)).size > 1
+      ? [...new Set(other.map((s) => `${s.repo} ${s.version === DEFAULT_BRANCH ? "default branch" : versionOf(s)}`))]
+      : [];
   };
 
   return (part) => {
     let made = (part?.earlier ?? []).filter((c) => TOOLS.includes(c.name as CodeTool)).length;
-    return (Object.entries(SPECS) as [CodeTool, (typeof SPECS)[CodeTool]][]).map(([name, spec]) => confidential(
-      repeatable({
-        name,
-        label: spec.label,
-        description: spec.description,
-        parameters: { type: "object", additionalProperties: false, required: spec.required, properties: spec.properties },
-        execute: async (_id: string, args: unknown, signal?: AbortSignal) => {
-          const reply = (text: string, data: CodeReadData) => ({ content: [{ type: "text" as const, text }], details: { [RESULT_DATA]: data, [KEPT]: HELD }, ...(data.none && { isError: true }) });
-          const q = querySchema.safeParse({ workspace: access.workspace, allowed: access.repos, tool: name, args });
-          if (!q.success) return reply(`Not allowed: ${issuesText(q.error)}`, { repos: [], label: name, none: "bad_request" });
-          if (++made > MAX_CALLS) return reply(`At most ${MAX_CALLS} calls of the code_ tools in one run: answer with what you have.`, { repos: [], label: name, none: "refused" });
-          const query = q.data as ToolQuery;
-          const asked = query.tool === "code_search" ? (query.args.repos ?? access.repos.map((r) => ({ repo: r.name }))).map((r) => r.repo) : [query.args.repo];
-          const without = (code: ErrorCode, said?: string) => reply(said ? `${WITHOUT[code]}\n${fence(said)}` : WITHOUT[code], { repos: [...new Set(asked)], label: name, none: code });
-          const r = await o.calls.call(q.data, signal);
-          if (!r.ok) return without(r.code, r.message);
-          if (r.tool === "changes") return without("unavailable");
-          const s = shown(query, r, linkOf);
-          const notes = [
-            ...s.sources.flatMap((x) => (x.uncertain ? [`not certain, ${x.repo}: ${x.uncertain}`] : [])),
-            ...(s.skipped ?? []).slice(0, MAX_REASONS).map((x) => `not searched, ${x.repo}: ${x.why.slice(0, REASON_CHARS)}`),
-          ];
-          if (!s.sources.length) return reply([`No code: no repository was searched. Name a version with \`repos\` where none is known.`, ...(notes.length ? [fence(notes.join("\n"))] : [])].join("\n"), { repos: [...new Set(asked)], label: name, none: "pick_version" });
-          const strange = unseen(s.sources);
-          const head = `${s.head}${strange.length ? ` Not seen running here: ${strange.join(", ")}; say so if the answer rests on it.` : ""}`;
-          // Cut in whole lines here, not by characters later.
-          let room = o.maxChars - head.length - 200 - notes.reduce((n, x) => n + x.length + 1, 0);
-          const cut = s.lines.findIndex((l) => (room -= l.length + 1) < 0);
-          const lines = cut < 0 ? s.lines : s.lines.slice(0, cut);
-          const body = [...notes, ...lines].join("\n").trimEnd();
-          const text = [head, ...(cut < 0 ? [] : ["Cut to fit: ask for less to see the rest."]), ...(body ? [fence(body)] : [])].join("\n");
-          return reply(text, {
-            repos: [...new Set([...s.sources, ...(r.tool === "code_search" ? r.data.places : []), ...(s.skipped ?? [])].map((x) => x.repo))],
-            ...s.cited(lines.length),
-            ...(strange.length && { unseen: strange }),
-            text,
-          });
-        },
-      }),
-    ));
+    return (Object.entries(SPECS) as [CodeTool, (typeof SPECS)[CodeTool]][]).map(([name, spec]) =>
+      confidential(
+        repeatable({
+          name,
+          label: spec.label,
+          description: spec.description,
+          parameters: { type: "object", additionalProperties: false, required: spec.required, properties: spec.properties },
+          execute: async (_id: string, args: unknown, signal?: AbortSignal) => {
+            const reply = (text: string, data: CodeReadData) => ({ content: [{ type: "text" as const, text }], details: { [RESULT_DATA]: data, [KEPT]: HELD }, ...(data.none && { isError: true }) });
+            const q = querySchema.safeParse({ workspace: access.workspace, allowed: access.repos, tool: name, args });
+            if (!q.success) return reply(`Not allowed: ${issuesText(q.error)}`, { repos: [], label: name, none: "bad_request" });
+            if (++made > MAX_CALLS) return reply(`At most ${MAX_CALLS} calls of the code_ tools in one run: answer with what you have.`, { repos: [], label: name, none: "refused" });
+            const query = q.data as ToolQuery;
+            const asked = query.tool === "code_search" ? (query.args.repos ?? access.repos.map((r) => ({ repo: r.name }))).map((r) => r.repo) : [query.args.repo];
+            const without = (code: ErrorCode, said?: string) => reply(said ? `${WITHOUT[code]}\n${fence(said)}` : WITHOUT[code], { repos: [...new Set(asked)], label: name, none: code });
+            const r = await o.calls.call(q.data, signal);
+            if (!r.ok) return without(r.code, r.message);
+            if (r.tool === "changes") return without("unavailable");
+            const s = shown(query, r, linkOf);
+            const notes = [
+              ...s.sources.flatMap((x) => (x.uncertain ? [`not certain, ${x.repo}: ${x.uncertain}`] : [])),
+              ...(s.skipped ?? []).slice(0, MAX_REASONS).map((x) => `not searched, ${x.repo}: ${x.why.slice(0, REASON_CHARS)}`),
+            ];
+            if (!s.sources.length)
+              return reply([`No code: no repository was searched. Name a version with \`repos\` where none is known.`, ...(notes.length ? [fence(notes.join("\n"))] : [])].join("\n"), {
+                repos: [...new Set(asked)],
+                label: name,
+                none: "pick_version",
+              });
+            const strange = unseen(s.sources);
+            const head = `${s.head}${strange.length ? ` Not seen running here: ${strange.join(", ")}; say so if the answer rests on it.` : ""}`;
+            // Cut in whole lines here, not by characters later.
+            let room = o.maxChars - head.length - 200 - notes.reduce((n, x) => n + x.length + 1, 0);
+            const cut = s.lines.findIndex((l) => (room -= l.length + 1) < 0);
+            const lines = cut < 0 ? s.lines : s.lines.slice(0, cut);
+            const body = [...notes, ...lines].join("\n").trimEnd();
+            const text = [head, ...(cut < 0 ? [] : ["Cut to fit: ask for less to see the rest."]), ...(body ? [fence(body)] : [])].join("\n");
+            return reply(text, {
+              repos: [...new Set([...s.sources, ...(r.tool === "code_search" ? r.data.places : []), ...(s.skipped ?? [])].map((x) => x.repo))],
+              ...s.cited(lines.length),
+              ...(strange.length && { unseen: strange }),
+              text,
+            });
+          },
+        }),
+      ),
+    );
   };
 }

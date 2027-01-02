@@ -57,12 +57,7 @@ export interface Incidents {
    * of its own. An incident whose primary stopped before it concluded isn't open. `mayJoin` is asked of each matching
    * one, earliest first, until it takes one. `alerts` counts the incident's. Concurrent joins of one platform and org are serialized.
    */
-  join(
-    m: NewMember,
-    matches: (primary: AlertEvent) => boolean,
-    windowUs: number,
-    mayJoin?: MayJoin,
-  ): Promise<{ member: Member; primary: Member; alerts: number }>;
+  join(m: NewMember, matches: (primary: AlertEvent) => boolean, windowUs: number, mayJoin?: MayJoin): Promise<{ member: Member; primary: Member; alerts: number }>;
   /**
    * What a Pod that died left behind: `disband`, incidents with members and no conclusion to come; `refresh`, finished
    * ones whose editor let its claim run out.
@@ -96,7 +91,13 @@ interface Row {
 
 const COLUMNS = "m.id, m.incident_id, m.firing, m.alert, m.link, m.is_primary";
 const member = ({ alert: { flowId, ...alert }, ...r }: Row): Member => ({
-  id: r.id, incidentId: r.incident_id, firing: r.firing, alert, primary: r.is_primary, ...(r.link && { link: r.link }), ...(flowId && { flowId }),
+  id: r.id,
+  incidentId: r.incident_id,
+  firing: r.firing,
+  alert,
+  primary: r.is_primary,
+  ...(r.link && { link: r.link }),
+  ...(flowId && { flowId }),
 });
 const scopeOf = (a: AlertEvent) => `${a.baseUrl}|${a.org}`;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -138,10 +139,13 @@ export class PgIncidents implements Incidents {
       const incidentId = primary?.incidentId ?? (await attach(tx, this.sessions, [key])).sessionId;
       if (primary) await this.move(tx, key, incidentId);
       else await this.create(tx, incidentId, scope, m.firing);
-      const added = await pgTx(tx).query<Row>(
-        `INSERT INTO alert_incident_members AS m (incident_id, firing, alert, link, is_primary) VALUES ($1, $2, $3, $4, $5) RETURNING ${COLUMNS}`,
-        [incidentId, m.firing, JSON.stringify({ ...m.alert, flowId: m.flowId }), m.link ?? null, !primary],
-      );
+      const added = await pgTx(tx).query<Row>(`INSERT INTO alert_incident_members AS m (incident_id, firing, alert, link, is_primary) VALUES ($1, $2, $3, $4, $5) RETURNING ${COLUMNS}`, [
+        incidentId,
+        m.firing,
+        JSON.stringify({ ...m.alert, flowId: m.flowId }),
+        m.link ?? null,
+        !primary,
+      ]);
       const me = member(added.rows[0]!);
       const alerts = (await this.read(tx, incidentId))!.members.length + 1;
       return { member: me, primary: primary ?? me, alerts };
@@ -197,9 +201,7 @@ export class PgIncidents implements Incidents {
   }
 
   async conclude(incidentId: string, firings: string[], update = false) {
-    await this.db.transaction((tx) =>
-      pgTx(tx).query("UPDATE alert_incidents SET concluded = $2, updates = updates + $3 WHERE id = $1", [incidentId, JSON.stringify(firings), update ? 1 : 0]),
-    );
+    await this.db.transaction((tx) => pgTx(tx).query("UPDATE alert_incidents SET concluded = $2, updates = updates + $3 WHERE id = $1", [incidentId, JSON.stringify(firings), update ? 1 : 0]));
   }
 
   async close(incidentId: string) {
@@ -271,8 +273,6 @@ export class PgIncidents implements Incidents {
     const { rows } = await pgTx(tx).query<Row>(`SELECT ${COLUMNS} FROM alert_incident_members m WHERE m.incident_id = $1 ORDER BY m.joined_at, m.id`, [id]);
     const all = rows.map(member);
     const primary = all.find((m) => m.primary);
-    return (
-      primary && { id, primary, members: all.filter((m) => !m.primary), concluded: head.concluded ?? [], updates: head.updates, closed: head.closed, createdAt: head.created_at }
-    );
+    return primary && { id, primary, members: all.filter((m) => !m.primary), concluded: head.concluded ?? [], updates: head.updates, closed: head.closed, createdAt: head.created_at };
   }
 }

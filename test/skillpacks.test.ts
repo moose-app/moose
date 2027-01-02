@@ -55,7 +55,10 @@ const load = (o: Partial<Parameters<typeof loadSkillPacks>[0]> = {}) =>
 
 describe("pack digest", () => {
   const digest = async () => (await load()).index.get("o2-query-assistant")!.digest;
-  const shell = () => `sha256:${execSync(`find -L . -type f ! -path '*/..*' | sed 's|^\\./||' | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256`, { cwd: path.join(dir, "o2-query-assistant") }).toString().slice(0, 64)}`;
+  const shell = () =>
+    `sha256:${execSync(`find -L . -type f ! -path '*/..*' | sed 's|^\\./||' | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256`, { cwd: path.join(dir, "o2-query-assistant") })
+      .toString()
+      .slice(0, 64)}`;
 
   it("covers every file, and changes with a script under the same version", async () => {
     const first = await digest();
@@ -145,7 +148,10 @@ describe("skill pack loader", () => {
   });
 
   it("keeps declarations the executor accepts: host with port, credential host with a port in net, numeric cpu strings", async () => {
-    put("ok/SKILL.md", "---\nname: ok\ndescription: d\nsandbox: { tools: [jq], net: ['API.example.com:8080'], credentials: [{ name: TOKEN, hosts: [api.example.com], header: Authorization }], limits: { cpu: '0.5', mem: 1Gi } }\n---\nbody");
+    put(
+      "ok/SKILL.md",
+      "---\nname: ok\ndescription: d\nsandbox: { tools: [jq], net: ['API.example.com:8080'], credentials: [{ name: TOKEN, hosts: [api.example.com], header: Authorization }], limits: { cpu: '0.5', mem: 1Gi } }\n---\nbody",
+    );
     const { index } = await load({ packs: ["ok"], refs: {} });
     expect(index.get("ok")!.sandbox?.limits).toEqual({ cpu: "0.5", mem: "1Gi" });
   });
@@ -195,7 +201,7 @@ describe("skill pack loader", () => {
   });
 
   it("reads metadata.version, and names an entry's agent version by its packs, sorted", async () => {
-    put("b-pack/SKILL.md", "---\nname: b-pack\ndescription: b\nmetadata:\n  version: \"0.4.0\"\n---\nB");
+    put("b-pack/SKILL.md", '---\nname: b-pack\ndescription: b\nmetadata:\n  version: "0.4.0"\n---\nB');
     put("a-pack/SKILL.md", "---\nname: a-pack\ndescription: a\nmetadata:\n  version: 2\n---\nA");
     put("c-pack/SKILL.md", "---\nname: c-pack\ndescription: c\n---\nC");
     const { index, warnings } = await loadSkillPacks({ dir, packs: ["b-pack", "a-pack", "c-pack"], refs: {}, maxFileBytes: 10_000 });
@@ -203,9 +209,14 @@ describe("skill pack loader", () => {
     expect(["a-pack", "b-pack", "c-pack"].map((n) => index.get(n)?.version)).toEqual(["2", "0.4.0", undefined]);
     expect(packsVersion([index.get("b-pack")!, index.get("a-pack")!, index.get("c-pack")!])).toBe("a-pack@2,b-pack@0.4.0,c-pack");
     expect(packsVersion([])).toBeUndefined();
-    const cfg = loadConfig({
-      SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f",
-    }, () => `skillPacks:\n  dir: ${dir}\n  packs: [a-pack, b-pack, missing]\nagent:\n  entries:\n    o2: [b-pack, a-pack]\n    job: [missing]\n`);
+    const cfg = loadConfig(
+      {
+        SLACK_BOT_TOKEN: "x",
+        SLACK_SIGNING_SECRET: "y",
+        MOOSE_CONFIG: "f",
+      },
+      () => `skillPacks:\n  dir: ${dir}\n  packs: [a-pack, b-pack, missing]\nagent:\n  entries:\n    o2: [b-pack, a-pack]\n    job: [missing]\n`,
+    );
     expect(entryVersions(cfg, index)).toEqual({ o2: "a-pack@2,b-pack@0.4.0", job: undefined });
   });
 
@@ -270,7 +281,10 @@ describe("agent config", () => {
     const from = lines.findIndex((l) => l.startsWith("# agent:"));
     const to = lines.findIndex((l) => l.startsWith("logLevel:"));
     expect(from).toBeGreaterThan(0);
-    const block = lines.slice(from, to).map((l) => l.slice(2).replace(/\s+#.*$/, "")).join("\n");
+    const block = lines
+      .slice(from, to)
+      .map((l) => l.slice(2).replace(/\s+#.*$/, ""))
+      .join("\n");
     const c = loadConfig({ ...base, MOOSE_JOB_KEY: "k", REDIS_URL: "redis://redis.example.com:6379", A2A_STORAGE_TOKEN: "t", MOOSE_CONFIG: "f" }, () => block);
     expect(c.agent.entries.o2).toEqual(["o2-query-assistant"]);
     expect(c.routines["example-daily"]).toMatchObject({ kind: "agent", trigger: { timeZone: "Asia/Shanghai" } });

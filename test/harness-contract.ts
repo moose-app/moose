@@ -245,7 +245,12 @@ export function harnessContract(name: string, o: { dialect: string; adapter: (co
       const c = bench.checkout();
       const extra = Object.fromEntries(o.repoCode.map((p) => [p, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(join(c.out, "ran"))}, "");\n`]));
       // The fake does load such files when they are there, or this test would prove nothing.
-      await run("none", {}, { adapter: Object.assign(Object.create(adapter) as HarnessAdapter, { launch: (q: Parameters<HarnessAdapter["launch"]>[0]) => ({ ...adapter.launch(q), hide: [] }) }) }, extra);
+      await run(
+        "none",
+        {},
+        { adapter: Object.assign(Object.create(adapter) as HarnessAdapter, { launch: (q: Parameters<HarnessAdapter["launch"]>[0]) => ({ ...adapter.launch(q), hide: [] }) }) },
+        extra,
+      );
       expect(existsSync(join(c.out, "ran"))).toBe(true);
       rmSync(join(c.out, "ran"));
 
@@ -264,7 +269,10 @@ export function harnessContract(name: string, o: { dialect: string; adapter: (co
       expect(JSON.stringify(env)).not.toContain(TOKEN);
       expect(JSON.stringify(env)).not.toContain(PARENT_SECRET);
       const known = ["HOME", "LANG", "LANGUAGE", "MOOSE_HARNESS_RUN", "PATH", "TMPDIR", "PWD", "OLDPWD", "SHLVL", "_", "__CF_USER_TEXT_ENCODING"];
-      const allowed = [...known, ...Object.keys(adapter.launch({ prompt: "x", home: "/h", model: { id: "m" }, proxy: { baseUrl: "http://127.0.0.1", token: TOKEN }, skills: [], commandTimeoutMs: 1000 }).env)];
+      const allowed = [
+        ...known,
+        ...Object.keys(adapter.launch({ prompt: "x", home: "/h", model: { id: "m" }, proxy: { baseUrl: "http://127.0.0.1", token: TOKEN }, skills: [], commandTimeoutMs: 1000 }).env),
+      ];
       expect(Object.keys(env).filter((k) => !allowed.includes(k))).toEqual([]);
       expect(r.status).toBe("finished");
       for (const text of [JSON.stringify(r), JSON.stringify(seen)]) {
@@ -281,7 +289,11 @@ export function harnessContract(name: string, o: { dialect: string; adapter: (co
     });
 
     it("refuses a version outside the supported range before the harness runs", async () => {
-      for (const [v, why] of [[adapter.supported.below, "found"], ["0.0.1", "found"], ["dev", "could not be read"]] as const) {
+      for (const [v, why] of [
+        [adapter.supported.below, "found"],
+        ["0.0.1", "found"],
+        ["dev", "could not be read"],
+      ] as const) {
         const { r } = await run("ok", { env: { FAKE_VERSION: v } });
         expect(outcome(r)).toEqual({ status: "failed", reason: "unsupported_version" });
         expect(r.message).toContain(`>=${adapter.supported.min} <${adapter.supported.below}`);

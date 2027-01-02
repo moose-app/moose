@@ -78,7 +78,11 @@ describe("triage digest", () => {
     put(store, `triage/${day}/${ALERT}-bbbbbbbbbbbbbbbb/run.json`, runRecord({ org: "other", firingStartedAt: Date.parse("2026-12-19T05:00:00Z") * 1000, full: out("real") }));
     put(store, `triage/2026-12-18/${ALERT}-cccccccccccccccc/run.json`, runRecord({ firingStartedAt: Date.parse("2026-12-18T12:00:00Z") * 1000, full: out("real") }));
     put(store, `triage/${day}/${ALERT}-dddddddddddddddd/run.json`, runRecord({ firingStartedAt: Date.parse("2026-12-20T01:00:00Z") * 1000, full: out("real") }));
-    put(store, `triage/${day}/${ALERT}-1111111111111111/run.json`, runRecord({ firingStartedAt: Date.parse("2026-12-19T02:00:00Z") * 1000, firstLook: out("unconfirmed", { summary: "first look only" }) }));
+    put(
+      store,
+      `triage/${day}/${ALERT}-1111111111111111/run.json`,
+      runRecord({ firingStartedAt: Date.parse("2026-12-19T02:00:00Z") * 1000, firstLook: out("unconfirmed", { summary: "first look only" }) }),
+    );
     put(store, `triage/${day}/${ALERT}-2222222222222222/run.json`, runRecord({ firingStartedAt: Date.parse("2026-12-19T03:00:00Z") * 1000, full: out("false_positive"), firstLook: out("real") }));
     put(
       store,
@@ -100,11 +104,7 @@ describe("triage digest", () => {
     const a = d.alerts[0]!;
     expect(a.records).toBe(4);
     expect(a.verdicts).toEqual({ false_positive: 3, unconfirmed: 1 });
-    expect(a.latest.map((e) => e.record)).toEqual([
-      `triage/${day}/${ALERT}-4444444444444444`,
-      `triage/${day}/${ALERT}-3333333333333333`,
-      `triage/${day}/${ALERT}-2222222222222222`,
-    ]);
+    expect(a.latest.map((e) => e.record)).toEqual([`triage/${day}/${ALERT}-4444444444444444`, `triage/${day}/${ALERT}-3333333333333333`, `triage/${day}/${ALERT}-2222222222222222`]);
     const e = a.latest[1]!;
     expect(e.firingStartedAt).toBe("2026-12-19T04:00:00.000Z");
     expect(e.phase).toBe("full");
@@ -189,10 +189,7 @@ describe("triage digest", () => {
       runRecord({
         firingStartedAt: Date.parse("2026-12-19T05:00:00Z") * 1000,
         full: out("real"),
-        fullEvidence: [
-          { id: "E1", tool: "SearchSQL", args: {}, output: "{}" },
-          getAlert(ALERT, { alert_id: ALERT, query_condition: qc, trigger_condition: tc, extra: "x" }),
-        ],
+        fullEvidence: [{ id: "E1", tool: "SearchSQL", args: {}, output: "{}" }, getAlert(ALERT, { alert_id: ALERT, query_condition: qc, trigger_condition: tc, extra: "x" })],
       }),
     );
     const other = `triage/2026-12-19/${ALERT}-bbbbbbbbbbbbbbbb`;

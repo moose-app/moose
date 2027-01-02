@@ -25,7 +25,11 @@ const HOSTILE = [
   "h1. Title",
   "  bq. quote",
   "fn1. note",
-  "* a", "- b", "# c", "|| x || y |", "----",
+  "* a",
+  "- b",
+  "# c",
+  "|| x || y |",
+  "----",
   "{code}x{code} {noformat} {color:red}r{color} {jira:project=OPS}",
   "[click|https://evil.example.com] https://evil.example.com www.evil.example.com mailto:a@example.com",
   "!https://evil.example.com/x.png! [^file.txt] \\\\ -s- _i_ *b* +u+ ^p^ ~q~ ??c?? (/) :) OPS-12",
@@ -62,21 +66,33 @@ describe("text nobody approved", () => {
     expect(adf).not.toContain(secret);
   });
 
-  it.each(["cloud", "datacenter"] as const)("is cut where it is too long, and Moose's words and the reference stay, on %s", async (flavor) => {
-    for (const long of ["*", "a", "www.", "h1.\n", "😀", "\n"]) {
-      const at = Date.now();
-      const [, body] = await sent(flavor, [{ text: long.repeat(300_000) + "x" }, { text: "more" }, { md: "How to start" }]);
-      expect(Date.now() - at).toBeLessThan(5000);
-      const text = flavor === "cloud" ? nodes(body).map((n) => n.text ?? "").join("\n") : body;
-      expect(text.length).toBeLessThan(flavor === "cloud" ? 65_000 : 32_767);
-      expect(decode(text).includes("(cut: too long for Jira)")).toBe(true);
-      expect(text).toMatch(/How to start\s+moose-ref-1$/);
-    }
-  }, 60_000);
+  it.each(["cloud", "datacenter"] as const)(
+    "is cut where it is too long, and Moose's words and the reference stay, on %s",
+    async (flavor) => {
+      for (const long of ["*", "a", "www.", "h1.\n", "😀", "\n"]) {
+        const at = Date.now();
+        const [, body] = await sent(flavor, [{ text: long.repeat(300_000) + "x" }, { text: "more" }, { md: "How to start" }]);
+        expect(Date.now() - at).toBeLessThan(5000);
+        const text =
+          flavor === "cloud"
+            ? nodes(body)
+                .map((n) => n.text ?? "")
+                .join("\n")
+            : body;
+        expect(text.length).toBeLessThan(flavor === "cloud" ? 65_000 : 32_767);
+        expect(decode(text).includes("(cut: too long for Jira)")).toBe(true);
+        expect(text).toMatch(/How to start\s+moose-ref-1$/);
+      }
+    },
+    60_000,
+  );
 
   it("leaves approved Markdown as ticket-create sends it", async () => {
     const md = "## Goal\n- a *b* [l](https://x.example.com) `c`\n\n[~x] {y}";
-    for (const [flavor, want] of [["cloud", markdownToAdf(md)], ["datacenter", markdownToWiki(md)]] as const) {
+    for (const [flavor, want] of [
+      ["cloud", markdownToAdf(md)],
+      ["datacenter", markdownToWiki(md)],
+    ] as const) {
       const { c, bodies } = client(flavor);
       await c.create({ project: "OPS", type: "Task", summary: "s", description: md, labels: [] });
       expect(bodies[0].fields.description).toEqual(want);
@@ -101,7 +117,13 @@ describe("a failed call", () => {
   it("does not take a login page or another service's answer for Jira's", async () => {
     for (const body of ["<html>", "{}"]) {
       const { c } = client("cloud", () => new Response(body));
-      for (const call of [() => c.findByLabel("l"), () => c.me(), () => c.comments("1", 0), () => c.comment("1", [], "r"), () => c.create({ project: "OPS", type: "T", summary: "s", description: "", labels: [] })]) {
+      for (const call of [
+        () => c.findByLabel("l"),
+        () => c.me(),
+        () => c.comments("1", 0),
+        () => c.comment("1", [], "r"),
+        () => c.create({ project: "OPS", type: "T", summary: "s", description: "", labels: [] }),
+      ]) {
         await expect(call()).rejects.toMatchObject({ outcome: "lost" });
       }
     }

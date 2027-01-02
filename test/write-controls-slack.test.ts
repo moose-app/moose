@@ -15,8 +15,7 @@ const log = pino({ level: "info" }, { write: (line: string) => void lines.push(J
 const errors = () => lines.filter((l) => l.level >= 50);
 
 /** A real gate whose control store cannot be read. */
-const unreadable = () =>
-  createGate({ transaction: async () => Promise.reject(new Error("database down")) }, {} as never, log)("kb");
+const unreadable = () => createGate({ transaction: async () => Promise.reject(new Error("database down")) }, {} as never, log)("kb");
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -44,7 +43,14 @@ function setup(handle = vi.fn(async () => {}), handleAction = vi.fn(async (): Pr
     await entry.drain(5000);
   };
   const click = async (user: string, action_id: string) => {
-    const body = { type: "block_actions", team: { id: "T" }, user: { id: user }, channel: { id: "CALLOWED" }, response_url: "https://hooks.example.com/r", actions: [{ type: "button", action_id, value: "v" }] };
+    const body = {
+      type: "block_actions",
+      team: { id: "T" },
+      user: { id: user },
+      channel: { id: "CALLOWED" },
+      response_url: "https://hooks.example.com/r",
+      actions: [{ type: "button", action_id, value: "v" }],
+    };
     await entry.app.processEvent({ body, ack: async () => {} });
     await entry.drain(5000);
   };
@@ -128,7 +134,10 @@ describe("stop and resume in the Slack entry", () => {
 
   it("keeps an unreadable control store at error", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"));
-    const s = setup(vi.fn(unreadable), vi.fn(async () => unreadable().then(() => undefined)));
+    const s = setup(
+      vi.fn(unreadable),
+      vi.fn(async () => unreadable().then(() => undefined)),
+    );
     await s.mention("UAAA", "record this", { channel: "CALLOWED" });
     await s.click("UAAA", "kb-collect:undo");
     expect(errors()).toMatchObject([

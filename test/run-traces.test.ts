@@ -25,7 +25,9 @@ const flushed = async (): Promise<ReadableSpan[]> => {
 };
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
-const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
+const cfg = loadConfig(
+  { ...base, MOOSE_CONFIG: "f" },
+  () => `llm:
   baseUrl: http://gw.test/v1
   models:
     flash: { id: flash-model, reasoning: true, thinkingLevelMap: { max: max } }
@@ -34,11 +36,10 @@ const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
     job: [{ model: flash, effort: high }]
     gate: [{ model: flash, effort: none }]
     summary: [{ model: flash, effort: low }]
-`);
-
-const index = new SkillPackIndex(
-  new Map([["o2-query-assistant", { name: "o2-query-assistant", description: "Write and run O2 SQL", body: "Check the schema first.", refs: new Map() }]]),
+`,
 );
+
+const index = new SkillPackIndex(new Map([["o2-query-assistant", { name: "o2-query-assistant", description: "Write and run O2 SQL", body: "Check the schema first.", refs: new Map() }]]));
 
 // Shapes redact() catches; none of them may reach a span.
 const AWS_KEY = "AKIAIOSFODNN7EXAMPLE"; // AWS documentation example key
@@ -98,8 +99,7 @@ async function run(replies: Reply[], o: Parameters<typeof setup>[1] & { input?: 
   return { result, spans, root, children, chats: children.filter((s) => s.name.startsWith("chat")), tools: children.filter((s) => s.name.startsWith("execute_tool")) };
 }
 
-const contentKeys = (s: ReadableSpan) =>
-  Object.keys(s.attributes).filter((k) => /^gen_ai\.(prompt|completion)\.|^gen_ai\.(input|output)\.messages$|^gen_ai\.tool\.call\.(arguments|result)$/.test(k));
+const contentKeys = (s: ReadableSpan) => Object.keys(s.attributes).filter((k) => /^gen_ai\.(prompt|completion)\.|^gen_ai\.(input|output)\.messages$|^gen_ai\.tool\.call\.(arguments|result)$/.test(k));
 
 describe("agent run traces", () => {
   beforeEach(async () => {
@@ -145,7 +145,9 @@ describe("agent run traces", () => {
   });
 
   it("reports the chain a run actually used on its chat spans", async () => {
-    const named = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
+    const named = loadConfig(
+      { ...base, MOOSE_CONFIG: "f" },
+      () => `llm:
   baseUrl: http://gw.test/v1
   models:
     flash: { id: flash-model }
@@ -155,9 +157,14 @@ describe("agent run traces", () => {
     gate: [{ model: flash }]
     summary: [{ model: flash }]
     premium: [{ model: flash }]
-`);
+`,
+    );
     const llmModels = createLlmModels(named);
-    for (const [over, chain] of [[{ chain: "premium" }, "premium"], [{ source: "job" }, "job"], [{}, "agent"]] as const) {
+    for (const [over, chain] of [
+      [{ chain: "premium" }, "premium"],
+      [{ source: "job" }, "job"],
+      [{}, "agent"],
+    ] as const) {
       exporter.reset();
       const { chats } = await run([say("ok")], { input: { ...input, ...over }, runner: { llmModels } });
       expect(chats.map((s) => s.attributes["moose.llm.chain"])).toEqual([chain]);
@@ -284,10 +291,9 @@ describe("agent run traces", () => {
   });
 
   it("marks a call the tool guard denied as tool_denied, and an unknown tool (pi rejects it first) as tool_error", async () => {
-    const { tools } = await run(
-      [callTool("o2__SearchSQL", { sql: "DROP TABLE x" }, "c1"), callTool("k8s__exec", { cmd: "ls" }, "c2"), say("could not")],
-      { runner: { guard: async ({ args }) => (JSON.stringify(args).includes("DROP") ? { ok: false, reason: "write SQL" } : { ok: true }) } },
-    );
+    const { tools } = await run([callTool("o2__SearchSQL", { sql: "DROP TABLE x" }, "c1"), callTool("k8s__exec", { cmd: "ls" }, "c2"), say("could not")], {
+      runner: { guard: async ({ args }) => (JSON.stringify(args).includes("DROP") ? { ok: false, reason: "write SQL" } : { ok: true }) },
+    });
     const byId = Object.fromEntries(tools.map((s) => [s.attributes["gen_ai.tool.call.id"], s]));
     expect(byId.c1!.status).toMatchObject({ code: SpanStatusCode.ERROR, message: "write SQL" });
     expect(byId.c1!.attributes["error.type"]).toBe("tool_denied");
@@ -298,10 +304,10 @@ describe("agent run traces", () => {
 
   it("records redacted prompts, replies and tool input/output when captureContent is on", async () => {
     const question = `why more errors? key ${AWS_KEY}`;
-    const { spans, root, chats, tools } = await run(
-      [callTool("o2__SearchSQL", { sql: `SELECT * WHERE password='${PASSWORD}'` }, "c1"), say(`found it, password=${PASSWORD}`), say("final")],
-      { captureContent: true, input: { ...input, question, context: { sql: `password=${PASSWORD}` } } },
-    );
+    const { spans, root, chats, tools } = await run([callTool("o2__SearchSQL", { sql: `SELECT * WHERE password='${PASSWORD}'` }, "c1"), say(`found it, password=${PASSWORD}`), say("final")], {
+      captureContent: true,
+      input: { ...input, question, context: { sql: `password=${PASSWORD}` } },
+    });
     const all = spans.flatMap((s) => Object.values(s.attributes).map(String)).join("\n");
     for (const secret of [AWS_KEY, PASSWORD, BEARER]) expect(all).not.toContain(secret);
 
@@ -317,11 +323,14 @@ describe("agent run traces", () => {
   });
 
   it("counts a run's images on its chat spans and never records their data", async () => {
-    const seeing = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
+    const seeing = loadConfig(
+      { ...base, MOOSE_CONFIG: "f" },
+      () => `llm:
   baseUrl: http://gw.test/v1
   model: m
   vision: true
-`);
+`,
+    );
     const data = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("SCREENSHOT-BYTES-MARKER")]).toString("base64");
     const withImage: RunInput = { ...input, images: [{ data, mimeType: "image/png", name: "shot.png", bytes: 31 }] };
     const { spans, chats } = await run([callTool("o2__SearchSQL", { sql: "select 1" }, "c1"), say("saw it"), say("final")], {
@@ -421,7 +430,13 @@ describe("trace hygiene", () => {
   });
 
   it("does not let an unreadable transcript escape the tracing guard", async () => {
-    const span = startChatSpan({ model: "m1", messages: () => { throw new Error("bad message"); }, captureContent: true });
+    const span = startChatSpan({
+      model: "m1",
+      messages: () => {
+        throw new Error("bad message");
+      },
+      captureContent: true,
+    });
     expect(() => endChatSpan(span, { error: "x" })).not.toThrow();
   });
 
@@ -461,14 +476,24 @@ describe("tool spans of createAgent agents", () => {
   });
 
   it("gives tool and chat spans the agent and conversation of the enclosing task, a nested scope overriding only what it sets", async () => {
-    await inSpan("invoke_agent slack", {}, async () => {
-      const tools = new ToolSpans({ captureContent: false });
-      tools.start({ id: "a", name: "kb__search", args: {} });
-      tools.end({ id: "a", isError: false, output: "ok" });
-      await inSpan("inner", {}, async () => {
-        endChatSpan(startChatSpan({ model: "m1", messages: [], captureContent: false }), { error: "x" });
-      }, { conversation: "C1:200" });
-    }, { conversation: "C1:100", agent: "slack" });
+    await inSpan(
+      "invoke_agent slack",
+      {},
+      async () => {
+        const tools = new ToolSpans({ captureContent: false });
+        tools.start({ id: "a", name: "kb__search", args: {} });
+        tools.end({ id: "a", isError: false, output: "ok" });
+        await inSpan(
+          "inner",
+          {},
+          async () => {
+            endChatSpan(startChatSpan({ model: "m1", messages: [], captureContent: false }), { error: "x" });
+          },
+          { conversation: "C1:200" },
+        );
+      },
+      { conversation: "C1:100", agent: "slack" },
+    );
     const out = await flushed();
     const agent = { "gen_ai.agent.name": "slack", "gen_ai.agent.id": "slack" };
     expect(out.find((s) => s.name.startsWith("execute_tool"))!.attributes).toMatchObject({ ...agent, "gen_ai.conversation.id": "C1:100" });
@@ -477,16 +502,23 @@ describe("tool spans of createAgent agents", () => {
 
   it("lets a nested scope override only the agent, and gives withSpan (a run) only its own scope", async () => {
     const chat = (model: string) => endChatSpan(startChatSpan({ model, messages: [], captureContent: false }), { error: "x" });
-    await inSpan("outer", {}, async () => {
-      await inSpan("inner", {}, async () => chat("m-inner"), { agent: "job" });
-      // A run dequeued in this context: none of the outer scope may leak into it.
-      const runSpan = startChatSpan({ model: "run", messages: [], captureContent: false });
-      withSpan(runSpan, () => chat("m-run"), { agent: "o2" });
-      runSpan.end();
-    }, { conversation: "C1:100", agent: "slack" });
+    await inSpan(
+      "outer",
+      {},
+      async () => {
+        await inSpan("inner", {}, async () => chat("m-inner"), { agent: "job" });
+        // A run dequeued in this context: none of the outer scope may leak into it.
+        const runSpan = startChatSpan({ model: "run", messages: [], captureContent: false });
+        withSpan(runSpan, () => chat("m-run"), { agent: "o2" });
+        runSpan.end();
+      },
+      { conversation: "C1:100", agent: "slack" },
+    );
     const out = await flushed();
     expect(out.find((s) => s.name === "chat m-inner")!.attributes).toMatchObject({
-      "gen_ai.agent.id": "job", "gen_ai.agent.name": "job", "gen_ai.conversation.id": "C1:100",
+      "gen_ai.agent.id": "job",
+      "gen_ai.agent.name": "job",
+      "gen_ai.conversation.id": "C1:100",
     });
     const run = out.find((s) => s.name === "chat m-run")!.attributes;
     expect(run["gen_ai.agent.id"]).toBe("o2");

@@ -25,12 +25,7 @@ const chainCfg = (agent = "{ model: flash, effort: high, finalEffort: max }", ex
 ${extra}`);
 
 const index = new SkillPackIndex(
-  new Map([
-    [
-      "o2-query-assistant",
-      { name: "o2-query-assistant", description: "Write and run O2 SQL", body: "Always check StreamSchema first.", refs: new Map([["o2-sql.md", "SELECT ..."]]) },
-    ],
-  ]),
+  new Map([["o2-query-assistant", { name: "o2-query-assistant", description: "Write and run O2 SQL", body: "Always check StreamSchema first.", refs: new Map([["o2-sql.md", "SELECT ..."]]) }]]),
 );
 
 const input: RunInput = { source: "o2", sessionId: "s1", question: "why more errors?", context: { stream: "k8s_logs", sql: "SELECT * FROM k8s_logs" } };
@@ -98,11 +93,7 @@ describe("PiAgentRunner", () => {
   });
 
   it("investigates at effort, then writes the answer in one tool-less turn at finalEffort", async () => {
-    const { runner, stream } = setup([
-      callTool("read_skill_ref", { name: "o2-query-assistant", file: "o2-sql.md" }),
-      say("draft answer"),
-      say("final answer"),
-    ]);
+    const { runner, stream } = setup([callTool("read_skill_ref", { name: "o2-query-assistant", file: "o2-sql.md" }), say("draft answer"), say("final answer")]);
     const { ctx, events, deltas } = ctxFor();
     const out = await runner.run(input, ctx);
     expect(out).toMatchObject({ state: "done", answer: "final answer", steps: 1, toolCalls: 1 });
@@ -113,7 +104,15 @@ describe("PiAgentRunner", () => {
     expect(last).toContain("SELECT ..."); // the tool output reached the model
     expect(last).toContain("Write the final answer");
     // Each response's stop reason is counted: two tool-less turns and one that called a tool.
-    expect(out.usage).toEqual({ inputTokens: 300, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0, stopReasons: { toolUse: 1, stop: 2 }, maxResponseOutputTokens: 10, maxOutputTokens: 8192 });
+    expect(out.usage).toEqual({
+      inputTokens: 300,
+      outputTokens: 30,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      stopReasons: { toolUse: 1, stop: 2 },
+      maxResponseOutputTokens: 10,
+      maxOutputTokens: 8192,
+    });
   });
 
   it("skips the final turn without finalEffort", async () => {
@@ -159,10 +158,9 @@ describe("PiAgentRunner", () => {
       parameters: obj({ sql: str() }),
       execute: async () => ({ content: [{ type: "text", text: "rows" }], details: undefined }),
     };
-    const { runner } = setup(
-      [callTool("o2__SearchSQL", { sql: "DROP" }), callTool("shell", { cmd: "ls" }), say("done"), say("final")],
-      { opts: { tools: [echo], guard: ({ args }) => ((args as { sql: string }).sql === "DROP" ? { ok: false, reason: "write" } : { ok: true }) } },
-    );
+    const { runner } = setup([callTool("o2__SearchSQL", { sql: "DROP" }), callTool("shell", { cmd: "ls" }), say("done"), say("final")], {
+      opts: { tools: [echo], guard: ({ args }) => ((args as { sql: string }).sql === "DROP" ? { ok: false, reason: "write" } : { ok: true }) },
+    });
     const { ctx, events } = ctxFor();
     await runner.run(input, ctx);
     expect(events).toEqual(["start:o2__SearchSQL", "end:o2__SearchSQL:error", "start:shell", "end:shell:error"]);
@@ -190,7 +188,7 @@ describe("PiAgentRunner", () => {
   });
 
   it("retries a request with no first token in time, without duplicating output", async () => {
-    const { runner, stream } = setup([("hang" as const), say("answer")], { opts: { firstTokenTimeoutMs: 20 } });
+    const { runner, stream } = setup(["hang" as const, say("answer")], { opts: { firstTokenTimeoutMs: 20 } });
     const { ctx, deltas } = ctxFor();
     const out = await runner.run(input, ctx);
     expect(out.answer).toBe("answer");
@@ -217,7 +215,7 @@ describe("PiAgentRunner", () => {
     }
   });
 
-  it("retries a gateway timeout and counts it against the model, though its message says \"too long\"", async () => {
+  it('retries a gateway timeout and counts it against the model, though its message says "too long"', async () => {
     const { runner, llmModels, stream } = setup([fail("model took too long to respond"), fail("model took too long to respond")]);
     await expect(runner.run(input, ctxFor().ctx)).rejects.toMatchObject({ kind: "model_error" });
     expect(stream.calls).toHaveLength(2);
@@ -407,7 +405,10 @@ describe("PiAgentRunner when a model's gateway budget is used up", () => {
         }) as Reply,
         say("never asked"),
       ]);
-      const got = await m.runner.run(input, ctxFor({ signal: ac.signal }).ctx).then((resolves) => ({ resolves }), (rejects: unknown) => ({ rejects }));
+      const got = await m.runner.run(input, ctxFor({ signal: ac.signal }).ctx).then(
+        (resolves) => ({ resolves }),
+        (rejects: unknown) => ({ rejects }),
+      );
       expect(got).toMatchObject(end);
       expect(m.asked()).toEqual(["sonnet-model"]);
     }
@@ -446,7 +447,11 @@ describe("PiAgentRunner on a named chain", () => {
   };
 
   it("takes the run's chain, else job's for a routine and agent's for every other run", async () => {
-    for (const [run, model] of [[premium, "sonnet-model"], [input, "flash-model"], [{ ...premium, source: "job" }, "sonnet-model"]] as const) {
+    for (const [run, model] of [
+      [premium, "sonnet-model"],
+      [input, "flash-model"],
+      [{ ...premium, source: "job" }, "sonnet-model"],
+    ] as const) {
       const m = make([say("ok")]);
       await m.runner.run(run, ctxFor().ctx);
       expect(m.asked()).toEqual([model]);

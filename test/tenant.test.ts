@@ -74,8 +74,7 @@ describe.skipIf(!admin)("the tenant column", () => {
     await upTo("20270101");
     const insert = (name: string) => `INSERT INTO runner_seen (name, seen_at) VALUES ('${name}', now())`;
     await sql(url, insert("old"));
-    const files = async () =>
-      (await sql(url, "SELECT relname, pg_relation_filenode(oid) AS file FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY 1")).rows;
+    const files = async () => (await sql(url, "SELECT relname, pg_relation_filenode(oid) AS file FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY 1")).rows;
     const were = await files();
 
     await upTo("20270102");
@@ -91,7 +90,14 @@ describe.skipIf(!admin)("the tenant column", () => {
       insert("set"),
       "SELECT name, tenant_id FROM runner_seen ORDER BY name",
     );
-    expect(rows).toEqual([["empty", "0"], ["old", "0"], ["set", "a"], ["unset", "0"]].map(([name, tenant_id]) => ({ name, tenant_id })));
+    expect(rows).toEqual(
+      [
+        ["empty", "0"],
+        ["old", "0"],
+        ["set", "a"],
+        ["unset", "0"],
+      ].map(([name, tenant_id]) => ({ name, tenant_id })),
+    );
     await expect(sql(url, "SET app.tenant_id = 'No Such'", insert("bad"))).rejects.toThrow("runner_seen_tenant_id_check");
   }, 60_000);
 });

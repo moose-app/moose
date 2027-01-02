@@ -35,7 +35,10 @@ export interface AdmissionOptions {
 const ROUTE_MS = 50;
 
 const inScope = (s: Config["admission"]["scope"], r: AdmissionRequest): boolean =>
-  !s.excludeFolderIds.includes(r.alert.folder_id) && (!s.orgs.length || s.orgs.includes(r.org)) && (!s.folderIds.length || s.folderIds.includes(r.alert.folder_id)) && (!s.alerts.length || s.alerts.includes(r.alert.name));
+  !s.excludeFolderIds.includes(r.alert.folder_id) &&
+  (!s.orgs.length || s.orgs.includes(r.org)) &&
+  (!s.folderIds.length || s.folderIds.includes(r.alert.folder_id)) &&
+  (!s.alerts.length || s.alerts.includes(r.alert.name));
 
 /**
  * Reads and answers one request. A request that finds the pool full, or has no time left, is still answered (admit,
@@ -134,14 +137,25 @@ export function createAdmission(o: AdmissionOptions) {
         for (const r of results) {
           const at = startedAt.get(r.group_key);
           // The firing's start lets repeated evaluations be counted once (docs/design/013 §5).
-          admissionResultEvent(span, { group_key: groupHash(r.group_key), verdict: r.verdict, reason: r.reason, source: r.source, id: r.id, ...(r.source === "holdout" && { holdout: true }), ...(at != null && { firing_started_at: at }) });
+          admissionResultEvent(span, {
+            group_key: groupHash(r.group_key),
+            verdict: r.verdict,
+            reason: r.reason,
+            source: r.source,
+            id: r.id,
+            ...(r.source === "holdout" && { holdout: true }),
+            ...(at != null && { firing_started_at: at }),
+          });
           metrics.decided(r.verdict, r.source, req.mode);
         }
         const sources = new Set(results.map((r) => r.source));
         source = sources.size === 1 ? results[0]!.source : ([...sources].find((s) => s !== "cache") ?? "cache");
         const counts = new Map<string, number>();
         for (const r of results) counts.set(r.verdict, (counts.get(r.verdict) ?? 0) + 1);
-        verdicts = [...counts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([v, n]) => `${v}:${n}`).join(",");
+        verdicts = [...counts]
+          .sort(([a], [b]) => (a < b ? -1 : 1))
+          .map(([v, n]) => `${v}:${n}`)
+          .join(",");
         const elapsed = performance.now() - started;
         metrics.observe(source, elapsed / 1000);
         if (shed) {
@@ -149,10 +163,7 @@ export function createAdmission(o: AdmissionOptions) {
           log.warn({ org: req.org, alertId: req.alert.id, groups: results.length, reason: shed }, "admission shed");
         }
         const traceId = spanTraceId(span);
-        log.info(
-          { org: req.org, alertId: req.alert.id, groups: results.length, verdicts, source, ms: Math.round(elapsed), ...(traceId && { traceId }), mode: req.mode },
-          "admission decided",
-        );
+        log.info({ org: req.org, alertId: req.alert.id, groups: results.length, verdicts, source, ms: Math.round(elapsed), ...(traceId && { traceId }), mode: req.mode }, "admission decided");
         return { v: 1, results };
       } finally {
         endAdmissionSpan(span, { verdicts, source, ...(shed && { shed }) });

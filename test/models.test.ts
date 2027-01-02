@@ -39,7 +39,10 @@ describe("model chains config", () => {
     const from = lines.findIndex((l) => l.startsWith("  # models:"));
     const to = lines.findIndex((l) => l.startsWith("  #   breaker:"));
     expect(from).toBeGreaterThan(0);
-    const block = lines.slice(from, to + 1).map((l) => "  " + l.slice(4).replace(/\s+#.*$/, "")).join("\n");
+    const block = lines
+      .slice(from, to + 1)
+      .map((l) => "  " + l.slice(4).replace(/\s+#.*$/, ""))
+      .join("\n");
     const { policy } = createLlmModels(cfgFor(`llm:\n${block.replace("<gateway model id>", "m")}\n`));
     expect(policy.steps("agent")[0]).toMatchObject({ model: { id: "m" }, effort: "high", finalEffort: "max" });
   });
@@ -50,7 +53,8 @@ describe("model chains config", () => {
   });
 
   it("merges per-model compat over llm.compat and passes thinkingLevelMap through", () => {
-    const c = cfgFor(chains(`  compat: { supportsStore: false }
+    const c = cfgFor(
+      chains(`  compat: { supportsStore: false }
   models:
     flash: { id: f, reasoning: true, compat: { thinkingFormat: deepseek, supportsReasoningEffort: true }, thinkingLevelMap: { max: max } }
   chains:
@@ -58,7 +62,8 @@ describe("model chains config", () => {
     job: [{ model: flash }]
     gate: [{ model: flash }]
     summary: [{ model: flash }]
-`));
+`),
+    );
     expect(createLlmModels(c).model).toMatchObject({
       compat: { supportsStore: false, supportsDeveloperRole: false, thinkingFormat: "deepseek", supportsReasoningEffort: true },
       thinkingLevelMap: { max: "max" },
@@ -190,9 +195,12 @@ describe("PiLlmClient with a model policy", () => {
   const ok = { role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop", usage: { input: 1, output: 1 } } as never;
   const err = (errorMessage: string) => ({ role: "assistant", content: [], stopReason: "error", errorMessage, usage: { input: 0, output: 0 } }) as never;
   const setup = (failures = 5, maxRetries = 2) => {
-    const cfg = cfgFor(`llm:
+    const cfg = cfgFor(
+      `llm:
   failover: { breaker: { failures: ${failures} } }
-`, { LLM_MODEL: "m" });
+`,
+      { LLM_MODEL: "m" },
+    );
     const { policy } = createLlmModels(cfg);
     const breaker = policy.steps("summary")[0]!.breaker;
     const client = (complete: () => Promise<never>) => new PiLlmClient({ complete, policy, timeoutMs: 60_000, maxRetries, sleep: async () => {} });
@@ -264,7 +272,7 @@ describe("PiLlmClient with a model policy", () => {
     }
   });
 
-  it("still treats every other \"too long\" as the request's content, whatever the wording", async () => {
+  it('still treats every other "too long" as the request\'s content, whatever the wording', async () => {
     const { breaker, client } = setup(1, 0);
     for (const m of [
       "400 prompt is too long: 200000 tokens",
@@ -341,8 +349,7 @@ describe("chains against a fake gateway", () => {
     await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
     return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, seen };
   }
-  const yamlFor = (url: string, models: string, chainsYaml: string, extra = "") =>
-    `llm:\n  baseUrl: ${url}\n  maxRetries: 0\n${extra}  models:\n${models}  chains:\n${chainsYaml}`;
+  const yamlFor = (url: string, models: string, chainsYaml: string, extra = "") => `llm:\n  baseUrl: ${url}\n  maxRetries: 0\n${extra}  models:\n${models}  chains:\n${chainsYaml}`;
   const allOn = (entries: string) => ["agent", "job", "gate", "summary"].map((c) => `    ${c}: ${entries}\n`).join("");
   const hi = [{ role: "user" as const, content: "hi" }];
 
@@ -367,7 +374,12 @@ describe("chains against a fake gateway", () => {
     expect(gw.seen[2]).toMatchObject({ model: "oa-model", reasoning_effort: "high" });
     expect(gw.seen[2]).not.toHaveProperty("thinking");
     expect(gw.seen[3]).not.toHaveProperty("reasoning_effort");
-    expect(results.map((r) => [r.model, r.effort])).toEqual([["ds-model", "max"], ["ds-model", "none"], ["oa-model", "high"], ["oa-model", "none"]]);
+    expect(results.map((r) => [r.model, r.effort])).toEqual([
+      ["ds-model", "max"],
+      ["ds-model", "none"],
+      ["oa-model", "high"],
+      ["oa-model", "none"],
+    ]);
   });
 
   it("routes purposes to chains: router to gate, the rest to summary; the router client always uses gate", async () => {
@@ -529,8 +541,18 @@ describe("extra gateways", () => {
       gateway: "default",
       model: { provider: "gateway", baseUrl: def.url, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
     });
-    expect(g.models.getProvider("gateway")?.getModels().map((m) => m.id)).toEqual(["flash-model"]);
-    expect(g.models.getProvider("gateway:claude")?.getModels().map((m) => m.id)).toEqual(["claude-sonnet"]);
+    expect(
+      g.models
+        .getProvider("gateway")
+        ?.getModels()
+        .map((m) => m.id),
+    ).toEqual(["flash-model"]);
+    expect(
+      g.models
+        .getProvider("gateway:claude")
+        ?.getModels()
+        .map((m) => m.id),
+    ).toEqual(["claude-sonnet"]);
 
     const llm = createLlm(c, { llmModels: g });
     await llm.chat(hi, { chain: "agent" });
@@ -568,9 +590,11 @@ describe("extra gateways", () => {
   });
 
   it("accepts an unused gateway with no key env var", () => {
-    const c = cfgFor(chains(`  gateways:
+    const c = cfgFor(
+      chains(`  gateways:
     claude: { baseUrl: https://claude-gw.example.com/v1, apiKeyEnv: LLM_CLAUDE_API_KEY }
-${flash}`));
+${flash}`),
+    );
     expect(c.secrets.gatewayKeys).toEqual({});
     expect(createLlmModels(c).policy.steps("agent")[0]).toMatchObject({ gateway: "default", model: { provider: "gateway", baseUrl: "http://gw.test/v1" } });
   });
@@ -627,8 +651,7 @@ ${flash}`));
   });
 
   it("validates gateway names, reserved 'default', baseUrl and apiKeyEnv", () => {
-    const gw = (name: string, body = "{ baseUrl: https://gw.example.com/v1, apiKeyEnv: LLM_GW_KEY }") =>
-      cfgFor(chains(`  gateways:\n    ${name}: ${body}\n`));
+    const gw = (name: string, body = "{ baseUrl: https://gw.example.com/v1, apiKeyEnv: LLM_GW_KEY }") => cfgFor(chains(`  gateways:\n    ${name}: ${body}\n`));
     expect(() => gw("default")).toThrow(/default is reserved/);
     expect(() => gw("Claude")).toThrow();
     expect(() => gw("-claude")).toThrow();
@@ -642,7 +665,8 @@ ${flash}`));
   });
 
   it("fills pi-ai Model.cost in USD per 1M tokens and prices usage accordingly", () => {
-    const c = cfgFor(chains(`  models:
+    const c = cfgFor(
+      chains(`  models:
     sonnet:
       id: claude-sonnet
       cost: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 3 }
@@ -651,7 +675,8 @@ ${flash}`));
     job: [{ model: sonnet }]
     gate: [{ model: sonnet }]
     summary: [{ model: sonnet }]
-`));
+`),
+    );
     const { model } = createLlmModels(c);
     expect(model.cost).toMatchObject({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 3 });
     const usage = { input: 1_000_000, output: 500_000, cacheRead: 2_000_000, cacheWrite: 100_000, totalTokens: 3_600_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -662,11 +687,11 @@ ${flash}`));
     expect(cost.cacheWrite).toBeCloseTo(0.3);
     expect(cost.total).toBeCloseTo(7.5);
   });
-
 });
 
 describe("per-model limits", () => {
-  const oneModel = (fields: string) => chains(`  models:
+  const oneModel = (fields: string) =>
+    chains(`  models:
     m: { id: m-model${fields ? `, ${fields}` : ""} }
   chains:
     agent: [{ model: m }]
@@ -697,7 +722,8 @@ describe("per-model limits", () => {
   });
 
   it("resolves per-model contextWindow, maxTokens and temperature over the globals, and falls back when unset", () => {
-    const c = cfgFor(chains(`  contextWindow: 64000
+    const c = cfgFor(
+      chains(`  contextWindow: 64000
   maxTokens: 4096
   temperature: 0.4
   models:
@@ -709,7 +735,8 @@ describe("per-model limits", () => {
     job: [{ model: cold }]
     gate: [{ model: plain }]
     summary: [{ model: plain }]
-`));
+`),
+    );
     const { policy, model } = createLlmModels(c);
     expect(model).toMatchObject({ contextWindow: 200000, maxTokens: 16384 });
     expect(policy.steps("agent")[0]).toMatchObject({ temperature: 0, model: { id: "tuned-model", contextWindow: 200000, maxTokens: 16384 } });
@@ -726,11 +753,13 @@ describe("per-model limits", () => {
   });
 
   it("caps one-shot budget widening at the picked model's maxTokens, not the global value", async () => {
-    const c = cfgFor(chains(`  maxTokens: 8192
+    const c = cfgFor(
+      chains(`  maxTokens: 8192
   models:
     small: { id: small-model, maxTokens: 500 }
   chains:
-${allOn("[{ model: small }]")}`));
+${allOn("[{ model: small }]")}`),
+    );
     const { policy } = createLlmModels(c);
     const cut = { role: "assistant", content: [{ type: "text", text: "{cut" }], stopReason: "length", usage: { input: 1, output: 500 } } as never;
     const ok = { role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop", usage: { input: 1, output: 1 } } as never;
@@ -741,11 +770,13 @@ ${allOn("[{ model: small }]")}`));
   });
 
   it("clamps an initial maxTokens larger than the picked model's maxTokens", async () => {
-    const c = cfgFor(chains(`  maxTokens: 8192
+    const c = cfgFor(
+      chains(`  maxTokens: 8192
   models:
     small: { id: small-model, maxTokens: 500 }
   chains:
-${allOn("[{ model: small }]")}`));
+${allOn("[{ model: small }]")}`),
+    );
     const { policy } = createLlmModels(c);
     const ok = { role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop", usage: { input: 1, output: 1 } } as never;
     const complete = vi.fn().mockResolvedValue(ok);
@@ -917,7 +948,14 @@ describe("named chains", () => {
 
   it("parses an extra chain and the fields that name one", () => {
     const c = cfgFor(yaml(`${routes}o2Gateway: { chain: premium }\ntriage:\n  chainByPriority: { "1": premium, 2: agent }\n  requestedChain: premium\n`));
-    expect(createLlmModels(c).policy.steps("premium").map((s) => [s.model.id, s.effort])).toEqual([["sonnet-model", "high"], ["flash-model", "high"]]);
+    expect(
+      createLlmModels(c)
+        .policy.steps("premium")
+        .map((s) => [s.model.id, s.effort]),
+    ).toEqual([
+      ["sonnet-model", "high"],
+      ["flash-model", "high"],
+    ]);
     expect(createLlmModels(c).policy.names()).toEqual(["agent", "job", "gate", "summary", "premium"]);
     expect(c.routes.ask!.chain).toBe("premium");
     expect(c.o2Gateway.chain).toBe("premium");

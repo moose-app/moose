@@ -130,7 +130,9 @@ const commands: Record<string, (() => Promise<void>) | undefined> = {
 };
 const chosen = commands[command ?? ""];
 if (!chosen) {
-  console.error("usage: main.js run <config.yaml> | agent-exec | egress-proxy <allow.yaml> | review <config.yaml> | workspace-sync <config.yaml> | workspace <config.yaml> | workspace-executor <config.yaml>");
+  console.error(
+    "usage: main.js run <config.yaml> | agent-exec | egress-proxy <allow.yaml> | review <config.yaml> | workspace-sync <config.yaml> | workspace <config.yaml> | workspace-executor <config.yaml>",
+  );
   process.exit(2);
 }
 chosen().catch((err: Error) => {

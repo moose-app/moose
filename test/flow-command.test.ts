@@ -28,7 +28,15 @@ const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 const TS = "1796549775.000001";
 const GITLAB = "https://gitlab.example.com";
 const hosts = { gitlab: { baseUrl: GITLAB }, github: { webUrl: "https://github.example.com" } };
-const ask = (text: string, over: Partial<Task> = {}): Task => ({ id: "e", source: "slack", actor: { id: "U1" }, text, reply: { kind: "slack", channel: "C1", threadTs: TS }, thread: { ts: TS }, ...over });
+const ask = (text: string, over: Partial<Task> = {}): Task => ({
+  id: "e",
+  source: "slack",
+  actor: { id: "U1" },
+  text,
+  reply: { kind: "slack", channel: "C1", threadTs: TS },
+  thread: { ts: TS },
+  ...over,
+});
 
 describe("what `flow` asks for", () => {
   const of = (text: string, over: Partial<Task> = {}) => askedFor(ask(text, over), hosts);
@@ -68,8 +76,11 @@ describe("what `flow` asks for", () => {
       ["https://github.example.com/o/r/pull/7", { request: { provider: "github", host: "github.example.com", project: "o/r", iid: 7 } }],
       ["https://acme.slack.com/archives/C1/p1796549775000001", thread],
       [`https://acme.slack.com/archives/C1/p1796549799000009?thread_ts=${TS}&cid=C1`, thread],
-      ...["", "flow", "ops", "OPS-1 x", `${GITLAB}/a\0/b/-/merge_requests/7`, "https://example.com/a/b/-/merge_requests/7", "https://slack.example.com/archives/C1/p1796549775000001"].map((t) => [t, undefined] as const),
-    ] as const) expect([text, searched(text, hosts)]).toEqual([text, asked]);
+      ...["", "flow", "ops", "OPS-1 x", `${GITLAB}/a\0/b/-/merge_requests/7`, "https://example.com/a/b/-/merge_requests/7", "https://slack.example.com/archives/C1/p1796549775000001"].map(
+        (t) => [t, undefined] as const,
+      ),
+    ] as const)
+      expect([text, searched(text, hosts)]).toEqual([text, asked]);
     for (const long of ["a-".repeat(100_000), `${GITLAB}/${"a/-/merge_requests/1".repeat(10_000)}x`, `https://acme.slack.com/archives/C${"1".repeat(100_000)}`]) {
       const t = performance.now();
       searched(long, hosts);
@@ -137,7 +148,12 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     port = createPortServer({ routes: { "/api/v1/": tasksApi.route }, log: quiet, name: "test" });
     await port.listen(0, "127.0.0.1");
   });
-  beforeEach(async () => void (await sql("TRUNCATE inbox_events, session_leases, runs, actions, action_audit, workspace_jobs, timers, tickets, reply_outbox, a2a_tasks, code_changes, sessions, session_keys, session_entries, agent_subjects CASCADE")));
+  beforeEach(
+    async () =>
+      void (await sql(
+        "TRUNCATE inbox_events, session_leases, runs, actions, action_audit, workspace_jobs, timers, tickets, reply_outbox, a2a_tasks, code_changes, sessions, session_keys, session_entries, agent_subjects CASCADE",
+      )),
+  );
   afterAll(async () => {
     await port?.close(10);
     await flows?.stop();
@@ -156,38 +172,131 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
   /** A flow's first event; done unless said otherwise. */
   async function event(row: Record<string, unknown> = {}, when = "60 minutes", times: Record<string, string> = {}, channel = "C1", ts = TS) {
     const id = randomUUID();
-    await insert("inbox_events", { id, flow_id: id, source: "slack", dedupe_key: id, session_id: `alert:${channel}:${ts}`, kind: "triage.alert", payload: { alert: { channel, ts, title: "SECRET-TITLE" }, team: "T1" }, state: "done", epoch: 1, ...row }, { ...at(when), ...times });
+    await insert(
+      "inbox_events",
+      {
+        id,
+        flow_id: id,
+        source: "slack",
+        dedupe_key: id,
+        session_id: `alert:${channel}:${ts}`,
+        kind: "triage.alert",
+        payload: { alert: { channel, ts, title: "SECRET-TITLE" }, team: "T1" },
+        state: "done",
+        epoch: 1,
+        ...row,
+      },
+      { ...at(when), ...times },
+    );
     return id;
   }
   const delivery = (flow: string, agent: string, when: string, row: Record<string, unknown> = {}) =>
-    insert("inbox_events", { source: "agent", dedupe_key: randomUUID(), session_id: `agent:${agent}:x`, kind: `agent:${agent}`, payload: { event: { channel: "C1", threadTs: TS, text: "SECRET-EVENT" }, team: "T1" }, state: "done", epoch: 1, flow_id: flow, ...row }, at(when));
+    insert(
+      "inbox_events",
+      {
+        source: "agent",
+        dedupe_key: randomUUID(),
+        session_id: `agent:${agent}:x`,
+        kind: `agent:${agent}`,
+        payload: { event: { channel: "C1", threadTs: TS, text: "SECRET-EVENT" }, team: "T1" },
+        state: "done",
+        epoch: 1,
+        flow_id: flow,
+        ...row,
+      },
+      at(when),
+    );
   const run = (flow: string | null, row: Record<string, unknown> = {}, when = "50 minutes", channel = "C1", ts = TS) =>
-    insert("runs", { flow_id: flow, origin: randomUUID(), keys: [sessionKey.slack("T1", channel, ts)], work: "chat", route: "kb", state: "done", ...row }, { asked_at: ago(when), created_at: ago(when), ended_at: ["running", "waiting", "queued"].includes(String(row.state)) ? "NULL" : ago(when) });
+    insert(
+      "runs",
+      { flow_id: flow, origin: randomUUID(), keys: [sessionKey.slack("T1", channel, ts)], work: "chat", route: "kb", state: "done", ...row },
+      { asked_at: ago(when), created_at: ago(when), ended_at: ["running", "waiting", "queued"].includes(String(row.state)) ? "NULL" : ago(when) },
+    );
   const action = (flow: string | null, row: Record<string, unknown> = {}, times: Record<string, string> = {}, when = "40 minutes") =>
-    insert("actions", { flow_id: flow, type: "restart_deployment", cluster: "c", namespace: "n", name: randomUUID(), params_hash: randomUUID(), service: "s", environment: "production", requester: "U1", reason: "SECRET-REASON", evidence: "{}", channel: "C1", thread_ts: TS, state: "pending", ...row }, { created_at: ago(when), expires_at: "now() + interval '20 minutes'", ...times });
+    insert(
+      "actions",
+      {
+        flow_id: flow,
+        type: "restart_deployment",
+        cluster: "c",
+        namespace: "n",
+        name: randomUUID(),
+        params_hash: randomUUID(),
+        service: "s",
+        environment: "production",
+        requester: "U1",
+        reason: "SECRET-REASON",
+        evidence: "{}",
+        channel: "C1",
+        thread_ts: TS,
+        state: "pending",
+        ...row,
+      },
+      { created_at: ago(when), expires_at: "now() + interval '20 minutes'", ...times },
+    );
   const session = async (key: string) => (await db.transaction((t) => new PgSessions().resolve(t, key))).sessionId;
   const change = (session_id: unknown, channel: string, when: string) =>
-    insert("code_changes", { session_id, repo: "app", project: "grp/open", branch: randomUUID(), target_branch: "main", requester: "U1", instruction: "SECRET-I", state: "closed", reply_to: "{}", origin: { kind: "slack", team: "T1", channel, threadTs: TS } }, { created_at: ago(when) });
+    insert(
+      "code_changes",
+      {
+        session_id,
+        repo: "app",
+        project: "grp/open",
+        branch: randomUUID(),
+        target_branch: "main",
+        requester: "U1",
+        instruction: "SECRET-I",
+        state: "closed",
+        reply_to: "{}",
+        origin: { kind: "slack", team: "T1", channel, threadTs: TS },
+      },
+      { created_at: ago(when) },
+    );
   /** With the change it is for, asked for in `origin`; null: a later job of the one before. */
   const job = async (flow: string | null, row: Record<string, unknown> = {}, when = "30 minutes", times: Record<string, string> = {}, origin: string | null = "C1") => {
     const session_id = row.session_id ?? (await session(sessionKey.slack("T1", "C1", TS)));
     if (origin && (row.kind ?? "code") === "code") await change(session_id, origin, when);
-    return insert("workspace_jobs", { flow_id: flow, idempotency_key: randomUUID(), session_id, kind: "code", spec: { repo: "app", baseCommit: "c", prompt: "SECRET-PROMPT" }, state: "succeeded", ...row }, { ...at(when), ...times });
+    return insert(
+      "workspace_jobs",
+      { flow_id: flow, idempotency_key: randomUUID(), session_id, kind: "code", spec: { repo: "app", baseCommit: "c", prompt: "SECRET-PROMPT" }, state: "succeeded", ...row },
+      { ...at(when), ...times },
+    );
   };
   const ticket = (flow: string | null, row: Record<string, unknown> = {}, times: Record<string, string> = {}) =>
-    insert("tickets", { flow_id: flow, source: "s", key: "k", key_hash: randomUUID(), state: "created", project: "OPS", issue_type: "Task", labels: [], summary: "SECRET-SUMMARY", description: "[]", ...row }, { created_at: ago("35 minutes"), since: ago("35 minutes"), ...times });
-  const asksFor = (flow: string, t: Record<string, any>, row: Record<string, unknown> = {}) => action(flow, { type: "create_ticket", cluster: "", namespace: null, name: null, state: "succeeded", ticket_id: t.id, ...row }, {}, "36 minutes");
+    insert(
+      "tickets",
+      { flow_id: flow, source: "s", key: "k", key_hash: randomUUID(), state: "created", project: "OPS", issue_type: "Task", labels: [], summary: "SECRET-SUMMARY", description: "[]", ...row },
+      { created_at: ago("35 minutes"), since: ago("35 minutes"), ...times },
+    );
+  const asksFor = (flow: string, t: Record<string, any>, row: Record<string, unknown> = {}) =>
+    action(flow, { type: "create_ticket", cluster: "", namespace: null, name: null, state: "succeeded", ticket_id: t.id, ...row }, {}, "36 minutes");
   const timer = (flow: string | null, due: string) =>
-    insert("timers", { flow_id: flow, key: randomUUID(), session_id: "s", purpose: "agent", data: { kind: "agent:fixer", payload: { event: { channel: "C1", threadTs: TS, text: "SECRET-EVENT" }, team: "T1" } } }, { due_at: due, changed_at: ago("20 minutes") });
+    insert(
+      "timers",
+      { flow_id: flow, key: randomUUID(), session_id: "s", purpose: "agent", data: { kind: "agent:fixer", payload: { event: { channel: "C1", threadTs: TS, text: "SECRET-EVENT" }, team: "T1" } } },
+      { due_at: due, changed_at: ago("20 minutes") },
+    );
   const reply = (flow: string | null, row: Record<string, unknown> = {}, when = "30 minutes", times: Record<string, string> = {}) =>
-    insert("reply_outbox", { flow_id: flow, idempotency_key: randomUUID(), session_id: "s", target: { kind: "slack", team: "T1", channel: "C1", threadTs: TS }, body: { text: "SECRET-REPLY" }, state: "sent", ...row }, { ...at(when), ...times });
-  const peer = (flow: string, deadline: string) => insert("a2a_tasks", { id: randomUUID(), flow_id: flow, agent: "peer", task_id: "t", thread: { channel: "C1", threadTs: TS }, lang: "en" }, { deadline_at: deadline, created_at: ago("40 minutes") });
+    insert(
+      "reply_outbox",
+      { flow_id: flow, idempotency_key: randomUUID(), session_id: "s", target: { kind: "slack", team: "T1", channel: "C1", threadTs: TS }, body: { text: "SECRET-REPLY" }, state: "sent", ...row },
+      { ...at(when), ...times },
+    );
+  const peer = (flow: string, deadline: string) =>
+    insert(
+      "a2a_tasks",
+      { id: randomUUID(), flow_id: flow, agent: "peer", task_id: "t", thread: { channel: "C1", threadTs: TS }, lang: "en" },
+      { deadline_at: deadline, created_at: ago("40 minutes") },
+    );
   const step = (a: Record<string, any>, event: string, detail: string) =>
     insert("action_audit", { action_id: a.id, event, actor: "x", requester: "U1", type: "t", cluster: "c", service: "s", params_hash: "h", evidence: "{}", detail });
   const STOPPED = "stopped: writes, everything";
   /** The flows that the runbook's queries find. */
   const runbook = async () => {
-    const queries = /To find the flows[^]*?```sql\n([^]*?)```/.exec(readFileSync("docs/database.md", "utf8"))![1]!.split(/;\n/).filter((q) => q.trim());
+    const queries = /To find the flows[^]*?```sql\n([^]*?)```/
+      .exec(readFileSync("docs/database.md", "utf8"))![1]!
+      .split(/;\n/)
+      .filter((q) => q.trim());
     return (await Promise.all(queries.map((q) => sql(q)))).flat();
   };
   const counted = async () => Object.fromEntries((await sql(STUCK_SQL)).map((r) => [r.reason, r.n]));
@@ -200,13 +309,22 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     await delivery(f, "filer", "34 minutes");
     await job(f);
     // What a label on the ticket would bring: no such event exists yet, only its flow.
-    await inFlow({ flowId: f }, () => db.transaction((tx) => new PgInbox().add(tx, { source: "jira", dedupeKey: "label", sessionId: "agent:fixer:x", kind: "agent:fixer", payload: { event: { channel: "C1", threadTs: TS }, team: "T1" } })));
+    await inFlow({ flowId: f }, () =>
+      db.transaction((tx) =>
+        new PgInbox().add(tx, { source: "jira", dedupeKey: "label", sessionId: "agent:fixer:x", kind: "agent:fixer", payload: { event: { channel: "C1", threadTs: TS }, team: "T1" } }),
+      ),
+    );
     await sql(`UPDATE inbox_events SET state = 'done', epoch = 1, created_at = ${ago("25 minutes")} WHERE source = 'jira'`);
     await timer(f, "now() + interval '2 hours'");
     const text = await say();
     expect(text).toContain(`*Flow* \`${f}\`: waits for timer of agent fixer\n`);
     const order = ["event triage.alert", "run of triage", "action create_ticket for OPS-1", "ticket OPS-1", "agent filer", "code job in app", "agent fixer", "timer of agent fixer"];
-    expect(text.split("\n").filter((l) => /^\d+\./.test(l)).map((l) => l.replace(/^\d+\. /, "").split(": ")[0])).toEqual(order);
+    expect(
+      text
+        .split("\n")
+        .filter((l) => /^\d+\./.test(l))
+        .map((l) => l.replace(/^\d+\. /, "").split(": ")[0]),
+    ).toEqual(order);
     expect(text).toMatch(/8\. timer of agent fixer: pending since .* UTC, waits until .* UTC/);
     expect(text).not.toContain("SECRET");
     expect(await say("flow OPS-1", { thread: undefined } as never)).toBe(text);
@@ -243,19 +361,36 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     ["a failed run", "failed", (f) => run(f, { state: "failed" })],
     ["a failed run that an unrelated step follows", "failed", async (f) => (await run(f, { state: "failed" }), run(f, {}, "20 minutes"), reply(f), job(f))],
     ["a failed job that one of another kind follows", "failed", async (f) => (await job(f, { state: "failed" }), job(f, { kind: "command" }, "20 minutes"))],
-    ["an unknown action", "unknown", async (f) => {
-      const a = await action(f, { state: "unknown" });
-      await step(a, "unknown", "timed out");
-    }, "timed out"],
+    [
+      "an unknown action",
+      "unknown",
+      async (f) => {
+        const a = await action(f, { state: "unknown" });
+        await step(a, "unknown", "timed out");
+      },
+      "timed out",
+    ],
     ["an approved action without an approver", "unclaimed", (f) => action(f, { state: "approved" }, { decided_at: ago("11 minutes") })],
     ["an action whose executor is gone", "lease_lost", (f) => action(f, { state: "executing" }, { claimed_at: ago("11 minutes") })],
-    ["a held action that nobody took after the resume", "unclaimed", async (f) => step(await action(f, { state: "approved" }, { decided_at: ago("2 hours"), due_at: ago("11 minutes") }), "held", STOPPED)],
-    ["a held action past its expiry", "unclaimed", async (f) => step(await action(f, { state: "approved", approver: "U2" }, { decided_at: ago("2 hours"), expires_at: ago("11 minutes") }), "approved", "held: freeze")],
-    ["an exempted action", "unclaimed", async (f) => {
-      const a = await action(f, { state: "approved", approver: "U2" }, { decided_at: ago("11 minutes") });
-      await step(a, "approved", "held: freeze");
-      await step(a, "exempted", "urgent");
-    }],
+    [
+      "a held action that nobody took after the resume",
+      "unclaimed",
+      async (f) => step(await action(f, { state: "approved" }, { decided_at: ago("2 hours"), due_at: ago("11 minutes") }), "held", STOPPED),
+    ],
+    [
+      "a held action past its expiry",
+      "unclaimed",
+      async (f) => step(await action(f, { state: "approved", approver: "U2" }, { decided_at: ago("2 hours"), expires_at: ago("11 minutes") }), "approved", "held: freeze"),
+    ],
+    [
+      "an exempted action",
+      "unclaimed",
+      async (f) => {
+        const a = await action(f, { state: "approved", approver: "U2" }, { decided_at: ago("11 minutes") });
+        await step(a, "approved", "held: freeze");
+        await step(a, "exempted", "urgent");
+      },
+    ],
     ["a pending action past its expiry", "unclaimed", (f) => action(f, {}, { expires_at: ago("11 minutes") })],
     ["a job queued for days", "unclaimed", (f) => job(f, { state: "queued" }, "3 days")],
     ["a reply that nobody sends", "unclaimed", (f) => reply(f, { state: "pending" }, "3 days")],
@@ -289,15 +424,21 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
 
   const fine: [string, (f: string) => Promise<unknown>][] = [
     ["a failed run that was run again", async (f) => (await run(f, { state: "failed", event_id: f }), run(f, { event_id: f }, "45 minutes"))],
-    ["a failed run whose event is tried again", async () => {
-      const g = await event({ state: "queued", epoch: null }, "2 minutes", { not_before: "now() + interval '1 minute'" });
-      await run(g, { state: "failed", event_id: g }, "1 minute");
-    }],
+    [
+      "a failed run whose event is tried again",
+      async () => {
+        const g = await event({ state: "queued", epoch: null }, "2 minutes", { not_before: "now() + interval '1 minute'" });
+        await run(g, { state: "failed", event_id: g }, "1 minute");
+      },
+    ],
     ["a failed job that was done again", async (f) => (await job(f, { state: "failed" }), job(f, {}, "20 minutes"))],
-    ["a failed job whose end is being handled", async (f) => {
-      const j = await job(f, { state: "failed" }, "1 minute");
-      await insert("inbox_events", { source: "job", dedupe_key: j.id, session_id: "s", kind: "job_done", payload: { jobId: j.id }, flow_id: f });
-    }],
+    [
+      "a failed job whose end is being handled",
+      async (f) => {
+        const j = await job(f, { state: "failed" }, "1 minute");
+        await insert("inbox_events", { source: "job", dedupe_key: j.id, session_id: "s", kind: "job_done", payload: { jobId: j.id }, flow_id: f });
+      },
+    ],
     ["an event that waits for its retry", () => event({ state: "queued", epoch: null }, "30 minutes", { not_before: "now() + interval '1 minute'" })],
     ["one whose retry has been due for a minute", () => event({ state: "queued", epoch: null }, "30 minutes", { not_before: ago("1 minute") })],
     ["an event whose lease has just ended", async () => (await event({ state: "claimed", session_id: "z" }, "20 minutes"), lease("z", "2 minutes"))],
@@ -305,13 +446,25 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     ["a shadow action", (f) => action(f, { state: "shadow" })],
     ["an action that waits for its ticket", (f) => action(f, { state: "waiting" })],
     ["an action that a stop holds", async (f) => step(await action(f, { state: "approved" }, { decided_at: ago("2 hours"), due_at: "now() + interval '5 minutes'" }), "held", STOPPED)],
-    ["an action approved in a freeze", async (f) => {
-      const a = await action(f, { state: "approved", approver: "U2" }, { decided_at: ago("2 hours") });
-      await step(a, "approved", "by reaction; held: freeze");
-      await step(a, "recorded", "Pod template x");
-    }],
-    ["an action whose target is taken", async (f) => (await action(f, { state: "approved", approver: "U2", targets: ["t"] }, { decided_at: ago("15 minutes") }), action(f, { state: "executing", targets: ["t"] }, { claimed_at: ago("2 minutes") }))],
-    ["a lost ticket that is searched for", async (f) => asksFor(f, await ticket(f, { state: "unknown", error: "jira timed out" }, { lost_at: ago("2 minutes"), due_at: "now() + interval '1 minute'" }), { state: "waiting" })],
+    [
+      "an action approved in a freeze",
+      async (f) => {
+        const a = await action(f, { state: "approved", approver: "U2" }, { decided_at: ago("2 hours") });
+        await step(a, "approved", "by reaction; held: freeze");
+        await step(a, "recorded", "Pod template x");
+      },
+    ],
+    [
+      "an action whose target is taken",
+      async (f) => (
+        await action(f, { state: "approved", approver: "U2", targets: ["t"] }, { decided_at: ago("15 minutes") }),
+        action(f, { state: "executing", targets: ["t"] }, { claimed_at: ago("2 minutes") })
+      ),
+    ],
+    [
+      "a lost ticket that is searched for",
+      async (f) => asksFor(f, await ticket(f, { state: "unknown", error: "jira timed out" }, { lost_at: ago("2 minutes"), due_at: "now() + interval '1 minute'" }), { state: "waiting" }),
+    ],
     ["a ticket that waits for its next try", async (f) => asksFor(f, await ticket(f, { state: "pending" }, { due_at: "now() + interval '1 minute'" }))],
   ];
   it.each(fine)("does not call %s stuck", async (_, make) => {
@@ -356,7 +509,11 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
 
   it("does not promise a free slot to a queued action that was tried", async () => {
     const f = await event();
-    const a = await action(f, { type: "create_ticket", cluster: "", namespace: null, name: null, targets: [], state: "approved" }, { decided_at: ago("1 hour"), due_at: "now() + interval '1 minute'" });
+    const a = await action(
+      f,
+      { type: "create_ticket", cluster: "", namespace: null, name: null, targets: [], state: "approved" },
+      { decided_at: ago("1 hour"), due_at: "now() + interval '1 minute'" },
+    );
     expect(await say()).toContain("waits for its next try or the end of what holds it");
     await step(a, "held", STOPPED);
     expect(await say()).toContain(`waits for its next try or the end of what holds it; \`held earlier: ${STOPPED}\``);
@@ -484,12 +641,27 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     const link = (project: string, iid: number) => `flow <${GITLAB}/${project}/-/merge_requests/${iid}>`;
     // A review has its merge request's own session, in no Slack thread.
     const s = await session(`${sessionKey.gitlabMr("gitlab.example.com", "grp/open", 3)}:review`);
-    await job(randomUUID(), { session_id: s, kind: "review", spec: { project: "grp/open", iid: 3, context: "SECRET-CONTEXT" }, state: "running" }, "1 minute", { lease_expires_at: "now() + interval '1 minute'" });
+    await job(randomUUID(), { session_id: s, kind: "review", spec: { project: "grp/open", iid: 3, context: "SECRET-CONTEXT" }, state: "running" }, "1 minute", {
+      lease_expires_at: "now() + interval '1 minute'",
+    });
     const review = await say(link("grp/open", 3));
     expect(review).toContain("review job grp/open!3: running");
     expect(review).toContain("No stored event has this id");
     const j = await job(await event());
-    await insert("code_changes", { session_id: j.session_id, job_id: j.id, repo: "app", project: "grp/open", mr_iid: 4, branch: "b", target_branch: "main", requester: "U1", instruction: "SECRET-I", state: "open", reply_to: "{}", origin: "{}" });
+    await insert("code_changes", {
+      session_id: j.session_id,
+      job_id: j.id,
+      repo: "app",
+      project: "grp/open",
+      mr_iid: 4,
+      branch: "b",
+      target_branch: "main",
+      requester: "U1",
+      instruction: "SECRET-I",
+      state: "open",
+      reply_to: "{}",
+      origin: "{}",
+    });
     expect(await say(link("grp/open", 4))).toContain("code job in app, grp/open!4: succeeded");
     const hidden = await session(`${sessionKey.gitlabMr("gitlab.example.com", "grp/secret", 5)}:review`);
     await job(randomUUID(), { session_id: hidden, kind: "review", spec: { project: "grp/secret", iid: 5 } });
@@ -517,7 +689,8 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
   });
 
   it("takes no question about flows for a flow", async () => {
-    const question = (text: string, row: Record<string, unknown> = {}) => event({ kind: "slack.task", payload: { task: { text, reply: { channel: "C1", threadTs: TS } }, team: "T1" }, ...row }, "30 minutes");
+    const question = (text: string, row: Record<string, unknown> = {}) =>
+      event({ kind: "slack.task", payload: { task: { text, reply: { channel: "C1", threadTs: TS } }, team: "T1" }, ...row }, "30 minutes");
     const q = await question("flow", { state: "queued", epoch: null });
     await question("flow OPS-1?", { state: "dead" });
     await reply(q, { state: "failed" });
@@ -528,7 +701,8 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     expect(await counted()).toEqual({ dead: 1 });
   });
 
-  const request = (row: Record<string, unknown> = {}, text = "where does this stand") => event({ kind: "slack.task", payload: { task: { text, reply: { channel: "C1", threadTs: TS } }, team: "T1" }, ...row }, "30 minutes");
+  const request = (row: Record<string, unknown> = {}, text = "where does this stand") =>
+    event({ kind: "slack.task", payload: { task: { text, reply: { channel: "C1", threadTs: TS } }, team: "T1" }, ...row }, "30 minutes");
 
   it("leaves out the question being asked, in words of one's own", async () => {
     const f = await event();
@@ -583,7 +757,8 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
   });
 
   it("finds an event in the thread's own session, whatever its state", async () => {
-    for (const state of ["queued", "claimed", "done", "dead"]) expect([state, (await request({ state }), await say()).includes(`event slack.task: *stuck*, ${state}`)]).toEqual([state, state !== "done"]);
+    for (const state of ["queued", "claimed", "done", "dead"])
+      expect([state, (await request({ state }), await say()).includes(`event slack.task: *stuck*, ${state}`)]).toEqual([state, state !== "done"]);
     expect(await say()).toContain("Left out: 1 request that ended");
   });
 
@@ -598,7 +773,9 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
       });
     const find = new FlowQuery({ db: { transaction } as never, places: new Places({ slack: () => slack, log: quiet as never }), jobPlace: () => undefined });
     await session(sessionKey.gitlabMr("gitlab.example.com", "grp/open", 3));
-    await sql("INSERT INTO inbox_events (source, dedupe_key, session_id, kind, payload, state) SELECT source, source || i, source || i, 'k', '{}', 'done' FROM generate_series(1, 1000) i, unnest(ARRAY['gitlab', 'agent', 'slack']) source");
+    await sql(
+      "INSERT INTO inbox_events (source, dedupe_key, session_id, kind, payload, state) SELECT source, source || i, source || i, 'k', '{}', 'done' FROM generate_series(1, 1000) i, unnest(ARRAY['gitlab', 'agent', 'slack']) source",
+    );
     await sql("ANALYZE inbox_events");
     await find.find({ thread: { channel: "C1", ts: TS } }, { team: "T1", channel: "C1" });
     await find.find({ request: { provider: "gitlab", host: "gitlab.example.com", project: "grp/open", iid: 3 } }, { team: "T1", channel: "C1" });
@@ -607,7 +784,11 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     await db.transaction(async (tx) => {
       // The table may be too small for an index to pay.
       await pgTx(tx).query("SET LOCAL enable_seqscan = off");
-      for (const q of events) expect([q.text, JSON.stringify((await pgTx(tx).query(`EXPLAIN ${q.text}`, q.values)).rows)]).toEqual([q.text, expect.stringMatching(/(using|on) inbox_events_(open|finished|dead|delivery_thread)\b/)]);
+      for (const q of events)
+        expect([q.text, JSON.stringify((await pgTx(tx).query(`EXPLAIN ${q.text}`, q.values)).rows)]).toEqual([
+          q.text,
+          expect.stringMatching(/(using|on) inbox_events_(open|finished|dead|delivery_thread)\b/),
+        ]);
     });
   });
 
@@ -625,14 +806,21 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     for (const at of [{}, elsewhere]) expect(await say(`flow ${q}`, at)).toContain("SECRET-ERROR");
   });
 
-  const note = (project: string, when: string, row: Record<string, unknown> = {}) =>
-    event({ source: "gitlab", kind: "gitlab.note", payload: { project, iid: 3, noteId: 1 }, ...row }, when);
+  const note = (project: string, when: string, row: Record<string, unknown> = {}) => event({ source: "gitlab", kind: "gitlab.note", payload: { project, iid: 3, noteId: 1 }, ...row }, when);
   const mrSession = (project: string) => session(sessionKey.gitlabMr("gitlab.example.com", project, 3));
   const said = (id: string, session_id: string, visibility: Record<string, unknown>) =>
-    sql("INSERT INTO session_entries (session_id, kind, body, visibility, dedupe_key) SELECT $2, 'message', '{}', $3, source || ':' || dedupe_key FROM inbox_events WHERE id = $1", [id, session_id, JSON.stringify(visibility)]);
+    sql("INSERT INTO session_entries (session_id, kind, body, visibility, dedupe_key) SELECT $2, 'message', '{}', $3, source || ':' || dedupe_key FROM inbox_events WHERE id = $1", [
+      id,
+      session_id,
+      JSON.stringify(visibility),
+    ]);
   const onMr = (project: string, more: Record<string, unknown> = {}) => ({ kind: "gitlab", project, iid: 3, channel: `${project}!3`, ...more });
 
-  it.each([["public", "grp/public", true], ["internal", "grp/open", true], ["private", "grp/secret", false]])("shows what is on a merge request of a %s project to those who may read it", async (kind, project, seen) => {
+  it.each([
+    ["public", "grp/public", true],
+    ["internal", "grp/open", true],
+    ["private", "grp/secret", false],
+  ])("shows what is on a merge request of a %s project to those who may read it", async (kind, project, seen) => {
     const session_id = await mrSession(project);
     const link = `${GITLAB}/${project}/-/merge_requests/3`;
     const f = await note(project, "30 minutes", { session_id });
@@ -735,17 +923,23 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
       const time = expect.stringMatching(/^\d{4}-.*Z$/);
       expect(body).toEqual({
         more: false,
-        flows: [{
-          id: f, status: "stuck", private: [], noEvent: false, meets: [other],
-          steps: [
-            { what: "event triage.alert", state: "done", status: "ended", since: time },
-            { what: "run of kb", state: "done", status: "ended", since: time },
-            { what: "action restart_deployment", state: "pending", status: "waiting", since: time, waits: { for: "people", until: time } },
-            { what: "action create_ticket for OPS-1", state: "succeeded", status: "ended", since: time },
-            { what: "ticket OPS-1", state: "created", status: "ended", since: time },
-            { what: "code job in app", state: "failed", status: "stuck", since: time, reason: "failed", error: "tests <b>failed</b>" },
-          ],
-        }],
+        flows: [
+          {
+            id: f,
+            status: "stuck",
+            private: [],
+            noEvent: false,
+            meets: [other],
+            steps: [
+              { what: "event triage.alert", state: "done", status: "ended", since: time },
+              { what: "run of kb", state: "done", status: "ended", since: time },
+              { what: "action restart_deployment", state: "pending", status: "waiting", since: time, waits: { for: "people", until: time } },
+              { what: "action create_ticket for OPS-1", state: "succeeded", status: "ended", since: time },
+              { what: "ticket OPS-1", state: "created", status: "ended", since: time },
+              { what: "code job in app", state: "failed", status: "stuck", since: time, reason: "failed", error: "tests <b>failed</b>" },
+            ],
+          },
+        ],
       });
       expect(JSON.stringify(body)).not.toMatch(/SECRET|UOWNER/);
       expect((await read("ops-1")).flows.find((x: any) => x.id === f)).toEqual(body.flows[0]);
@@ -768,7 +962,12 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     it("answers a flow of which nothing may be shown like one that is unknown", async () => {
       const unknown = await api(randomUUID());
       expect(unknown).toEqual({ status: 200, body: nothing });
-      const places = [["CPRIVATE", PTS], ["CSHARED", "8.000001"], ["D1", "8.000002"], ["CBROKEN", "8.000003"]] as const;
+      const places = [
+        ["CPRIVATE", PTS],
+        ["CSHARED", "8.000001"],
+        ["D1", "8.000002"],
+        ["CBROKEN", "8.000003"],
+      ] as const;
       for (const [channel, ts] of places) {
         const f = await event({}, "60 minutes", {}, channel, ts);
         const t = await ticket(f, { issue_key: `SEC-${ts.length}` });
@@ -789,7 +988,9 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
       expect((await read(THREAD)).flows[0].steps.map((s: any) => s.what)).toEqual(["run of kb", "event slack.task"]);
       // Too many to read says nothing more.
       const many = randomUUID();
-      await sql("INSERT INTO runs (flow_id, origin, keys, work, route, state, asked_at, private) SELECT $1, gen_random_uuid(), '{k}', 'chat', 'r', 'done', now(), true FROM generate_series(1, 400)", [many]);
+      await sql("INSERT INTO runs (flow_id, origin, keys, work, route, state, asked_at, private) SELECT $1, gen_random_uuid(), '{k}', 'chat', 'r', 'done', now(), true FROM generate_series(1, 400)", [
+        many,
+      ]);
       expect(await api(many)).toEqual(unknown);
     });
 
@@ -797,7 +998,8 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
       expect(await api("OPS-1", { key: "x".repeat(40) })).toMatchObject({ status: 401, body: { detail: { code: "unauthorized" } } });
       expect(await api("OPS-1", { method: "POST" })).toMatchObject({ status: 405 });
       expect(await api(undefined, { path: `/${randomUUID()}` })).toMatchObject({ status: 404 });
-      for (const about of [undefined, "", "why is it stuck", "x".repeat(3000)]) expect(await api(about)).toMatchObject({ status: 400, body: { detail: { code: "bad_request", message: expect.stringMatching(/^(about: |give a flow id)/) } } });
+      for (const about of [undefined, "", "why is it stuck", "x".repeat(3000)])
+        expect(await api(about)).toMatchObject({ status: 400, body: { detail: { code: "bad_request", message: expect.stringMatching(/^(about: |give a flow id)/) } } });
       workspace = false;
       for (const about of [await event(), randomUUID()]) expect(await api(about)).toMatchObject({ status: 503, body: { detail: { code: "unavailable", message: expect.stringContaining("Slack") } } });
       workspace = true;

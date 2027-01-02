@@ -22,7 +22,10 @@ const multi = () => request("multi-38-groups.request.json");
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a" };
 const cfgFor = (admission = "") => {
-  const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`).admission;
+  const cfg = loadConfig(
+    { ...base, MOOSE_CONFIG: "f" },
+    () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`,
+  ).admission;
   // Sampling would make these tests depend on the date.
   return { ...cfg, policy: { ...cfg.policy, holdout: { ratio: 0 } } };
 };
@@ -75,7 +78,10 @@ type Row = [sec: number, status: "firing" | "suppressed"];
 const rowsAre = (rows: Row[]) => (sql: string) => {
   const [, silent, plain] = /THEN (\d+) ELSE (\d+)/.exec(sql)!.map(Number) as [number, number, number];
   const need = Number(/count\(\*\) >= (\d+)/.exec(sql)![1]);
-  const statuses = /status IN \(([^)]*)\)/.exec(sql)![1]!.split(",").map((x) => x.trim().replaceAll("'", ""));
+  const statuses = /status IN \(([^)]*)\)/
+    .exec(sql)![1]!
+    .split(",")
+    .map((x) => x.trim().replaceAll("'", ""));
   const seen = rows.filter(([, status]) => statuses.includes(status));
   let gaps = 0;
   for (let i = 1; i < seen.length; i++) if ((seen[i]![0] - seen[i - 1]![0]) * 1e6 > (seen[i - 1]![1] === "firing" ? silent : plain)) gaps++;
@@ -115,7 +121,17 @@ describe("flapping check and silence", () => {
   });
 
   it("a 3 * frequency gap after a suppressed row is a flip despite a large silence", async () => {
-    expect((await flipped([[0, "suppressed"], [1800, "firing"]], 7200)).hit).toBe(true);
+    expect(
+      (
+        await flipped(
+          [
+            [0, "suppressed"],
+            [1800, "firing"],
+          ],
+          7200,
+        )
+      ).hit,
+    ).toBe(true);
   });
 
   it("silence is part of the cache key", async () => {
@@ -192,7 +208,12 @@ describe("collection_down check", () => {
   });
 
   it("ignores the alert's own rule and other clusters in the rows", async () => {
-    const rows = JSON.stringify({ hits: [{ key: "ScrapeTargetDown/3MoPp5SEbRwvYQVfkVhuaHZ2QFh", group_label: "cluster=c1" }, { key: "ScrapeTargetDown/B", group_label: "cluster=c10" }] });
+    const rows = JSON.stringify({
+      hits: [
+        { key: "ScrapeTargetDown/3MoPp5SEbRwvYQVfkVhuaHZ2QFh", group_label: "cluster=c1" },
+        { key: "ScrapeTargetDown/B", group_label: "cluster=c10" },
+      ],
+    });
     const out = await ask(reqNamed("DiskFull"), decider(history(hubFor(rows).hub)));
     expect(out.results.every((x) => x.verdict === "admit")).toBe(true);
   });
@@ -218,13 +239,33 @@ describe("duplicate check", () => {
 });
 
 describe("duplicate check of a key that cannot be stored", () => {
-  it.each([["a NUL", "\u0000"], ["half an emoji", "\ud83d"]])("hits a firing triage reported, its group key holding %s", async (_, bad) => {
+  it.each([
+    ["a NUL", "\u0000"],
+    ["half an emoji", "\ud83d"],
+  ])("hits a firing triage reported, its group key holding %s", async (_, bad) => {
     const base = multi();
     const g = { ...base.groups[3]!, group_key: `pod=p${bad}` };
     const req = { ...base, alert: { ...base.alert, id: `id${bad}` }, groups: [g] };
     const triage = new MemoryTriageState();
     // As triage claims it, from the alert's metadata.
-    const seen = parseAlertEvent({ type: "message_metadata_posted", channel_id: "C1", message_ts: "1.1", metadata: { event_type: "o2_alert", event_payload: { v: 1, org: req.org, alert_id: req.alert.id, alert_name: "n", group_key: g.group_key, firing_started_at: g.firing_started_at, status: "firing", base_url: "https://o2.example.com" } } })!;
+    const seen = parseAlertEvent({
+      type: "message_metadata_posted",
+      channel_id: "C1",
+      message_ts: "1.1",
+      metadata: {
+        event_type: "o2_alert",
+        event_payload: {
+          v: 1,
+          org: req.org,
+          alert_id: req.alert.id,
+          alert_name: "n",
+          group_key: g.group_key,
+          firing_started_at: g.firing_started_at,
+          status: "firing",
+          base_url: "https://o2.example.com",
+        },
+      },
+    })!;
     await triage.join(firingKey(seen), { channel: "C1", ts: "1.1" });
     const { hub } = fakeHub(() => '{"hits":[]}');
     const decide = decider(history(hub), cfgFor(), { triage });
@@ -307,7 +348,9 @@ describe("known cases", () => {
 
   it("suppresses by case, source case", async () => {
     const req = multi();
-    const c = loadCases(dir).slice(0, 1).map((x) => ({ ...x, match: { alert: req.alert.name, labels: { cluster: "c0", job: "job0" } } }));
+    const c = loadCases(dir)
+      .slice(0, 1)
+      .map((x) => ({ ...x, match: { alert: req.alert.name, labels: { cluster: "c0", job: "job0" } } }));
     const { hub, sqls } = flappingHub();
     const out = await ask(req, decider(history(hub), cfgFor(), { cases: c }));
     const byCase = out.results.find((r) => r.reason === "known_case");
@@ -403,8 +446,11 @@ describe("markers and defer through the redis state", () => {
     const { hub } = flappingHub();
     const redis = fakeRedis();
     const sets: number[] = [];
-    const spy = { ...redis.client, set: async (k: string, v: string, m: string, n: number, nx?: string) => (k.startsWith("admission:first:") && sets.push(n), (redis.client as any).set(k, v, m, n, nx)) } as unknown as AdmissionRedis;
-    const cfg = cfgFor("policy: { defer: { enabled: true }, rules: { \"[k8s-infra]_ScrapeTargetDown\": { defer: { sec: 7200, maxSec: 7200 } } } }");
+    const spy = {
+      ...redis.client,
+      set: async (k: string, v: string, m: string, n: number, nx?: string) => (k.startsWith("admission:first:") && sets.push(n), (redis.client as any).set(k, v, m, n, nx)),
+    } as unknown as AdmissionRedis;
+    const cfg = cfgFor('policy: { defer: { enabled: true }, rules: { "[k8s-infra]_ScrapeTargetDown": { defer: { sec: 7200, maxSec: 7200 } } } }');
     await ask(multi(), decider(history(hub), cfg, { state: new RedisAdmissionState(spy, log) }), cfg, spy);
     expect(Math.min(...sets)).toBe((7200 + 3600) * 1000);
   });
@@ -510,7 +556,14 @@ describe("review findings, smaller", () => {
 
   it("R1-7: warns once per org when the SearchSQL tool is missing", async () => {
     const warns: unknown[] = [];
-    const h = createHistory({ hub: { tools: () => [], guard } as never, serverFor: () => "o2", cacheSec: 1, timeoutMs: 100, captureContent: false, log: { warn: (o: unknown) => void warns.push(o) } as never });
+    const h = createHistory({
+      hub: { tools: () => [], guard } as never,
+      serverFor: () => "o2",
+      cacheSec: 1,
+      timeoutMs: 100,
+      captureContent: false,
+      log: { warn: (o: unknown) => void warns.push(o) } as never,
+    });
     await h.flappingGroups("default", "A1", { frequencySec: 60, windowHours: 6, minFlips: 6 });
     await h.flappingGroups("default", "A2", { frequencySec: 60, windowHours: 6, minFlips: 6 });
     expect(warns).toHaveLength(1);
@@ -576,4 +629,3 @@ describe("round 2", () => {
     expect(await state.firstAsked("k0", 3_600_000, 2000)).toEqual({ at: 1000, created: false });
   });
 });
-

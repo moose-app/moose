@@ -234,9 +234,10 @@ export function createSync(o: SyncOptions): Sync {
       const next = repoStateSchema.parse({ syncedAt: startedAt, defaultBranch: branch, moves });
       await replaceFile(stateFile, `${JSON.stringify(next)}\n`);
       // Each fetch adds a pack. Nothing is pruned: a commit that the branch was moved away from is in the record.
-      await git(["-C", mirror, "-c", "gc.auto=6700", "-c", "gc.autoDetach=false", "-c", "gc.pruneExpire=never", "-c", "gc.cruftPacks=true", "gc", "--auto", "-q"], { ...options, timeoutMs: REPACK_MS }).catch((err: unknown) =>
-        log.warn({ repo: name, error: scrub(token, (err as Error).message) }, "mirror not repacked"),
-      );
+      await git(["-C", mirror, "-c", "gc.auto=6700", "-c", "gc.autoDetach=false", "-c", "gc.pruneExpire=never", "-c", "gc.cruftPacks=true", "gc", "--auto", "-q"], {
+        ...options,
+        timeoutMs: REPACK_MS,
+      }).catch((err: unknown) => log.warn({ repo: name, error: scrub(token, (err as Error).message) }, "mirror not repacked"));
       return { ok: true, syncedAt: next.syncedAt };
     } catch (err) {
       if (partial) await rm(partial, { recursive: true, force: true }).catch(() => {});

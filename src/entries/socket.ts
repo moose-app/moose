@@ -9,12 +9,14 @@ type BoltLogger = NonNullable<AppOptions["logger"]>;
  * debug lines carry whole event payloads (Slack content), so they are dropped even at logLevel debug.
  */
 export function boltLogger(log: Logger): BoltLogger {
-  const write = (level: "info" | "warn" | "error") => (...msg: unknown[]) => {
-    const err = msg.find((m) => m instanceof Error);
-    const text = format(...msg.filter((m) => m !== err));
-    if (err) log[level]({ err, component: "bolt" }, text);
-    else log[level]({ component: "bolt" }, text);
-  };
+  const write =
+    (level: "info" | "warn" | "error") =>
+    (...msg: unknown[]) => {
+      const err = msg.find((m) => m instanceof Error);
+      const text = format(...msg.filter((m) => m !== err));
+      if (err) log[level]({ err, component: "bolt" }, text);
+      else log[level]({ component: "bolt" }, text);
+    };
   return {
     debug: () => {},
     info: write("info"),
@@ -27,17 +29,7 @@ export function boltLogger(log: Logger): BoltLogger {
 }
 
 // apps.connections.open errors that no retry can fix: the app token is wrong, revoked or lacks connections:write.
-const FATAL = new Set([
-  "not_authed",
-  "invalid_auth",
-  "account_inactive",
-  "token_revoked",
-  "token_expired",
-  "user_removed_from_team",
-  "team_disabled",
-  "not_allowed_token_type",
-  "missing_scope",
-]);
+const FATAL = new Set(["not_authed", "invalid_auth", "account_inactive", "token_revoked", "token_expired", "user_removed_from_team", "team_disabled", "not_allowed_token_type", "missing_scope"]);
 
 /** The Slack error code when `err` says the app token will never work, else undefined. */
 export function fatalSocketError(err: unknown): string | undefined {

@@ -17,7 +17,17 @@ const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 const allow = { cluster: "a", actions: ["restart_deployment"], namespaces: ["pay", "moose", "neotags", "ingress-nginx"], protectedNamespaces: ["chat"] };
 
 function action(over: Partial<ClaimedAction> = {}): ClaimedAction {
-  const a = { id: "11111111-1111-4111-8111-111111111111", type: "restart_deployment", cluster: "a", namespace: "pay", name: "api", approver: "U1", approvedAt: new Date(Date.now() - 1000).toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(), ...over };
+  const a = {
+    id: "11111111-1111-4111-8111-111111111111",
+    type: "restart_deployment",
+    cluster: "a",
+    namespace: "pay",
+    name: "api",
+    approver: "U1",
+    approvedAt: new Date(Date.now() - 1000).toISOString(),
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    ...over,
+  };
   return { ...a, paramsHash: over.paramsHash ?? paramsHash(a) };
 }
 
@@ -60,9 +70,16 @@ it("loads nothing of the bot: no model, no config, no child process", () => {
     }
   };
   walk("src/action-executor/executor.ts");
-  expect([...seen].filter((s) => !s.startsWith("src/action-executor/")).sort()).toEqual(
-    ["node:crypto", "node:fs/promises", "node:http", "node:https", "node:timers/promises", "pino", "src/cluster-reader/kube.ts", "zod"],
-  );
+  expect([...seen].filter((s) => !s.startsWith("src/action-executor/")).sort()).toEqual([
+    "node:crypto",
+    "node:fs/promises",
+    "node:http",
+    "node:https",
+    "node:timers/promises",
+    "pino",
+    "src/cluster-reader/kube.ts",
+    "zod",
+  ]);
 });
 
 type Handler = (req: IncomingMessage, body: any, res: ServerResponse) => void;
@@ -96,7 +113,10 @@ async function execute(o: { action?: ClaimedAction; deployment?: object; patch?:
       return o.patch ? o.patch(req, body, res) : json(res, { metadata: { generation: 2 }, spec: { replicas: 2 }, status: done(1) });
     }
     if (o.get) return o.get(req, body, res);
-    json(res, patched ? (o.after ?? { metadata: { generation: 2 }, spec: { replicas: 2 }, status: done(2) }) : (o.deployment ?? { metadata: { generation: 1 }, spec: { replicas: 2 }, status: done(1) }));
+    json(
+      res,
+      patched ? (o.after ?? { metadata: { generation: 2 }, spec: { replicas: 2 }, status: done(2) }) : (o.deployment ?? { metadata: { generation: 1 }, spec: { replicas: 2 }, status: done(1) }),
+    );
   });
   const reports: { outcome: string; detail?: string }[] = [];
   let claims = 0;
@@ -144,7 +164,10 @@ describe("the executor against a fake API server", () => {
     expect(writes).toEqual([]);
   });
 
-  const template = (image: string, annotations?: Record<string, string>) => ({ metadata: { labels: { app: "api" }, ...(annotations && { annotations }) }, spec: { containers: [{ name: "api", image }] } });
+  const template = (image: string, annotations?: Record<string, string>) => ({
+    metadata: { labels: { app: "api" }, ...(annotations && { annotations }) },
+    spec: { containers: [{ name: "api", image }] },
+  });
 
   it("tells a version from a scale and a restart", () => {
     const at = (spec: object, generation = 1) => templateVersion({ metadata: { generation }, spec });
@@ -186,7 +209,13 @@ describe("the executor against a fake API server", () => {
       if (req.url === "/executors/v1/claim") return json(res, { action: null });
       if (req.url === "/executors/v1/versions") {
         if (++asks === 3) stop.abort();
-        return json(res, { inspect: [{ id: id(1), namespace: "web", name: "a" }, { id: id(2), namespace: "pay", name: "b" }, { id: id(3), namespace: "pay", name: "c" }] });
+        return json(res, {
+          inspect: [
+            { id: id(1), namespace: "web", name: "a" },
+            { id: id(2), namespace: "pay", name: "b" },
+            { id: id(3), namespace: "pay", name: "c" },
+          ],
+        });
       }
       json(res, {}, req.url!.endsWith("2") ? 400 : 404);
     });
@@ -254,7 +283,10 @@ describe("the executor against a fake API server", () => {
     expect((await execute({ patch: (_r, _b, res) => json(res, { message: "forbidden" }, 403) })).result).toMatchObject({ outcome: "failed", detail: expect.stringContaining("forbidden") });
     expect((await execute({ patch: (_r, _b, res) => json(res, {}, 500) })).result.outcome).toBe("unknown");
     // Seen unfinished when the time is up.
-    expect((await execute({ after: { spec: { replicas: 2 }, status: { observedGeneration: 2, replicas: 3, updatedReplicas: 1 } } })).result).toMatchObject({ outcome: "failed", detail: expect.stringMatching(/^restarted, but the rollout did not finish/) });
+    expect((await execute({ after: { spec: { replicas: 2 }, status: { observedGeneration: 2, replicas: 3, updatedReplicas: 1 } } })).result).toMatchObject({
+      outcome: "failed",
+      detail: expect.stringMatching(/^restarted, but the rollout did not finish/),
+    });
     const stuck = { status: { observedGeneration: 2, conditions: [{ type: "Progressing", status: "False", reason: "ProgressDeadlineExceeded" }] } };
     expect((await execute({ after: stuck })).result.outcome).toBe("failed");
   });
@@ -309,7 +341,11 @@ describe("the action queue", () => {
     const finish = vi.fn(async (_id: string, executor: string) => executor === "executor:a");
     const inspect = vi.fn(async (_cluster: string) => []);
     const recordVersion = vi.fn(async (_id: string, cluster: string) => cluster === "a");
-    const port = createPortServer({ routes: { "/executors/v1/": createActionQueue({ keys, actions: { claim, finish, inspect, recordVersion }, isDraining: () => !!over.draining, log: over.log ?? quiet }).route }, log: quiet, name: "relay" });
+    const port = createPortServer({
+      routes: { "/executors/v1/": createActionQueue({ keys, actions: { claim, finish, inspect, recordVersion }, isDraining: () => !!over.draining, log: over.log ?? quiet }).route },
+      log: quiet,
+      name: "relay",
+    });
     await port.listen(0, "127.0.0.1");
     servers.push({ close: () => void port.close(0) });
     const url = `http://127.0.0.1:${(port.server.address() as AddressInfo).port}/executors/v1`;

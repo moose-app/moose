@@ -33,7 +33,9 @@ const DIR = `jobs/daily/${P}/`;
 const AGENT_DIR = `jobs/weekly/${P}/`;
 
 const cfgFor = (extra = "") =>
-  loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "test-job-key", MOOSE_CONFIG: "f" }, () => `skillPacks: { packs: [steps, classify, assistant] }
+  loadConfig(
+    { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "test-job-key", MOOSE_CONFIG: "f" },
+    () => `skillPacks: { packs: [steps, classify, assistant] }
 jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } }, concurrency: 1 }
 outbox: { slack: { allowedChannels: [C0TEST, C0TEAM], testChannel: C0TEST } }
 artifacts: { s3: { bucket: test-bucket } }
@@ -54,7 +56,8 @@ routines:
     instructions: Review the alerts.
     budget: { wallClockSec: 600 }
     delivery: { notify: when_findings, slack: [{ channel: C0TEAM, lang: en }] }
-${extra}`);
+${extra}`,
+  );
 
 const problemsSchema = { type: "object", properties: { problems: { type: "array" }, state: { type: "string" } }, required: ["problems"] };
 
@@ -162,7 +165,10 @@ function harness(o: HarnessOptions = {}) {
   const clock = o.clock ?? { t: T0 };
   const logs: { level: string; obj: Record<string, unknown>; msg: string }[] = [];
   const log = Object.fromEntries(
-    ["info", "warn", "error"].map((level) => [level, (obj: unknown, msg?: string) => void logs.push({ level, obj: (typeof obj === "object" ? obj : {}) as Record<string, unknown>, msg: msg ?? String(obj) })]),
+    ["info", "warn", "error"].map((level) => [
+      level,
+      (obj: unknown, msg?: string) => void logs.push({ level, obj: (typeof obj === "object" ? obj : {}) as Record<string, unknown>, msg: msg ?? String(obj) }),
+    ]),
   ) as never;
   const index = o.index ?? indexOf();
   const { sandbox, calls } = fakeSandbox(o.steps ?? defaultSteps());
@@ -265,7 +271,9 @@ describe("fire", () => {
     expect(h.store.objects.get(`${DIR}bundle/sections/all/zh/attachments/report.html`)!.body).toBe("<p>zh</p>");
     expect(h.json(`${DIR}bundle/manifest.json`)).toEqual({
       notify: true,
-      sections: { all: { zh: { slack: "sections/all/zh/slack.md", attachments: { "report.html": "sections/all/zh/attachments/report.html" } }, en: { slack: "sections/all/en/slack.md", attachments: {} } } },
+      sections: {
+        all: { zh: { slack: "sections/all/zh/slack.md", attachments: { "report.html": "sections/all/zh/attachments/report.html" } }, en: { slack: "sections/all/en/slack.md", attachments: {} } },
+      },
     });
     expect(h.json(`${DIR}delivery-pending.json`).targets).toEqual(["slack:C0TEAM:all:zh", "slack:C0TEST:all:en"]);
     expect(h.store.objects.has(`${DIR}lease.json`)).toBe(false);
@@ -341,7 +349,11 @@ describe("fire", () => {
     expect(await status.json()).toMatchObject({ state: "delivered", runIds: ["run-1"] });
     const missing = await fetch(`http://127.0.0.1:${port}/internal/v1/routines/daily/periods/${encodeURIComponent(P)}?dryRun=true`, { headers: { authorization: "Bearer test-job-key" } });
     expect(missing.status).toBe(404);
-    const bad = await fetch(`http://127.0.0.1:${port}/internal/v1/routines/daily/fire`, { method: "POST", headers: { authorization: "Bearer test-job-key" }, body: JSON.stringify({ period: "2026-11-20T08:00:00Z" }) });
+    const bad = await fetch(`http://127.0.0.1:${port}/internal/v1/routines/daily/fire`, {
+      method: "POST",
+      headers: { authorization: "Bearer test-job-key" },
+      body: JSON.stringify({ period: "2026-11-20T08:00:00Z" }),
+    });
     expect(bad.status).toBe(400);
     expect((await bad.json()).error.message).toMatch(/not a time/);
     await server.close(0);
@@ -663,7 +675,11 @@ describe("period status", () => {
 
   it("does not call a long agent run stalled while it refreshes updatedAt", async () => {
     const store = new MemoryArtifactStore();
-    leftBy(store, AGENT_DIR, { token: "t", leaseExpiresAt: new Date(T0 + 200_000).toISOString(), run: { kind: "agent", step: "run", stepBudgetSec: 600, updatedAt: new Date(T0 - 50_000).toISOString(), startedAt: new Date(T0 - 900_000).toISOString() } });
+    leftBy(store, AGENT_DIR, {
+      token: "t",
+      leaseExpiresAt: new Date(T0 + 200_000).toISOString(),
+      run: { kind: "agent", step: "run", stepBudgetSec: 600, updatedAt: new Date(T0 - 50_000).toISOString(), startedAt: new Date(T0 - 900_000).toISOString() },
+    });
     expect((await harness({ store }).routines.status("weekly", P, false))!.state).toBe("running");
   });
 
@@ -897,7 +913,11 @@ describe("pipeline engine", () => {
       for (const [f, v] of Object.entries(extra)) store.objects.set(`${dir}${f}`, { body: JSON.stringify(v), etag: '"x"' });
     };
     put("jobs/daily/2026-11-17T09:00:00Z/", "delivered", { "output.json": { problems: [{ id: "old" }], state: "older" } });
-    put("jobs/daily/2026-11-18T09:00:00Z/", "delivered", { "output.json": { problems: [{ id: "p7" }], state: "keep p7" }, "state.json": { anchors: { p7: "#p7" } }, "delivery-pending.json": { targets: [] } });
+    put("jobs/daily/2026-11-18T09:00:00Z/", "delivered", {
+      "output.json": { problems: [{ id: "p7" }], state: "keep p7" },
+      "state.json": { anchors: { p7: "#p7" } },
+      "delivery-pending.json": { targets: [] },
+    });
     put("jobs/daily/2026-11-19T09:00:00Z/", "failed", { "output.json": { problems: [{ id: "failed" }] } });
     put(`jobs/daily/dryrun/2026-11-19T09:00:00Z/`, "delivered", { "output.json": { problems: [{ id: "dry" }] } });
     put("jobs/daily/2026-11-21T09:00:00Z/", "delivered", { "output.json": { problems: [{ id: "later" }] } });
@@ -919,7 +939,12 @@ describe("pipeline engine", () => {
     expect(String(huge.summary)).toMatch(/\[cut: the summary was over the input limit\]$/);
     expect("triage" in huge).toBe(false);
     expect(huge.triageOmitted).toBeUndefined();
-    const digest = { from: "2026-12-19T01:00:00Z", to: "2026-12-20T01:00:00Z", alerts: [{ org: "default", alertId: "a", records: 1, verdicts: {}, latest: [{ summary: "x".repeat(120_000) }] }], notes: [] };
+    const digest = {
+      from: "2026-12-19T01:00:00Z",
+      to: "2026-12-20T01:00:00Z",
+      alerts: [{ org: "default", alertId: "a", records: 1, verdicts: {}, latest: [{ summary: "x".repeat(120_000) }] }],
+      notes: [],
+    };
     const withContext = classifyInput("b\n".repeat(150_000), null, null, digest as never);
     expect(JSON.stringify(withContext).length).toBeLessThanOrEqual(200_000);
     expect(withContext.triage).toBeNull();
@@ -960,7 +985,10 @@ describe("agent routines", () => {
     expect(h.model.inputs[0]!.outputSchema).toBe(AGENT_OUTPUT_SCHEMA);
     expect(AGENT_OUTPUT_SCHEMA).toMatchObject({
       required: ["notify", "summary"],
-      properties: { summary: { description: expect.stringMatching(/message to post, in Slack mrkdwn, at most 38000 characters/) }, report: { description: expect.stringMatching(/Only when the instructions ask/) } },
+      properties: {
+        summary: { description: expect.stringMatching(/message to post, in Slack mrkdwn, at most 38000 characters/) },
+        report: { description: expect.stringMatching(/Only when the instructions ask/) },
+      },
     });
     expect(h.json(`jobs/tip/${P}/run.json`).state).toBe("delivered");
   });
@@ -973,7 +1001,12 @@ describe("agent routines", () => {
 
   it("moves a report leaked into the state back, and leaves quoted markup alone", () => {
     const tool = submitOutputTool(AGENT_OUTPUT_SCHEMA, () => {});
-    expect(tool.prepareArguments!({ notify: true, summary: "s", state: 'seen p1</parameter>\n<parameter name="report">*details*' })).toEqual({ notify: true, summary: "s", state: "seen p1", report: "*details*" });
+    expect(tool.prepareArguments!({ notify: true, summary: "s", state: 'seen p1</parameter>\n<parameter name="report">*details*' })).toEqual({
+      notify: true,
+      summary: "s",
+      state: "seen p1",
+      report: "*details*",
+    });
     const quoted = { notify: true, summary: '3 runs leaked <parameter name="command"> into their text' };
     expect(tool.prepareArguments!(quoted)).toBe(quoted);
     expect(outputValidator(AGENT_OUTPUT_SCHEMA)(quoted)).toBe(true);
@@ -986,7 +1019,11 @@ describe("agent routines", () => {
 
   it("moves a leaked report over an empty one", () => {
     const tool = submitOutputTool(AGENT_OUTPUT_SCHEMA, () => {});
-    expect(tool.prepareArguments!({ notify: true, summary: 'two problems</summary>\n<parameter name="report">*details*', report: "" })).toEqual({ notify: true, summary: "two problems", report: "*details*" });
+    expect(tool.prepareArguments!({ notify: true, summary: 'two problems</summary>\n<parameter name="report">*details*', report: "" })).toEqual({
+      notify: true,
+      summary: "two problems",
+      report: "*details*",
+    });
   });
 
   it("refuses a leak it cannot move, and accepts quoted markup and a long message", async () => {
@@ -996,7 +1033,10 @@ describe("agent routines", () => {
     const bad = await submit({ notify: true, summary: 'two problems</summary>\n<parameter name="notify">true</notify>\n<parameter name="report">*details*' });
     expect(bad).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(/markup for "notify"/) }] });
     expect(got).toEqual([]);
-    const fine = [{ notify: true, summary: 'leaked <parameter name="report"> into it' }, { notify: true, summary: "x".repeat(6000) }];
+    const fine = [
+      { notify: true, summary: 'leaked <parameter name="report"> into it' },
+      { notify: true, summary: "x".repeat(6000) },
+    ];
     for (const args of fine) await submit(args);
     expect(got).toEqual(fine);
   });
@@ -1064,4 +1104,3 @@ describe("routine spans", () => {
     expect(h.logs.filter((l) => l.msg === "routine step started").map((l) => l.obj.step)).toEqual(["pull", "classify", "render", "deliver"]);
   });
 });
-

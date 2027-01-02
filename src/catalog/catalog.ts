@@ -1,18 +1,6 @@
 import { parse } from "yaml";
 import type { z } from "zod";
-import {
-  compareRank,
-  labelsOverlap,
-  labelsRank,
-  matchesGlob,
-  matchesLabels,
-  matchesPath,
-  pathRank,
-  pathSegments,
-  pathsIntersect,
-  type Matchers,
-  type Rank,
-} from "./match.js";
+import { compareRank, labelsOverlap, labelsRank, matchesGlob, matchesLabels, matchesPath, pathRank, pathSegments, pathsIntersect, type Matchers, type Rank } from "./match.js";
 import { catalogFileSchema, type Ownership, type Service } from "./schema.js";
 
 /** One file of a catalog, by the name errors use for it. */
@@ -223,7 +211,10 @@ function* ties<T>(rules: readonly Rule<T>[]): Generator<[Rule<T>, Rule<T>]> {
 
 const pair = (a: Rule<unknown>, b: Rule<unknown>): string => `services "${a.service.name}" (${a.file}) and "${b.service.name}" (${b.file})`;
 
-const labels = (m: Matchers): string => `{${Object.entries(m).map(([k, v]) => `${k}="${v}"`).join(", ")}}`;
+const labels = (m: Matchers): string =>
+  `{${Object.entries(m)
+    .map(([k, v]) => `${k}="${v}"`)
+    .join(", ")}}`;
 
 /** An issue's path as people write it, a service by its name when it has one: `services[payment-api].repos[0].project: `. */
 function where(path: readonly PropertyKey[], raw: unknown): string {

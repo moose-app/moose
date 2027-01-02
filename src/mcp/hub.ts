@@ -412,23 +412,19 @@ function abortable<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
-const unavailableMessage = (server: string, why: string | undefined) =>
-  `Data source ${server} is unavailable (${why ?? "not connected"}). Continue without it and say what you could not check.`;
+const unavailableMessage = (server: string, why: string | undefined) => `Data source ${server} is unavailable (${why ?? "not connected"}). Continue without it and say what you could not check.`;
 
 // Worded without "unauthorized" / "forbidden": the text can reach the panel, which rewrites such messages.
 const userCredentialRejected = (server: string) =>
-  `Data source ${server} no longer accepts the user's O2 sign-in for this question (it expired or is invalid). Do not retry; ` +
-  "tell the user to ask the question again.";
+  `Data source ${server} no longer accepts the user's O2 sign-in for this question (it expired or is invalid). Do not retry; ` + "tell the user to ask the question again.";
 const userAccessRefused = (server: string) =>
   `Data source ${server} refused this call for the user's own O2 account: the user has no access to this data. Do not try ` +
   "another org or guess the result; tell the user their account cannot see it.";
 
 // Generic (no product name): a requester server's answer about the signed identity.
-const requesterCredentialRejected = (server: string) =>
-  `Data source ${server} could not verify who you are for this question. Do not retry; tell the user to ask the question again.`;
+const requesterCredentialRejected = (server: string) => `Data source ${server} could not verify who you are for this question. Do not retry; tell the user to ask the question again.`;
 const requesterAccessRefused = (server: string) =>
-  `Data source ${server} refused this call for the user's account: the user has no access to this data. Do not try another ` +
-  "source or guess the result; tell the user their account cannot see it.";
+  `Data source ${server} refused this call for the user's account: the user has no access to this data. Do not try another ` + "source or guess the result; tell the user their account cannot see it.";
 
 const HTTP_TEXT_CHARS = 300;
 
@@ -459,11 +455,7 @@ interface CallConn {
   retryAuth?: boolean;
 }
 
-type Failure =
-  | { kind: "answer"; text: string }
-  | { kind: "connection"; text: string }
-  | { kind: "auth"; status: 401 | 403; text: string }
-  | { kind: "http"; status: number; text: string };
+type Failure = { kind: "answer"; text: string } | { kind: "connection"; text: string } | { kind: "auth"; status: 401 | 403; text: string } | { kind: "http"; status: number; text: string };
 
 /**
  * What a failed request means. A JSON-RPC error is the server answering (bad arguments, unknown tool, timeout),
@@ -601,10 +593,9 @@ async function closeSession(client: Client, timeoutMs: number): Promise<void> {
   if (transport?.terminateSession) {
     // A stuck server can hold the DELETE indefinitely; closing the client aborts it, so bound the wait.
     let timer: NodeJS.Timeout | undefined;
-    await Promise.race([
-      transport.terminateSession().catch(() => undefined),
-      new Promise<void>((resolve) => (timer = setTimeout(resolve, Math.min(timeoutMs, 2000)))),
-    ]).finally(() => clearTimeout(timer));
+    await Promise.race([transport.terminateSession().catch(() => undefined), new Promise<void>((resolve) => (timer = setTimeout(resolve, Math.min(timeoutMs, 2000))))]).finally(() =>
+      clearTimeout(timer),
+    );
   }
   await client.close().catch(() => undefined);
 }

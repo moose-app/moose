@@ -14,8 +14,7 @@ const failed = (detail: string): Result => ({ outcome: "failed", detail });
 const unknown = (detail: string): Result => ({ outcome: "unknown", detail });
 const why = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
 
-const sorted = (_: string, v: unknown) =>
-  v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v;
+const sorted = (_: string, v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
 
 /**
  * What a Deployment runs: its Pod template, hashed, without the restart annotation. A scale or a restart leaves it;
@@ -82,7 +81,9 @@ export async function restart(a: ClaimedAction, o: { kube: Kube; rolloutMs: numb
     if (done) return done;
     if (Date.now() >= until) {
       // Seen unfinished at the end is a failure; a cluster that stopped answering leaves it unknown.
-      return lost ? unknown(`${RESTARTED}, but the rollout was not seen to finish (last read: ${lost})`) : failed(`${RESTARTED}, but the rollout did not finish within ${Math.round(o.rolloutMs / 1000)} s`);
+      return lost
+        ? unknown(`${RESTARTED}, but the rollout was not seen to finish (last read: ${lost})`)
+        : failed(`${RESTARTED}, but the rollout did not finish within ${Math.round(o.rolloutMs / 1000)} s`);
     }
     try {
       await sleep(o.pollMs ?? POLL_MS, undefined, { signal: o.signal });

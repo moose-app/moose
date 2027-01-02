@@ -18,7 +18,10 @@ describe("combineConsults", () => {
     const a = source({ notes: ["na"], peers: ["a"], images: () => ["1", "2", "3"].map(image), tools: () => [tool("ask_a"), tool("same", "first")] });
     const b = source({ notes: ["nb"], peers: ["b"], images: () => ["4", "5"].map(image), tools: () => [tool("same", "second"), tool("ask_b")] });
     const r = (await combineConsults([a, source(new Error("down")), source(undefined), b], log)!.forRun({ place }))!;
-    expect([r.notes, r.peers]).toEqual([["na", "nb"], ["a", "b"]]);
+    expect([r.notes, r.peers]).toEqual([
+      ["na", "nb"],
+      ["a", "b"],
+    ]);
     expect(r.images().map((i) => i.key)).toEqual(["1", "2", "3", "4"]);
     expect(r.tools!({ softDeadline: 0 }).map((t) => t.label)).toEqual(["ask_a", "first", "ask_b"]);
     expect(log.warn).toHaveBeenCalledTimes(2);

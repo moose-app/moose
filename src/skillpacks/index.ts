@@ -31,55 +31,57 @@ function netEntry(entry: string): { host: string; port?: number } | undefined {
 }
 const bare = (h: string) => h.replace(/^\[|\]$/g, "");
 
-const sandboxSchema = z.object({
-  net: z
-    .array(z.string().refine((e) => netEntry(e) !== undefined, "a single host name (not localhost), optionally with a port in 1..65535"))
-    .max(16)
-    .default([]),
-  // Bare command names: the executor looks them up on its PATH.
-  tools: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/, "a bare command name")).default([]),
-  credentials: z
-    .array(
-      z.object({
-        name: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/, "an upper-case env var name"),
-        hosts: z.array(z.string().min(1)).min(1),
-        header: z
-          .string()
-          .regex(/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/, "a header name")
-          .refine((h) => !HOP_HEADERS.has(h.toLowerCase()), "not a header a credential may go into"),
-      }),
-    )
-    .max(8)
-    .default([]),
-  limits: z
-    .object({
-      // Average cores over the timeout: a number (or "0.5"), not "500m".
-      cpu: z
-        .union([z.number(), z.string().regex(/^\d+(\.\d+)?$/, "a number of cores, not 500m")])
-        .refine((c) => Number(c) > 0, "more than 0")
-        .optional(),
-      // MiB, or "512Mi" / "1Gi"; the executor's floor is 16 MiB.
-      mem: z
-        .union([z.number().int(), z.string().regex(/^\d+(Mi|Gi)$/, "like 512Mi")])
-        .refine((m) => (typeof m === "number" ? m : Number.parseInt(m, 10) * (m.endsWith("Gi") ? 1024 : 1)) >= 16, "at least 16Mi")
-        .optional(),
-      timeoutSec: z.number().positive().optional(),
-    })
-    .optional(),
-}).superRefine((s, ctx) => {
-  // The executor's own cross-field rules; its upper limits (cpu, mem, timeoutSec) are its configuration and are
-  // checked there.
-  const hosts = new Set(s.net.map((e) => bare(netEntry(e)?.host ?? "")));
-  const names = new Set<string>();
-  s.credentials.forEach((c, i) => {
-    if (names.has(c.name)) ctx.addIssue({ code: "custom", path: ["credentials", i, "name"], message: `duplicate credential ${c.name}` });
-    names.add(c.name);
-    for (const h of c.hosts) {
-      // A host without a port: the executor matches credential hosts against net hosts, ports aside.
-      if (!hosts.has(bare(normHost(h)))) ctx.addIssue({ code: "custom", path: ["credentials", i, "hosts"], message: `host ${h} is not a host (without port) in net` });
-    }
+const sandboxSchema = z
+  .object({
+    net: z
+      .array(z.string().refine((e) => netEntry(e) !== undefined, "a single host name (not localhost), optionally with a port in 1..65535"))
+      .max(16)
+      .default([]),
+    // Bare command names: the executor looks them up on its PATH.
+    tools: z.array(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/, "a bare command name")).default([]),
+    credentials: z
+      .array(
+        z.object({
+          name: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/, "an upper-case env var name"),
+          hosts: z.array(z.string().min(1)).min(1),
+          header: z
+            .string()
+            .regex(/^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/, "a header name")
+            .refine((h) => !HOP_HEADERS.has(h.toLowerCase()), "not a header a credential may go into"),
+        }),
+      )
+      .max(8)
+      .default([]),
+    limits: z
+      .object({
+        // Average cores over the timeout: a number (or "0.5"), not "500m".
+        cpu: z
+          .union([z.number(), z.string().regex(/^\d+(\.\d+)?$/, "a number of cores, not 500m")])
+          .refine((c) => Number(c) > 0, "more than 0")
+          .optional(),
+        // MiB, or "512Mi" / "1Gi"; the executor's floor is 16 MiB.
+        mem: z
+          .union([z.number().int(), z.string().regex(/^\d+(Mi|Gi)$/, "like 512Mi")])
+          .refine((m) => (typeof m === "number" ? m : Number.parseInt(m, 10) * (m.endsWith("Gi") ? 1024 : 1)) >= 16, "at least 16Mi")
+          .optional(),
+        timeoutSec: z.number().positive().optional(),
+      })
+      .optional(),
+  })
+  .superRefine((s, ctx) => {
+    // The executor's own cross-field rules; its upper limits (cpu, mem, timeoutSec) are its configuration and are
+    // checked there.
+    const hosts = new Set(s.net.map((e) => bare(netEntry(e)?.host ?? "")));
+    const names = new Set<string>();
+    s.credentials.forEach((c, i) => {
+      if (names.has(c.name)) ctx.addIssue({ code: "custom", path: ["credentials", i, "name"], message: `duplicate credential ${c.name}` });
+      names.add(c.name);
+      for (const h of c.hosts) {
+        // A host without a port: the executor matches credential hosts against net hosts, ports aside.
+        if (!hosts.has(bare(normHost(h)))) ctx.addIssue({ code: "custom", path: ["credentials", i, "hosts"], message: `host ${h} is not a host (without port) in net` });
+      }
+    });
   });
-});
 export type SandboxSpec = z.infer<typeof sandboxSchema>;
 
 const budgetSchema = z.object({ wallClockSec: z.number().positive().optional(), maxSteps: z.number().int().positive().optional() }).strict();
@@ -366,18 +368,23 @@ export async function loadSkillPacks(o: SkillPackOptions): Promise<{ index: Skil
     const redigest = sandbox && (() => packDigest(root, name));
     const digest = await redigest?.();
     if (redigest && !digest) warnings.push(`skill pack ${name}: no digest, since a file of it cannot be read; no \`requires\` can pin it`);
-    packs.set(name, { name, description, ...(body !== undefined && { body }), refs, ...(sandbox && { sandbox }), ...(version && { version }), ...(pipeline && { pipeline }), ...(digest && { digest }), ...(redigest && { redigest }) });
+    packs.set(name, {
+      name,
+      description,
+      ...(body !== undefined && { body }),
+      refs,
+      ...(sandbox && { sandbox }),
+      ...(version && { version }),
+      ...(pipeline && { pipeline }),
+      ...(digest && { digest }),
+      ...(redigest && { redigest }),
+    });
   }
   return { index: new SkillPackIndex(packs), warnings };
 }
 
 /** A step pack's `pipeline` declaration, checked against its `sandbox` and with its params schema read; or why not. */
-async function loadPipeline(
-  pack: string,
-  raw: unknown,
-  sandbox: SandboxSpec | undefined,
-  read: (rel: string) => Promise<string | undefined>,
-): Promise<PipelineSpec | string> {
+async function loadPipeline(pack: string, raw: unknown, sandbox: SandboxSpec | undefined, read: (rel: string) => Promise<string | undefined>): Promise<PipelineSpec | string> {
   const parsed = pipelineSchema.safeParse(raw);
   if (!parsed.success) return `invalid pipeline declaration: ${parsed.error.issues.map((i) => `${["pipeline", ...i.path].join(".")}: ${i.message}`).join("; ")}`;
   const p: PipelineSpec = parsed.data;
@@ -452,7 +459,15 @@ export function skillPackTools(index: SkillPackIndex): AgentTool<any>[] {
     executionMode: "parallel",
     execute: async (_id, { name, file }) => {
       const pack = index.get(name);
-      if (!pack) throw new Error(`unknown skill pack "${name}"; available: ${index.list().map((p) => p.name).join(", ") || "none"}`);
+      if (!pack)
+        throw new Error(
+          `unknown skill pack "${name}"; available: ${
+            index
+              .list()
+              .map((p) => p.name)
+              .join(", ") || "none"
+          }`,
+        );
       const content = pack.refs.get(file) ?? pack.refs.get(file.replace(/^references\//, ""));
       if (content === undefined) throw new Error(`no reference "${file}" in ${name}; available: ${[...pack.refs.keys()].join(", ") || "none"}`);
       return text(content);

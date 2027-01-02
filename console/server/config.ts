@@ -30,8 +30,14 @@ export const isLoopback = (url: URL) => LOOPBACK.has(url.hostname);
 export const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1"]);
 
 const SIGN_IN_ONLY = [
-  "CONSOLE_OIDC_ISSUER", "CONSOLE_OIDC_CLIENT_ID", "CONSOLE_OIDC_CLIENT_SECRET", "CONSOLE_OIDC_SCOPES", "CONSOLE_GROUPS_CLAIM",
-  "CONSOLE_ALLOWED_EMAIL_DOMAINS", "CONSOLE_ALLOWED_GROUPS", "CONSOLE_SESSION_SECRET",
+  "CONSOLE_OIDC_ISSUER",
+  "CONSOLE_OIDC_CLIENT_ID",
+  "CONSOLE_OIDC_CLIENT_SECRET",
+  "CONSOLE_OIDC_SCOPES",
+  "CONSOLE_GROUPS_CLAIM",
+  "CONSOLE_ALLOWED_EMAIL_DOMAINS",
+  "CONSOLE_ALLOWED_GROUPS",
+  "CONSOLE_SESSION_SECRET",
 ];
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
@@ -40,7 +46,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     if (!value) throw new Error(`missing required env var ${name}`);
     return value;
   };
-  const list = (name: string) => (env[name] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  const list = (name: string) =>
+    (env[name] ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
   const url = (name: string) => {
     const value = need(name);
     const parsed = URL.parse(value);
@@ -81,8 +91,19 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     const publicUrl = origin(env.CONSOLE_PUBLIC_URL?.trim() ? url("CONSOLE_PUBLIC_URL") : new URL(`http://localhost:${port}`));
     if (!LOCAL_HOSTS.has(publicUrl.hostname)) throw new Error("CONSOLE_AUTH=port-forward needs a localhost CONSOLE_PUBLIC_URL, or none");
     return {
-      ...common(), portForward: true, publicUrl, notes: false,
-      issuer: "", clientId: "", clientSecret: "", sessionSecret: "", allowedDomains: [], allowedGroups: [], groupsClaim: "", scopes: "", sessionSeconds: 0,
+      ...common(),
+      portForward: true,
+      publicUrl,
+      notes: false,
+      issuer: "",
+      clientId: "",
+      clientSecret: "",
+      sessionSecret: "",
+      allowedDomains: [],
+      allowedGroups: [],
+      groupsClaim: "",
+      scopes: "",
+      sessionSeconds: 0,
     };
   }
 

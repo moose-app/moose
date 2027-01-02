@@ -10,7 +10,10 @@ const since = "2026-12-26T01:00:00.000Z";
 const step = (over: Partial<Step> = {}): Step => ({ what: "run of kb", state: "done", status: "ended", since, ...over });
 const flow = (over: Partial<Flow> = {}): Flow => ({ id: ID, status: "ended", steps: [step()], private: [], noEvent: false, meets: [], ...over });
 const html = (flows: Flow[], more = false) => renderToStaticMarkup(createElement(FlowList, { flows, more }));
-const text = (flows: Flow[], more = false) => html(flows, more).replace(/<[^>]*>/g, "|").replace(/\|+/g, "|");
+const text = (flows: Flow[], more = false) =>
+  html(flows, more)
+    .replace(/<[^>]*>/g, "|")
+    .replace(/\|+/g, "|");
 
 it("gives an id an address of its own, and any other search one that can be shared", () => {
   expect(pathOf(ID.toUpperCase())).toBe(`/flows/${ID}`);

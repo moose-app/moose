@@ -7,8 +7,7 @@ const KEY = keypair();
 const NEXT = keypair();
 const NOW = Date.parse("2026-12-16T12:00:00Z");
 
-const signerFor = (o: Record<string, unknown> = {}): McpRequesterSigner =>
-  createMcpRequesterSigner({ issuer: "example-bot", key: KEY, now: () => NOW, ...o });
+const signerFor = (o: Record<string, unknown> = {}): McpRequesterSigner => createMcpRequesterSigner({ issuer: "example-bot", key: KEY, now: () => NOW, ...o });
 
 const parts = (token: string) => {
   const [h, b, s] = token.split(".");

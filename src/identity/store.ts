@@ -84,10 +84,12 @@ export class PgIdentities {
     const a = rows[0];
     if (!a) return undefined;
     await this.person(tx, email);
-    const { rowCount } = await pgTx(tx).query(
-      "INSERT INTO identity_accounts (platform, account, email, source, linked_by) VALUES ($1, $2, $3, 'self', $4) ON CONFLICT DO NOTHING",
-      [a.platform, a.account, email.toLowerCase(), by],
-    );
+    const { rowCount } = await pgTx(tx).query("INSERT INTO identity_accounts (platform, account, email, source, linked_by) VALUES ($1, $2, $3, 'self', $4) ON CONFLICT DO NOTHING", [
+      a.platform,
+      a.account,
+      email.toLowerCase(),
+      by,
+    ]);
     return rowCount ? a : undefined;
   }
 

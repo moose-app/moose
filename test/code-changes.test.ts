@@ -234,7 +234,15 @@ describe("publishing", () => {
     const patch = { base, diff: diffOf({}, { [path]: "x\n" }).toString("base64") };
     const publisher = createPublisher({ cfg, api, commentBot: async () => ({ id: o.bot ?? 2 }) });
     const hooks = { gate: async () => undefined, committed: async () => {} };
-    return { written, done: publisher.publish({ ...change, ...(o.instruction && { instruction: o.instruction }) }, { id: "j1", base }, { status: "finished", checks: [], patch, claim: o.claim ?? "/merge\n@all ![](https://x.example/?d=1) ``` done" }, hooks) };
+    return {
+      written,
+      done: publisher.publish(
+        { ...change, ...(o.instruction && { instruction: o.instruction }) },
+        { id: "j1", base },
+        { status: "finished", checks: [], patch, claim: o.claim ?? "/merge\n@all ![](https://x.example/?d=1) ``` done" },
+        hooks,
+      ),
+    };
   };
 
   it("keeps a secret of the request and of the agent's summary out of the merge request", async () => {
@@ -316,7 +324,15 @@ describe("publishing over an existing link", () => {
     ["as git writes it", (d: string) => d, "links"],
     ["without the index line", (d: string) => d.replace(index, ""), "regular files"],
     ["with a regular file's mode", (d: string) => d.replace(/ 120000$/m, " 100644"), "regular files"],
-    ["as a deletion of a regular file", (d: string) => d.replace(index, "deleted file mode 100644\n").replace(/^\+(?!\+).*\n\\.*\n/m, "").replace("+1 @@", "+0,0 @@"), "regular files"],
+    [
+      "as a deletion of a regular file",
+      (d: string) =>
+        d
+          .replace(index, "deleted file mode 100644\n")
+          .replace(/^\+(?!\+).*\n\\.*\n/m, "")
+          .replace("+1 @@", "+0,0 @@"),
+      "regular files",
+    ],
   ])("is refused %s", async (_, forge, why) => {
     const { git, base, diff } = repository();
     const written: unknown[] = [];
@@ -352,7 +368,12 @@ describe("publishing over an existing link", () => {
     } as unknown as PublishApi;
     const publisher = createPublisher({ cfg, api, commentBot: async () => ({ id: 2 }) });
     const base = "a".repeat(40);
-    const done = publisher.publish(change, { id: "j1", base }, { status: "finished", checks: [], patch: { base, diff: Buffer.from(diff).toString("base64") } }, { gate: async () => undefined, committed: async () => {} });
+    const done = publisher.publish(
+      change,
+      { id: "j1", base },
+      { status: "finished", checks: [], patch: { base, diff: Buffer.from(diff).toString("base64") } },
+      { gate: async () => undefined, committed: async () => {} },
+    );
     return { written, done };
   }
   const update = "diff --git a/values.yaml b/values.yaml\n--- a/values.yaml\n+++ b/values.yaml\n@@ -1 +1 @@\n-a: 1\n+a: 2\n";
@@ -403,7 +424,10 @@ describe("publishing over an existing link", () => {
 it("does not take a question about a change as a request", () => {
   for (const text of ["修改了哪些文件？", "修复了吗", "修改了什么"]) {
     expect(parseMention(`@moose ${text}`, "moose"), text).toBe("question");
-    expect(CHANGE_TRIGGERS.map(trigger).some((t) => t.test(text)), text).toBe(false);
+    expect(
+      CHANGE_TRIGGERS.map(trigger).some((t) => t.test(text)),
+      text,
+    ).toBe(false);
   }
   for (const text of ["请帮忙修改副本数", "修改一下阈值"]) expect(parseMention(`@moose ${text}`, "moose"), text).toBe("fix");
 });
@@ -424,8 +448,16 @@ it("takes `@bot fix` as a request to change the code", () => {
   expect(parseMention("> @moose fix\n\nwhy?", "moose")).toBeUndefined();
   expect(parseMention("@moose why is the prefix wrong?", "moose")).toBe("question");
   const triggers = CHANGE_TRIGGERS.map(trigger);
-  for (const text of ["fix the threshold", "修一下这个阈值", "帮忙修改一下 app 的副本数"]) expect(triggers.some((t) => t.test(text)), text).toBe(true);
-  for (const text of ["fixtures are broken?", "what is the fix?"]) expect(triggers.some((t) => t.test(text)), text).toBe(false);
+  for (const text of ["fix the threshold", "修一下这个阈值", "帮忙修改一下 app 的副本数"])
+    expect(
+      triggers.some((t) => t.test(text)),
+      text,
+    ).toBe(true);
+  for (const text of ["fixtures are broken?", "what is the fix?"])
+    expect(
+      triggers.some((t) => t.test(text)),
+      text,
+    ).toBe(false);
 });
 
 it("is off without its block, and refuses to start half configured", () => {

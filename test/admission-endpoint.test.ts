@@ -170,7 +170,10 @@ describe("admission endpoint", () => {
     expect(res.results.map((r) => [r.verdict, r.reason])).toEqual([["admit", "busy"]]);
     expect(page()).toContain('moose_admission_shed_total{reason="deadline"} 1');
     await telemetry.flush();
-    const root = exporter.getFinishedSpans().filter((s) => s.name === "invoke_agent admission").at(-1)!;
+    const root = exporter
+      .getFinishedSpans()
+      .filter((s) => s.name === "invoke_agent admission")
+      .at(-1)!;
     expect(root.attributes["moose.admission.budget_ms"]).toBe(0);
     expect(root.attributes["moose.admission.shed"]).toBe("deadline");
   });
@@ -186,7 +189,10 @@ describe("admission endpoint", () => {
     expect(res.results.map((x) => [x.verdict, x.reason])).toEqual([["admit", "degraded"]]);
     expect(page()).toContain('moose_admission_shed_total{reason="degraded"} 1');
     await telemetry.flush();
-    const root = exporter.getFinishedSpans().filter((s) => s.name === "invoke_agent admission").at(-1)!;
+    const root = exporter
+      .getFinishedSpans()
+      .filter((s) => s.name === "invoke_agent admission")
+      .at(-1)!;
     expect(root.attributes["moose.admission.verdicts"]).toBe("admit:1");
   });
 

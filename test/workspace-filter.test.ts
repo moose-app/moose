@@ -66,6 +66,21 @@ it("redact keeps the number of lines only when asked to", () => {
 
 describe("files refused by name", () => {
   const refused = secretFiles(["deploy/private/**"]);
-  it.each([".env", "a/.env.prod", "a/B.PEM", "x/id_rsa", "k/prod-kubeconfig.yaml", "my.kubeconfig/readme", "a/.kube/config", "terraform.tfstate.backup", "a/app-Secret.yaml", "a/secrets.enc.yml", "credentials", "aws/credentials.csv", "deploy/private/a/b.txt", "x/deploy/private/a"])("refuses %s", (p) => expect(refused(p)).toBe(true));
+  it.each([
+    ".env",
+    "a/.env.prod",
+    "a/B.PEM",
+    "x/id_rsa",
+    "k/prod-kubeconfig.yaml",
+    "my.kubeconfig/readme",
+    "a/.kube/config",
+    "terraform.tfstate.backup",
+    "a/app-Secret.yaml",
+    "a/secrets.enc.yml",
+    "credentials",
+    "aws/credentials.csv",
+    "deploy/private/a/b.txt",
+    "x/deploy/private/a",
+  ])("refuses %s", (p) => expect(refused(p)).toBe(true));
   it.each(["a/environment.go", "pem/main.go", "a/keys.go", "a/config", "monkey.go", "secret.go", "deploy/public/a", "src/env.ts"])("lets %s through", (p) => expect(refused(p)).toBe(false));
 });

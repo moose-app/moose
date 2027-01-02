@@ -3,7 +3,10 @@ import { z } from "zod";
 // Production actions (docs/actions.md): where one may be proposed. No cluster listed: the feature is off.
 
 const envName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
-const namespace = z.string().max(63).regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "a namespace name");
+const namespace = z
+  .string()
+  .max(63)
+  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "a namespace name");
 
 export const actionsSchema = z
   .strictObject({

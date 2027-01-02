@@ -19,7 +19,9 @@ const leak = (name: string, value: string, closing = "summary") => `</${closing}
 
 describe("submit_output repair of leaked tool-call markup", () => {
   it("moves chained fields back, parsing those that are not strings", () => {
-    const args = { summary: `CPU is high on c1.${leak("problem", "pod <pod> restarts")}${leak("verdict", "real", "problem")}${leak("actions", '[{"who":"owner@example.com"}]</parameter>\n</invoke>', "verdict")}` };
+    const args = {
+      summary: `CPU is high on c1.${leak("problem", "pod <pod> restarts")}${leak("verdict", "real", "problem")}${leak("actions", '[{"who":"owner@example.com"}]</parameter>\n</invoke>', "verdict")}`,
+    };
     const before = structuredClone(args);
     expect(prepare(args)).toEqual({ summary: "CPU is high on c1.", problem: "pod <pod> restarts", verdict: "real", actions: [{ who: "owner@example.com" }] });
     expect(args).toEqual(before);

@@ -43,7 +43,13 @@ export async function runExecutor(o: ExecutorOptions): Promise<void> {
 
   // A redirect is an error: the key goes to the configured host only.
   const post = (path: string, body: unknown) =>
-    doFetch(`${base}${path}`, { method: "POST", redirect: "error", headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    doFetch(`${base}${path}`, {
+      method: "POST",
+      redirect: "error",
+      headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
 
   async function claim(): Promise<ClaimedAction | null> {
     const res = await post("/claim", { checksVersion: true });

@@ -21,9 +21,7 @@ export const engineOutputSchema = z.object({
   status: z.enum(["ok", "skipped", "error"]),
   reviewed_commit: z.string().nullish(),
   review: z.object({ key_issues_to_review: z.array(finding) }).nullish(),
-  coverage: z
-    .object({ failed_chunks: z.number(), files_not_reviewed: z.array(z.string()), files_partially_reviewed: z.array(z.string()) })
-    .nullish(),
+  coverage: z.object({ failed_chunks: z.number(), files_not_reviewed: z.array(z.string()), files_partially_reviewed: z.array(z.string()) }).nullish(),
   error: z.object({ type: z.string() }).nullish(),
   warnings: z.array(z.string()).default([]),
 });

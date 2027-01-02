@@ -30,7 +30,10 @@ describe("parseSecretEnv", () => {
 describe("mergeSecretEnv", () => {
   it("merges secret layers in order and lets existing env win, including an empty value", () => {
     const env = { A: "from-env", EMPTY: "" };
-    const merged = mergeSecretEnv(env, [{ A: "first", B: "1" }, { B: "2", C: "3", EMPTY: "secret" }]);
+    const merged = mergeSecretEnv(env, [
+      { A: "first", B: "1" },
+      { B: "2", C: "3", EMPTY: "secret" },
+    ]);
     expect(merged).toEqual({ A: "from-env", EMPTY: "", B: "2", C: "3" });
   });
 });
@@ -54,10 +57,7 @@ describe("loadAwsSecretsEnv", () => {
       calls,
     );
     const loaded: LoadedSecrets[] = [];
-    const merged = await loadAwsSecretsEnv(
-      { AWS_SECRETS_MANAGER_SECRET_IDS: " one , two ", SLACK_BOT_TOKEN: "env-token" },
-      { client, onLoaded: (r) => loaded.push(r) },
-    );
+    const merged = await loadAwsSecretsEnv({ AWS_SECRETS_MANAGER_SECRET_IDS: " one , two ", SLACK_BOT_TOKEN: "env-token" }, { client, onLoaded: (r) => loaded.push(r) });
     expect(calls).toEqual(["one", "two"]);
     expect(loaded).toEqual([{ secretIds: ["one", "two"], used: ["ONYX_API_KEY", "SLACK_SIGNING_SECRET"], shadowedByEnv: ["SLACK_BOT_TOKEN"] }]);
     expect(merged.SLACK_BOT_TOKEN).toBe("env-token");
@@ -70,11 +70,7 @@ describe("loadAwsSecretsEnv", () => {
   });
 
   it("fails startup when a secret cannot be read or has no SecretString, naming the secret", async () => {
-    await expect(
-      loadAwsSecretsEnv({ AWS_SECRETS_MANAGER_SECRET_IDS: "missing" }, { client: fakeClient({}) }),
-    ).rejects.toThrow(/secret missing: ResourceNotFoundException/);
-    await expect(
-      loadAwsSecretsEnv({ AWS_SECRETS_MANAGER_SECRET_IDS: "empty" }, { client: fakeClient({ empty: undefined }) }),
-    ).rejects.toThrow(/secret empty: has no SecretString/);
+    await expect(loadAwsSecretsEnv({ AWS_SECRETS_MANAGER_SECRET_IDS: "missing" }, { client: fakeClient({}) })).rejects.toThrow(/secret missing: ResourceNotFoundException/);
+    await expect(loadAwsSecretsEnv({ AWS_SECRETS_MANAGER_SECRET_IDS: "empty" }, { client: fakeClient({ empty: undefined }) })).rejects.toThrow(/secret empty: has no SecretString/);
   });
 });

@@ -105,7 +105,7 @@ describe("the alert's rule after a restart", () => {
     const grouped = { ...alert, groups: [{ service: "a'b" }] };
     const got = await check(sql, count(3), 6, grouped);
     expect(got.status).toBe("firing");
-    expect(got.asked[1]!.args.request_body.query.sql).toBe('SELECT count(*) AS n FROM (SELECT * FROM "app"\n) AS rule_rows WHERE "service" = \'a\'\'b\'');
+    expect(got.asked[1]!.args.request_body.query.sql).toBe("SELECT count(*) AS n FROM (SELECT * FROM \"app\"\n) AS rule_rows WHERE \"service\" = 'a''b'");
     expect((await check(sql, count(0), 6, grouped)).status).toBe("clear");
   });
 
@@ -130,7 +130,10 @@ describe("the alert's rule after a restart", () => {
   });
 
   it("judges no group whose label is redacted", async () => {
-    for (const [rule, data] of [[sql, count(0)], [promql, 0]] as const) {
+    for (const [rule, data] of [
+      [sql, count(0)],
+      [promql, 0],
+    ] as const) {
       const got = await check(rule, data, 10, { ...alert, groups: [{ pod: "x" }, { pod: "[REDACTED]", namespace: "ops" }] });
       expect(got).toMatchObject({ status: "unknown", detail: expect.stringContaining("redacted") });
       expect(got.asked).toEqual([]);
@@ -187,7 +190,19 @@ describe("the alert's rule after a restart", () => {
     // A group that names another Deployment or namespace is left out.
     expect((await check(sql, only("worker"), 6, burst([{ service: "api" }, { service: "worker", deployment: "worker" }]))).status).toBe("clear");
     expect((await check(sql, only("worker"), 6, burst([{ service: "api" }, { service: "worker", k8s_namespace_name: "other" }]))).status).toBe("clear");
-    expect((await check(sql, only("api"), 6, burst([{ service: "api", cluster: "prod-1" }, { service: "worker", cluster: "prod-2" }]))).status).toBe("firing");
+    expect(
+      (
+        await check(
+          sql,
+          only("api"),
+          6,
+          burst([
+            { service: "api", cluster: "prod-1" },
+            { service: "worker", cluster: "prod-2" },
+          ]),
+        )
+      ).status,
+    ).toBe("firing");
   });
 
   it("reads the k8s_ label names too", async () => {
@@ -195,7 +210,10 @@ describe("the alert's rule after a restart", () => {
     const only = (name: string) => (q: string) => count(q.includes(`'${name}'`) ? 3 : 0);
     expect((await check(sql, only("api"), 6, burst([{ k8s_deployment_name: "api" }, { k8s_deployment_name: "worker" }]))).status).toBe("firing");
     expect((await check(sql, only("api"), 6, burst([{ k8s_deployment_name: "api" }, { service: "x" }]))).status).toBe("firing");
-    const clusters = burst([{ service: "api", k8s_cluster_name: "prod-1" }, { service: "worker", k8s_cluster_name: "prod-2" }]);
+    const clusters = burst([
+      { service: "api", k8s_cluster_name: "prod-1" },
+      { service: "worker", k8s_cluster_name: "prod-2" },
+    ]);
     expect((await check(sql, only("worker"), 6, clusters)).status).toBe("clear");
   });
 
@@ -299,7 +317,9 @@ describe.skipIf(!admin)("follow-ups on PostgreSQL", () => {
   });
 
   const catalogue = Catalog.from([
-    { name: "c.yaml", text: `
+    {
+      name: "c.yaml",
+      text: `
 default: { team: d, channels: [C0DEF], oncall: { name: d, url: "https://example.com/d" } }
 services:
   - name: api
@@ -308,9 +328,15 @@ services:
     oncall: { name: rota, slack: ${ONCALL} }
     owners: [{ name: o, slack: ${OWNER} }]
     runtime: [{ cluster: prod-1, namespaces: [pay] }]
-` },
+`,
+    },
   ]);
-  const catalog = { has: (n: string) => catalogue.has(n), byService: (n: string) => catalogue.byService(n), byRuntime: (c: string | undefined, n: string) => catalogue.byRuntime(c, n), runtimeClusters: (n: string, s: string) => catalogue.runtimeClusters(n, s) };
+  const catalog = {
+    has: (n: string) => catalogue.has(n),
+    byService: (n: string) => catalogue.byService(n),
+    byRuntime: (c: string | undefined, n: string) => catalogue.byRuntime(c, n),
+    runtimeClusters: (n: string, s: string) => catalogue.runtimeClusters(n, s),
+  };
 
   function make(over: Partial<FollowUpOptions> = {}) {
     const service = new ActionService({
@@ -440,7 +466,11 @@ services:
     await ran(service);
     await later(5);
     await followUps.runOne();
-    cluster = { status: "bad", detail: "d".repeat(400), pods: Array.from({ length: 10 }, (_, i) => `payment-api-7f9c8d6b5-${i} Running, ${"sidecar-container CrashLoopBackOff 12 restarts, ".repeat(6)}`) };
+    cluster = {
+      status: "bad",
+      detail: "d".repeat(400),
+      pods: Array.from({ length: 10 }, (_, i) => `payment-api-7f9c8d6b5-${i} Running, ${"sidecar-container CrashLoopBackOff 12 restarts, ".repeat(6)}`),
+    };
     await later(25);
     await followUps.runOne();
     expect(posts[1]!.length).toBeLessThanOrEqual(3000);

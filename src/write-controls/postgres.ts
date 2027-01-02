@@ -43,16 +43,25 @@ export class PgWriteControls implements WriteControls {
     if (target.kind === "action" && target.actionId !== undefined) {
       exempted = (await db.query("SELECT 1 FROM write_controls WHERE kind = 'exemption' AND action_id = $1 LIMIT 1", [target.actionId])).rowCount! > 0;
     }
-    return decide(stops.rows.map((r) => ({ id: r.id, level: r.level, scope: scopeOf(r) })), this.freezes, target, exempted);
+    return decide(
+      stops.rows.map((r) => ({ id: r.id, level: r.level, scope: scopeOf(r) })),
+      this.freezes,
+      target,
+      exempted,
+    );
   }
 
   async stop(tx: Tx, o: { level: StopLevel; scope: Scope; actor: string; reason: string }): Promise<string> {
     const db = pgTx(tx);
     await db.query(`SELECT pg_advisory_xact_lock(${LOCK})`);
-    const r = await db.query<{ id: string }>(
-      "INSERT INTO write_controls (kind, level, cluster, service, action_type, actor, reason) VALUES ('stop', $1, $2, $3, $4, $5, $6) RETURNING id",
-      [o.level, o.scope.cluster ?? null, o.scope.service ?? null, o.scope.actionType ?? null, o.actor, o.reason],
-    );
+    const r = await db.query<{ id: string }>("INSERT INTO write_controls (kind, level, cluster, service, action_type, actor, reason) VALUES ('stop', $1, $2, $3, $4, $5, $6) RETURNING id", [
+      o.level,
+      o.scope.cluster ?? null,
+      o.scope.service ?? null,
+      o.scope.actionType ?? null,
+      o.actor,
+      o.reason,
+    ]);
     return r.rows[0]!.id;
   }
 

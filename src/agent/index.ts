@@ -39,8 +39,7 @@ export function traceToolCalls(agent: { subscribe(listener: (ev: AgentEvent) => 
       const args = executedArgs(ev.result);
       const attributes = spanAttributes(ev.result);
       spans.end({ id: ev.toolCallId, isError: ev.isError, output: toolOutput(ev.result), ...(args !== undefined && { args }), ...(attributes && { attributes }) });
-    }
-    else if (ev.type === "agent_end") spans.closeAll("the agent stopped before the tool finished");
+    } else if (ev.type === "agent_end") spans.closeAll("the agent stopped before the tool finished");
   });
 }
 

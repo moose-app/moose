@@ -105,7 +105,14 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     const p = start({ logged: true, command: async (text) => void commands.push(text) });
     await p.mention("Ev1", "1796549775.000001", `hello ${token}`);
     await p.send("Ev2", { type: "message", channel_type: "im", user: "U7", channel: "D1", ts: "1796549775.000002", text: `hi ${token}` });
-    await p.send("Ev3", { type: "message", subtype: "bot_message", bot_id: "B9", channel: "C1", ts: "1796549775.000003", text: `*[obs]_DiskFull* ${token} is firing <https://o2.example.com/web/alerts?token=${token}|view>` });
+    await p.send("Ev3", {
+      type: "message",
+      subtype: "bot_message",
+      bot_id: "B9",
+      channel: "C1",
+      ts: "1796549775.000003",
+      text: `*[obs]_DiskFull* ${token} is firing <https://o2.example.com/web/alerts?token=${token}|view>`,
+    });
     await expect.poll(async () => (await events()).length).toBe(3);
     await idle();
     await expect.poll(async () => (await posts()).length).toBeGreaterThanOrEqual(2);
@@ -254,7 +261,10 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
   });
 
   // The second title's cut at 200 characters halves the emoji.
-  for (const [what, title] of [["a NUL", "Disk\u0000Full"], ["half an emoji", `${"x".repeat(199)}🔥`]] as const) {
+  for (const [what, title] of [
+    ["a NUL", "Disk\u0000Full"],
+    ["half an emoji", `${"x".repeat(199)}🔥`],
+  ] as const) {
     it(`triages a text alert that holds ${what}`, async () => {
       const p = start();
       await p.send("Ev1", { type: "message", subtype: "bot_message", bot_id: "B9", channel: "C1", ts: "1796549775.000020", text: `${title}\nfiring <https://o2.example.com/web/alerts|view>` });
@@ -266,7 +276,10 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     });
   }
 
-  for (const [what, bad] of [["a NUL", "\u0000"], ["half an emoji", "\ud83d"]] as const) {
+  for (const [what, bad] of [
+    ["a NUL", "\u0000"],
+    ["half an emoji", "\ud83d"],
+  ] as const) {
     it(`groups and triages an alert that holds ${what}`, async () => {
       await sql(url, "DELETE FROM alert_incidents");
       const p = start({ grouping: true });
@@ -274,18 +287,28 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
       await idle2();
       expect(await events()).toEqual([{ kind: "triage.alert", state: "done" }]);
       expect((await posts())[0]?.text).toContain("summary from full");
-      expect(await sql(url, "SELECT alert->>'alertName' AS name, alert->'groupLabels' AS labels FROM alert_incident_members")).toEqual([{ name: "Disk\ufffdFull", labels: { "pod\ufffd": "p\ufffd" } }]);
+      expect(await sql(url, "SELECT alert->>'alertName' AS name, alert->'groupLabels' AS labels FROM alert_incident_members")).toEqual([
+        { name: "Disk\ufffdFull", labels: { "pod\ufffd": "p\ufffd" } },
+      ]);
     });
   }
 
   it("answers Slack over HTTP with 500 for a mention it could not store, 200 once stored", async () => {
     const u = new URL(url);
     u.port = "1";
-    for (const [at, status] of [[u.href, 500], [url, 200]] as const) {
+    for (const [at, status] of [
+      [u.href, 500],
+      [url, 200],
+    ] as const) {
       const p = pod({ url: at, name: "http" });
       const receiver = (p.app as unknown as { receiver: { start(port: number): Promise<Server>; stop(): Promise<void> } }).receiver;
       const server = await receiver.start(0);
-      const body = JSON.stringify({ type: "event_callback", team_id: "T1", event_id: `Ev${status}`, event: { type: "app_mention", user: "U7", channel: "C1", ts: "1796549775.000003", text: "<@UBOT1> hi" } });
+      const body = JSON.stringify({
+        type: "event_callback",
+        team_id: "T1",
+        event_id: `Ev${status}`,
+        event: { type: "app_mention", user: "U7", channel: "C1", ts: "1796549775.000003", text: "<@UBOT1> hi" },
+      });
       const at_ = String(Math.floor(Date.now() / 1000));
       const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/slack/events`, {
         method: "POST",
@@ -309,7 +332,7 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
 
   it("answers a DM, and keeps the links in its replies openable", async () => {
     const p = start();
-    const o2 = `https://o2.example.com/web/logs?org_identifier=default&stream=k8s_events&query=${Buffer.from('SELECT reason, count(*) FROM "k8s_events" WHERE pod = \'Collector-7f9\' GROUP BY 1').toString("base64")}`;
+    const o2 = `https://o2.example.com/web/logs?org_identifier=default&stream=k8s_events&query=${Buffer.from("SELECT reason, count(*) FROM \"k8s_events\" WHERE pod = 'Collector-7f9' GROUP BY 1").toString("base64")}`;
     const drive = "https://docs.example.com/document/d/1aB3dE5gH7jK9mN1pQ3sT5vW7xY9zA2bC4eF6hI8/edit";
     // Put together here, so no scanner takes the source for a key.
     const secret = ["Zq8Rk2Lm9Xv4", "Tn7Yb3Wc6Pd1", "Fg5Hj0Ks8Lq2Mz4"].join("");
@@ -339,7 +362,10 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     await p.mention("Ev1", "1796549776.000001", "one", "1796549775.000030");
     await p.mention("Ev2", "1796549776.000002", "two", "1796549775.000030");
     await expect.poll(async () => (await posts()).map((m) => m.text).sort(), { timeout: 15_000 }).toEqual(["Something went wrong handling that. It has been logged.", "re: two"]);
-    expect((await attempts()).map((e) => [e.state, e.attempts])).toEqual([["dead", 4], ["done", 1]]);
+    expect((await attempts()).map((e) => [e.state, e.attempts])).toEqual([
+      ["dead", 4],
+      ["done", 1],
+    ]);
   });
 
   for (const kind of ["alert", "text"] as const) {
@@ -380,7 +406,10 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     start();
     await pods[0]!.mention("Ev2", "1796549901.000001", "triage", thread);
     await idle();
-    expect((await posts()).map((m) => [m.thread_ts, m.edits > 0])).toEqual([[thread, true], [thread, true]]);
+    expect((await posts()).map((m) => [m.thread_ts, m.edits > 0])).toEqual([
+      [thread, true],
+      [thread, true],
+    ]);
   });
 
   it("answers a thread while a triage a mention asked for is still running", async () => {
@@ -407,7 +436,10 @@ describe.skipIf(!admin)("Slack through the inbox", { timeout: 30_000 }, () => {
     await expect.poll(async () => JSON.stringify(await store.list("triage/"))).toContain("run.json");
   });
 
-  for (const [metadata, says] of [[true, 0], [false, 1]] as const) {
+  for (const [metadata, says] of [
+    [true, 0],
+    [false, 1],
+  ] as const) {
     it(`${metadata ? "keeps quiet" : "says triage is unavailable"} when a post's text event is not stored and its metadata event ${metadata ? "is" : "never comes"}`, async () => {
       await sql(url, "CREATE FUNCTION no_text() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'no'; END $$");
       await sql(url, "CREATE TRIGGER no_text BEFORE INSERT ON inbox_events FOR EACH ROW WHEN (NEW.kind = 'triage.message') EXECUTE FUNCTION no_text()");

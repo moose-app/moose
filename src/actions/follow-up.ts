@@ -86,9 +86,14 @@ export class FollowUps {
   constructor(private o: FollowUpOptions) {}
 
   start(ms = POLL_MS): Poller {
-    return poll("action follow-ups", ms, async (stopped) => {
-      while (!stopped() && (await this.runOne()));
-    }, this.o.log);
+    return poll(
+      "action follow-ups",
+      ms,
+      async (stopped) => {
+        while (!stopped() && (await this.runOne()));
+      },
+      this.o.log,
+    );
   }
 
   /** Takes one due check and runs it; false when none is due. */

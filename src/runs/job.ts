@@ -10,8 +10,7 @@ export const MAX_JOB_INPUT_CHARS = 200_000;
 /** Longest wait for a jobsApi.concurrency slot: a routine's whole period has an hour (S-D24). */
 const SLOT_TIMEOUT_MS = 3600_000;
 /** What the model is asked when the routine gives no instructions of its own: its packs say how. */
-const DEFAULT_QUESTION =
-  "Do this routine's task, as its skill packs describe it, on the data in <job_input>, and deliver the result with submit_output.";
+const DEFAULT_QUESTION = "Do this routine's task, as its skill packs describe it, on the data in <job_input>, and deliver the result with submit_output.";
 
 /** One run for a routine: `POST /internal/v1/runs`, or the pipeline engine in process. */
 export interface JobRunRequest {

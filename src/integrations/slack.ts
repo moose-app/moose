@@ -99,9 +99,7 @@ export type RequesterIdentityRefusal =
   | "email_invalid"
   | "email_domain";
 
-export type RequesterIdentityResult =
-  | { ok: true; userId: string; email: string }
-  | { ok: false; reason: RequesterIdentityRefusal };
+export type RequesterIdentityResult = { ok: true; userId: string; email: string } | { ok: false; reason: RequesterIdentityRefusal };
 
 /** Generic refusal the asker sees; it never names the reason, email or domain. */
 export const REQUESTER_REFUSAL = "I couldn't verify your Slack account for this request, so I didn't run it.";
@@ -119,12 +117,7 @@ function sameWorkspace(id: SlackIdentity, workspace?: SlackWorkspace): boolean {
 }
 
 /** Check a looked-up Slack identity against the requester rules; returns the lowercased email on success. */
-export function checkSlackIdentity(
-  userId: string,
-  id: SlackIdentity,
-  emailDomains: readonly string[],
-  workspace?: SlackWorkspace,
-): RequesterIdentityResult {
+export function checkSlackIdentity(userId: string, id: SlackIdentity, emailDomains: readonly string[], workspace?: SlackWorkspace): RequesterIdentityResult {
   if (id.bot) return { ok: false, reason: "bot" };
   if (id.deleted) return { ok: false, reason: "deleted" };
   if (id.guest) return { ok: false, reason: "guest" };
@@ -162,7 +155,12 @@ export async function resolveRequesterIdentity(
 
 /** A typed request as written: Slack sends `<url|label>` / `<url>` for links and escapes & < >. */
 export const slackText = (s: string) =>
-  s.replace(/<([^<>|]+)\|([^<>]+)>/g, "$2").replace(/<([^<>|]+)>/g, "$1").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+  s
+    .replace(/<([^<>|]+)\|([^<>]+)>/g, "$2")
+    .replace(/<([^<>|]+)>/g, "$1")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
 
 export class SlackFileError extends Error {
   constructor(message: string) {
@@ -401,13 +399,7 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
     async channel(channel) {
       try {
         const c = (await api.conversations.info({ channel })).channel;
-        const kind: ChannelKind = !c
-          ? "unknown"
-          : c.is_im || c.is_mpim
-            ? "dm"
-            : c.is_private
-              ? "private"
-              : "public";
+        const kind: ChannelKind = !c ? "unknown" : c.is_im || c.is_mpim ? "dm" : c.is_private ? "private" : "public";
         return { id: c?.id ?? channel, name: c?.name ?? channel, kind, ...((c?.is_ext_shared || c?.is_pending_ext_shared) && { shared: true }) };
       } catch (err) {
         // Describing a private channel, DM or group DM needs groups:read / im:read / mpim:read, and a

@@ -159,9 +159,7 @@ export function commentReplySender(api: CommentApi, flavor: Flavor): ReplySender
     async send(reply) {
       const { target, text, suggestion, bare } = parse(reply);
       const clean = flavor.inert(redact(text).text);
-      const version =
-        target.version !== undefined &&
-        (target.status ? `<!-- moose_status:${target.version}:${target.status === "ended" ? 1 : 0} -->` : `<!-- moose_version:${target.version} -->`);
+      const version = target.version !== undefined && (target.status ? `<!-- moose_status:${target.version}:${target.status === "ended" ? 1 : 0} -->` : `<!-- moose_version:${target.version} -->`);
       const clipped = clean.length > flavor.maxChars ? `${clean.slice(0, flavor.maxChars)}\n…` : clean;
       // Last: redaction can remove the backtick that kept a line from being a fence, and clipping too.
       const parts = [bare ? bareFences(clipped) : clipped, suggestion, marker(reply.idempotencyKey), version];

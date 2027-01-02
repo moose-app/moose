@@ -30,7 +30,9 @@ const TEST_EN = "slack:C0TEST:all:en";
 const PAGE = "confluence:OPS:456";
 
 const cfgFor = () =>
-  loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "test-job-key", MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } }, concurrency: 1 }
+  loadConfig(
+    { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "test-job-key", MOOSE_CONFIG: "f" },
+    () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } }, concurrency: 1 }
 outbox:
   slack: { allowedChannels: [C0TEST, C0TEAM, C0OWNER], testChannel: C0TEST }
   confluence: { baseUrl: "https://wiki.example.com/wiki", allowedSpaces: [OPS], testParent: "999" }
@@ -54,11 +56,18 @@ routines:
     owner: { slack: C0OWNER }
     instructions: Review the alerts.
     delivery: { notify: when_findings, slack: [{ channel: C0TEAM, lang: en }] }
-`);
+`,
+  );
 
 const demoType = {
   pack: { name: "steps", description: "Demo steps", body: "Steps.", refs: new Map(), sandbox: { net: [], tools: ["python3"], credentials: [], limits: { timeoutSec: 60 } } },
-  spec: { type: "demo", steps: [{ name: "pull", argv: ["python3", "step.py", "pull"] }, { name: "render", argv: ["python3", "step.py", "render"] }] },
+  spec: {
+    type: "demo",
+    steps: [
+      { name: "pull", argv: ["python3", "step.py", "pull"] },
+      { name: "render", argv: ["python3", "step.py", "render"] },
+    ],
+  },
 } as unknown as RoutineType;
 
 const put = (store: MemoryArtifactStore, key: string, v: unknown) => store.objects.set(key, { body: typeof v === "string" ? v : JSON.stringify(v), etag: `"pre-${key}"` });
@@ -202,9 +211,30 @@ function fakeConfluence(o: { parentSpace?: string; children?: Content[]; pages?:
   return { fetch: f as typeof fetch, calls, children, pages, attachments };
 }
 
-const execResult = (over: Partial<ExecResult>): ExecResult => ({ id: "x", exitCode: 0, signal: null, timedOut: false, durationMs: 1, stdout: "", stderr: "", truncated: { stdout: false, stderr: false }, egress: [], ...over });
+const execResult = (over: Partial<ExecResult>): ExecResult => ({
+  id: "x",
+  exitCode: 0,
+  signal: null,
+  timedOut: false,
+  durationMs: 1,
+  stdout: "",
+  stderr: "",
+  truncated: { stdout: false, stderr: false },
+  egress: [],
+  ...over,
+});
 
-function harness(o: { store?: MemoryArtifactStore; slack?: ReturnType<typeof fakeSlack>; confluence?: ReturnType<typeof fakeConfluence>; cfg?: ReturnType<typeof cfgFor>; holder?: string; clock?: { t: number }; exec?: () => Promise<ExecResult> } = {}) {
+function harness(
+  o: {
+    store?: MemoryArtifactStore;
+    slack?: ReturnType<typeof fakeSlack>;
+    confluence?: ReturnType<typeof fakeConfluence>;
+    cfg?: ReturnType<typeof cfgFor>;
+    holder?: string;
+    clock?: { t: number };
+    exec?: () => Promise<ExecResult>;
+  } = {},
+) {
   const cfg = o.cfg ?? cfgFor();
   const store = o.store ?? new MemoryArtifactStore();
   const clock = o.clock ?? { t: T0 };
@@ -212,9 +242,17 @@ function harness(o: { store?: MemoryArtifactStore; slack?: ReturnType<typeof fak
   const confluence = o.confluence ?? fakeConfluence();
   const logs: { level: string; obj: Record<string, unknown>; msg: string }[] = [];
   const log = Object.fromEntries(
-    ["info", "warn", "error"].map((level) => [level, (obj: unknown, msg?: string) => void logs.push({ level, obj: (typeof obj === "object" ? obj : {}) as Record<string, unknown>, msg: msg ?? String(obj) })]),
+    ["info", "warn", "error"].map((level) => [
+      level,
+      (obj: unknown, msg?: string) => void logs.push({ level, obj: (typeof obj === "object" ? obj : {}) as Record<string, unknown>, msg: msg ?? String(obj) }),
+    ]),
   ) as never;
-  const outbox = createOutbox({ cfg, slack: slack.api, confluence: new ConfluenceApi({ baseUrl: cfg.outbox.confluence!.baseUrl, email: "bot@example.com", token: "test-token", fetch: confluence.fetch }), log });
+  const outbox = createOutbox({
+    cfg,
+    slack: slack.api,
+    confluence: new ConfluenceApi({ baseUrl: cfg.outbox.confluence!.baseUrl, email: "bot@example.com", token: "test-token", fetch: confluence.fetch }),
+    log,
+  });
   const routines = createRoutines({
     cfg,
     store,
@@ -283,7 +321,11 @@ describe("outbox: Slack", () => {
     expect(b.json<RunRecord>(`${DIR}run.json`)!.state).toBe("delivered");
     expect(slack.messages()).toHaveLength(2);
     expect(slack.uploads.map((u) => [u.channel_id, u.thread_ts, u.filename])).toEqual([["C0TEAM", "1763629200.000101", "report.html"]]);
-    expect(b.json<DeliveredRecord>(`${DIR}delivered.json`)!.targets[TEAM_ZH]).toMatchObject({ ok: true, link: expect.stringContaining("p1763629200000101"), detail: { files: { "report.html": { id: "F1" } } } });
+    expect(b.json<DeliveredRecord>(`${DIR}delivered.json`)!.targets[TEAM_ZH]).toMatchObject({
+      ok: true,
+      link: expect.stringContaining("p1763629200000101"),
+      detail: { files: { "report.html": { id: "F1" } } },
+    });
   });
 
   it("records a message posted while a shutdown stops the period, so the next Pod does not post it again", async () => {
@@ -349,7 +391,11 @@ describe("outbox: Slack", () => {
     const h = harness({ store, cfg });
     await h.fire();
     expect(h.slack.messages().map((p) => p.channel)).toEqual(["C0TEST"]);
-    expect(h.json<DeliveredRecord>(`${DIR}delivered.json`)!.targets[TEAM_ZH]).toMatchObject({ ok: false, step: "allowlist", error: expect.stringMatching(/C0TEAM is not in outbox.slack.allowedChannels/) });
+    expect(h.json<DeliveredRecord>(`${DIR}delivered.json`)!.targets[TEAM_ZH]).toMatchObject({
+      ok: false,
+      step: "allowlist",
+      error: expect.stringMatching(/C0TEAM is not in outbox.slack.allowedChannels/),
+    });
     expect(h.slack.notices()).toHaveLength(1);
   });
 
@@ -521,7 +567,15 @@ describe("outbox: Confluence", () => {
   it("puts the page in the month's folder when it already exists", async () => {
     const store = new MemoryArtifactStore();
     rendered(store, PAGES_DIR);
-    const h = harness({ store, confluence: fakeConfluence({ children: [{ id: "77", type: "folder", title: "2026-11", parentId: "456" }, { id: "76", type: "folder", title: "2026-10", parentId: "456" }] }) });
+    const h = harness({
+      store,
+      confluence: fakeConfluence({
+        children: [
+          { id: "77", type: "folder", title: "2026-11", parentId: "456" },
+          { id: "76", type: "folder", title: "2026-10", parentId: "456" },
+        ],
+      }),
+    });
     await h.fire("pages");
     expect(h.confluence.calls).not.toContain("POST /api/v2/folders");
     expect(h.confluence.pages).toEqual([expect.objectContaining({ parentId: "77" })]);
@@ -534,7 +588,12 @@ describe("outbox: Confluence", () => {
     const confluence = fakeConfluence({ failAttachments: 1 });
     const a = harness({ store, confluence });
     await a.fire("pages");
-    expect(pageDetail(a)).toMatchObject({ ok: false, step: "attachment", error: expect.stringMatching(/attachment report.html: .*HTTP 500/), detail: { page: { id: expect.any(String) }, attachments: {} } });
+    expect(pageDetail(a)).toMatchObject({
+      ok: false,
+      step: "attachment",
+      error: expect.stringMatching(/attachment report.html: .*HTTP 500/),
+      detail: { page: { id: expect.any(String) }, attachments: {} },
+    });
     expect(a.slack.notices()).toHaveLength(1);
     const pagesBefore = confluence.pages.length;
 

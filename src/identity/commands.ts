@@ -34,7 +34,11 @@ const MENTION = /^<@([UW][A-Z0-9]+)(?:\|[^>]*)?>$/;
 const SLACK_ID = /^[UW](?=[A-Z]*\d)[A-Z0-9]{8,}$/i;
 
 /** Every word shaped like a link code, however the message is put together. */
-const codesIn = (text: string) => text.toUpperCase().split(/[^A-Z0-9]+/).filter((w) => CODE.test(w));
+const codesIn = (text: string) =>
+  text
+    .toUpperCase()
+    .split(/[^A-Z0-9]+/)
+    .filter((w) => CODE.test(w));
 
 /** Slack's `<mailto:a|a>` and `<http://x|x>` back to what was typed; mentions stay. */
 const typed = (word: string) => word.replace(/^<(?!@)(?:[^|>]*\|)?([^>]*)>$/, "$1");
@@ -53,7 +57,11 @@ function accountOf(words: string[]): { account: Account; rest: string[] } | unde
 }
 
 export function parseIdentityCommand(text: string): IdentityCommand | undefined {
-  const [head, verb, ...words] = text.trim().replace(/[\s.!?]+$/, "").split(/\s+/).map(typed);
+  const [head, verb, ...words] = text
+    .trim()
+    .replace(/[\s.!?]+$/, "")
+    .split(/\s+/)
+    .map(typed);
   if (head?.toLowerCase() !== "identity") return undefined;
   switch (verb?.toLowerCase()) {
     case "whoami":

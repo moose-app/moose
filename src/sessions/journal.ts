@@ -167,7 +167,8 @@ export class SessionJournal implements RunJournal {
       if (done) return done;
       countUnwritten();
       // Without this step the run cannot go on from the log: another Pod has to begin again, and has to know.
-      if (this.o.resumable && !(await this.o.attempt(what, async (tx) => (await this.mine(tx, "resumable = false", [this.o.run.id, this.o.run.epoch]), true)))) throw new Interrupted("the session log does not take what the run does");
+      if (this.o.resumable && !(await this.o.attempt(what, async (tx) => (await this.mine(tx, "resumable = false", [this.o.run.id, this.o.run.epoch]), true))))
+        throw new Interrupted("the session log does not take what the run does");
       this.off = true;
     } catch (err) {
       this.stopped = err instanceof Error ? err : new Error(String(err));
@@ -201,18 +202,28 @@ export class SessionJournal implements RunJournal {
       // A key taken off its session, as when alerts are regrouped, leaves nowhere to write.
       const kept = sessionId !== undefined && data !== undefined;
       await this.mine(tx, `active_ms = $3, resumable = resumable AND $4${begin ? ", prompt = $5, versions = $6" : ""}`, [
-        run.id, run.epoch, Math.round(activeMs), kept, ...(begin ? [hash, JSON.stringify({ moose: PACKAGE_VERSION, pi: PI_VERSION, ...begin.versions })] : []),
+        run.id,
+        run.epoch,
+        Math.round(activeMs),
+        kept,
+        ...(begin ? [hash, JSON.stringify({ moose: PACKAGE_VERSION, pi: PI_VERSION, ...begin.versions })] : []),
       ]);
       if (sessionId === undefined) return undefined;
       const id = await sessions.insert(tx, {
-        sessionId, key, kind: "model", body, visibility: this.o.visibility, dedupeKey, runId: run.id, askedAt: this.o.askedAt, ...(data !== undefined && { data }), ...(replay !== undefined && { replay }),
+        sessionId,
+        key,
+        kind: "model",
+        body,
+        visibility: this.o.visibility,
+        dedupeKey,
+        runId: run.id,
+        askedAt: this.o.askedAt,
+        ...(data !== undefined && { data }),
+        ...(replay !== undefined && { replay }),
       });
       // Last: runs of other sessions share the row. Once a day is often enough to say that it is in use.
       if (begin) {
-        await db.query(
-          "INSERT INTO run_prompts (hash, body) VALUES ($1, $2) ON CONFLICT (hash) DO UPDATE SET used_at = now() WHERE run_prompts.used_at < now() - interval '1 day'",
-          [hash, system],
-        );
+        await db.query("INSERT INTO run_prompts (hash, body) VALUES ($1, $2) ON CONFLICT (hash) DO UPDATE SET used_at = now() WHERE run_prompts.used_at < now() - interval '1 day'", [hash, system]);
       }
       return kept ? id : undefined;
     };

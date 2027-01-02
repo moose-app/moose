@@ -23,7 +23,11 @@ const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const ALERT_TS = "1796549775.000001";
 const ASK_TS = "1796549900.000001";
 
-const calls = (...c: [string, Record<string, unknown>, string][]) => fauxAssistantMessage(c.map(([name, args, id]) => fauxToolCall(name, args as never, { id })), { stopReason: "toolUse" });
+const calls = (...c: [string, Record<string, unknown>, string][]) =>
+  fauxAssistantMessage(
+    c.map(([name, args, id]) => fauxToolCall(name, args as never, { id })),
+    { stopReason: "toolUse" },
+  );
 const says = (text: string) => fauxAssistantMessage(fauxText(text));
 
 describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_000 }, () => {
@@ -46,7 +50,10 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
   /** The model: its answer by what it is sent and how often it has answered. It keeps nothing between requests. */
   type Model = (n: number, text: string) => AssistantMessage | Promise<AssistantMessage> | "hang";
   const query = repeatable({
-    name: "o2__SearchSQL", label: "q", description: "Runs a query", parameters: obj({ q: str(), token: opt(str()) }) as never,
+    name: "o2__SearchSQL",
+    label: "q",
+    description: "Runs a query",
+    parameters: obj({ q: str(), token: opt(str()) }) as never,
     execute: async (_id: string, a: { q: string }) => {
       ran.push(a.q);
       await (during.get(a.q) ?? (() => {}))();
@@ -56,9 +63,14 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
   let during = new Map<string, () => unknown>();
   const start = (model: Model, o: Partial<PodOptions> & { tools?: AgentTool<any>[]; slots?: number } = {}) => {
     const p = pod({
-      url, name: `p${pods.length}`, logged: true, runs: "resume", ...o,
+      url,
+      name: `p${pods.length}`,
+      logged: true,
+      runs: "resume",
+      ...o,
       agent: {
-        tools: o.tools ?? [query], ...(o.slots && { concurrency: o.slots }),
+        tools: o.tools ?? [query],
+        ...(o.slots && { concurrency: o.slots }),
         model: (m, context, options) => {
           asked.push(context);
           const reply = model(context.messages.filter((x) => x.role === "assistant").length, transcriptText(context));
@@ -74,7 +86,13 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
   const runs = () => sql(url, "SELECT id, route, phase, state, epoch, resumes, resumable, active_ms::int AS ms, versions, from_seq::int AS from_seq FROM runs ORDER BY created_at");
   const steps = () => sql(url, "SELECT kind, body, data, replay, visibility, run_id FROM session_entries WHERE kind = 'model' ORDER BY seq");
   const stored = async () => (await steps()).map((e) => `${e.body.role}${e.body.call === undefined ? "" : `#${e.body.call}`}`);
-  const metric = (line: string) => Number(renderSessionLogMetrics().find((l) => l.startsWith(`${line} `))!.split(" ").at(-1));
+  const metric = (line: string) =>
+    Number(
+      renderSessionLogMetrics()
+        .find((l) => l.startsWith(`${line} `))!
+        .split(" ")
+        .at(-1),
+    );
   const nth = (n: number, kind = "model") => {
     let count = 0;
     return (e: NewEntry) => e.kind === kind && ++count === n;
@@ -90,7 +108,10 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
   });
   beforeEach(async () => {
     [asked, ran, during] = [[], [], new Map()];
-    await sql(url, "TRUNCATE fake_slack, inbox_events, session_leases, reply_outbox, sessions, session_keys, session_entries, session_merges, session_erasures, run_stops, workspace_jobs, runs, run_prompts CASCADE");
+    await sql(
+      url,
+      "TRUNCATE fake_slack, inbox_events, session_leases, reply_outbox, sessions, session_keys, session_entries, session_merges, session_erasures, run_stops, workspace_jobs, runs, run_prompts CASCADE",
+    );
   });
   afterEach(async () => {
     await Promise.all(pods.splice(0).map((p) => p.stop()));
@@ -114,7 +135,10 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
       await expect.poll(texts, { timeout: 5000 }).toEqual(["the answer"]);
       expect({ n, asked: asked.length }).toEqual({ n, asked: 3 });
       // Of the two that run at once, the one without a result is made again.
-      expect(ran.slice(before).every((q) => q === "b" || q === "a" || !ran.slice(0, before).includes(q)), `${n}: ${ran}`).toBe(true);
+      expect(
+        ran.slice(before).every((q) => q === "b" || q === "a" || !ran.slice(0, before).includes(q)),
+        `${n}: ${ran}`,
+      ).toBe(true);
       expect(ran.length, `${n}: ${ran}`).toBeLessThanOrEqual(3 + (n < 4 ? 2 : 0));
       const [run] = await runs();
       expect(run).toMatchObject(n === 8 ? { state: "done", epoch: 1, resumes: 0 } : { state: "done", epoch: 2, resumes: 1 });
@@ -134,7 +158,10 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     await expect.poll(async () => (await runs()).length).toBe(2);
     await pods.pop()!.stop(50);
     expect((await runs()).map((r) => r.state)).toEqual([expect.stringMatching(/running|queued/), "queued"]);
-    expect(await sql(url, "SELECT state, attempts FROM inbox_events ORDER BY seq")).toEqual([{ state: "queued", attempts: 0 }, { state: "queued", attempts: 0 }]);
+    expect(await sql(url, "SELECT state, attempts FROM inbox_events ORDER BY seq")).toEqual([
+      { state: "queued", attempts: 0 },
+      { state: "queued", attempts: 0 },
+    ]);
     expect(await texts()).toEqual([]);
     start((n, text) => (text.includes("ask two") ? says("answer two") : n === 1 ? says("answer one") : says("asked from the start")));
     await idle();
@@ -151,7 +178,9 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     await expect.poll(() => ran).toEqual(["a"]);
     // Another Pod finds the lease free, as after a long pause of this one.
     const b = start(model);
-    await expect.poll(async () => (await sql(url, "UPDATE session_leases SET expires_at = now() - interval '1 second' WHERE holder = 'p0' RETURNING 1")).length + ran.length, { interval: 20, timeout: 5000 }).toBe(2);
+    await expect
+      .poll(async () => (await sql(url, "UPDATE session_leases SET expires_at = now() - interval '1 second' WHERE holder = 'p0' RETURNING 1")).length + ran.length, { interval: 20, timeout: 5000 })
+      .toBe(2);
     await idle();
     release();
     await new Promise((r) => setTimeout(r, 300));
@@ -180,10 +209,24 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
 
   /** A triage: a query and its output in the first look, two queries in the full run. */
   const out = (summary: string, more = {}) => ({
-    verdict: "real", confidence: "high", urgency: "watch", state: "firing", summary, problem: "a collector restarted [E1]", cause: "memory [E1]", impact: "none", actions: [], evidence: [{ id: "E1", label: "events" }], ...more,
+    verdict: "real",
+    confidence: "high",
+    urgency: "watch",
+    state: "firing",
+    summary,
+    problem: "a collector restarted [E1]",
+    cause: "memory [E1]",
+    impact: "none",
+    actions: [],
+    evidence: [{ id: "E1", label: "events" }],
+    ...more,
   });
   const sqlArgs = (q: string) => ({ request_body: { query: { sql: q, start_time: 1, end_time: 2 } }, stream_name: "t", stream_type: "logs" });
-  const search: AgentTool<any> = repeatable({ ...query, parameters: { type: "object" } as never, execute: async (_id, a: { request_body: { query: { sql: string } } }) => (ran.push(a.request_body.query.sql), { content: [{ type: "text" as const, text: "3 rows" }], details: undefined }) });
+  const search: AgentTool<any> = repeatable({
+    ...query,
+    parameters: { type: "object" } as never,
+    execute: async (_id, a: { request_body: { query: { sql: string } } }) => (ran.push(a.request_body.query.sql), { content: [{ type: "text" as const, text: "3 rows" }], details: undefined }),
+  });
   const triaged: Model = (n, text) => {
     const full = text.includes("in full, as your skill packs describe");
     if (n === 0) return calls(["o2__SearchSQL", sqlArgs(full ? "SELECT full" : "SELECT first"), "c1"]);
@@ -197,13 +240,21 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     let full = 0;
     const a = start(triaged, { state, tools: [search], diesAfter: (e) => e.kind === "model" && ran.includes("SELECT full") && ++full === 1 });
     await a.alert("Ev1", ALERT_TS);
-    await expect.poll(async () => (await runs()).map((r) => [r.phase, r.state]), { timeout: 10_000 }).toEqual([["first_look", "done"], ["full", "running"]]);
+    await expect
+      .poll(async () => (await runs()).map((r) => [r.phase, r.state]), { timeout: 10_000 })
+      .toEqual([
+        ["first_look", "done"],
+        ["full", "running"],
+      ]);
     await expect.poll(stored).toHaveLength(9 - 2 + 1);
     start(triaged, { state, tools: [search] });
     await idle();
     expect(ran).toEqual(["SELECT first", "SELECT full", "SELECT more"]);
     expect(asked).toHaveLength(5);
-    expect((await runs()).map((r) => [r.phase, r.state, r.epoch])).toEqual([["first_look", "done", 1], ["full", "done", 2]]);
+    expect((await runs()).map((r) => [r.phase, r.state, r.epoch])).toEqual([
+      ["first_look", "done", 1],
+      ["full", "done", 2],
+    ]);
     const posts = await sql(url, "SELECT blocks::text AS blocks FROM fake_slack ORDER BY seq");
     expect(posts).toHaveLength(1);
     expect(posts[0]!.blocks).toContain("summary from full");
@@ -216,14 +267,22 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     // The first look has five messages.
     const a = start(triaged, { state, tools: [search], diesAfter: nth(7) });
     await a.alert("Ev1", ALERT_TS);
-    await expect.poll(async () => (await runs()).map((r) => [r.phase, r.state]), { timeout: 10_000 }).toEqual([["first_look", "done"], ["full", "running"]]);
+    await expect
+      .poll(async () => (await runs()).map((r) => [r.phase, r.state]), { timeout: 10_000 })
+      .toEqual([
+        ["first_look", "done"],
+        ["full", "running"],
+      ]);
     await expect.poll(stored).toHaveLength(7);
     // As a version that asked for a "gist" had written them.
     await sql(url, `UPDATE run_prompts SET body = replace(body::text, '"summary"', '"gist"')::json`);
     const restarted = metric('moose_runs_resumed_total{outcome="restarted"}');
     start(triaged, { state, tools: [search] });
     await idle();
-    expect((await runs()).map((r) => [r.phase, r.state, r.epoch, r.resumes])).toEqual([["first_look", "done", 2, 0], ["full", "done", 2, 0]]);
+    expect((await runs()).map((r) => [r.phase, r.state, r.epoch, r.resumes])).toEqual([
+      ["first_look", "done", 2, 0],
+      ["full", "done", 2, 0],
+    ]);
     expect(metric('moose_runs_resumed_total{outcome="restarted"}')).toBe(restarted + 2);
     expect(ran).toEqual(["SELECT first", "SELECT first", "SELECT full", "SELECT more"]);
   });
@@ -238,7 +297,10 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     expect((await runs())[0]).toMatchObject({ state: "cancelled" });
   });
 
-  it.each([["cancels", undefined, "cancelled"], ["has start again", new Date(0), "queued"]] as const)("forgets the exact copies of a run that a deletion %s, also when its messages are in another session", async (_name, askedAt, state) => {
+  it.each([
+    ["cancels", undefined, "cancelled"],
+    ["has start again", new Date(0), "queued"],
+  ] as const)("forgets the exact copies of a run that a deletion %s, also when its messages are in another session", async (_name, askedAt, state) => {
     const p = start(() => "hang");
     await p.alert("Ev1", ALERT_TS);
     await expect.poll(stored, { timeout: 10_000 }).toHaveLength(1);
@@ -250,7 +312,9 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     await step.connect();
     await step.query("BEGIN");
     await step.query("UPDATE runs SET active_ms = 1");
-    await step.query("INSERT INTO session_entries (session_id, kind, body, visibility, run_id, data, replay) SELECT session_id, kind, body, visibility, run_id, data, '{}' FROM session_entries WHERE kind = 'model'");
+    await step.query(
+      "INSERT INTO session_entries (session_id, kind, body, visibility, run_id, data, replay) SELECT session_id, kind, body, visibility, run_id, data, '{}' FROM session_entries WHERE kind = 'model'",
+    );
     const erased = p.db.transaction((tx) => p.sessionLog.erase(tx, { sessionId: other, actor: "slack:U1", may: () => true, mayStop: () => true, event: "delete", ...(askedAt && { askedAt }) }));
     await expect.poll(async () => (await sql(url, "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")).length).toBe(1);
     await step.query("COMMIT");
@@ -285,7 +349,10 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     expect(said).toHaveLength(2);
     expect(said).toEqual(expect.arrayContaining([expect.stringContaining("content was deleted after you asked"), "answer two"]));
     expect(ran).toEqual(["a", "a", "a"]);
-    expect(await sql(url, "SELECT state, resumes FROM runs ORDER BY asked_at")).toEqual([{ state: "cancelled", resumes: 0 }, { state: "done", resumes: 0 }]);
+    expect(await sql(url, "SELECT state, resumes FROM runs ORDER BY asked_at")).toEqual([
+      { state: "cancelled", resumes: 0 },
+      { state: "done", resumes: 0 },
+    ]);
     // Asked from the start: what the first try read is gone.
     expect(asked.map((c) => c.messages.filter((m) => m.role !== "system").length)).toEqual([1, 1, 1, 3]);
     expect(await stored()).toEqual(["user", "assistant", "toolResult#0", "assistant"]);
@@ -401,13 +468,21 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
       const p = start(() => "hang");
       await p.mention("Ev1", ASK_TS, "ask one");
       await expect.poll(() => asked.length).toBe(1);
-      await sql(url, `INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec, flow_id, asked_by)
-        SELECT k, s.session_id, CASE k WHEN 'its' THEN 'code' ELSE 'review' END, '{}', CASE k WHEN 'its' THEN r.flow_id ELSE gen_random_uuid() END, CASE k WHEN 'its' THEN 'U7' ELSE 'U8' END FROM runs r, session_keys s, unnest(ARRAY['its', 'other']) k WHERE s.key = $1`, [`slack:T1:C1:${ASK_TS}`]);
+      await sql(
+        url,
+        `INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec, flow_id, asked_by)
+        SELECT k, s.session_id, CASE k WHEN 'its' THEN 'code' ELSE 'review' END, '{}', CASE k WHEN 'its' THEN r.flow_id ELSE gen_random_uuid() END, CASE k WHEN 'its' THEN 'U7' ELSE 'U8' END FROM runs r, session_keys s, unnest(ARRAY['its', 'other']) k WHERE s.key = $1`,
+        [`slack:T1:C1:${ASK_TS}`],
+      );
       await say(p, "U7", "cancel");
       await idle();
-      expect(await sql(url, "SELECT idempotency_key AS key, state FROM workspace_jobs ORDER BY 1")).toEqual([{ key: "its", state: "cancelled" }, { key: "other", state: "queued" }]);
+      expect(await sql(url, "SELECT idempotency_key AS key, state FROM workspace_jobs ORDER BY 1")).toEqual([
+        { key: "its", state: "cancelled" },
+        { key: "other", state: "queued" },
+      ]);
       const [stop] = await sql(url, "SELECT flow_id, asked_at FROM run_stops");
-      const why = (ms: number) => inFlow({ flowId: stop!.flow_id }, () => p.db.transaction((tx) => p.sessionLog.withdrawn(tx, { keys: [`slack:T1:C1:${ASK_TS}`], at: new Date(stop!.asked_at.getTime() + ms).toISOString() })));
+      const why = (ms: number) =>
+        inFlow({ flowId: stop!.flow_id }, () => p.db.transaction((tx) => p.sessionLog.withdrawn(tx, { keys: [`slack:T1:C1:${ASK_TS}`], at: new Date(stop!.asked_at.getTime() + ms).toISOString() })));
       expect([await why(-1000), await why(1000)]).toEqual(["cancelled", undefined]);
     });
 
@@ -446,7 +521,10 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
       await p.mention("Ev1", ASK_TS, "ask one");
       await expect.poll(() => asked.length).toBe(1);
       for (const [i, text] of ["a \u0000 b", "half of \ud83d"].entries()) {
-        await sql(url, "INSERT INTO inbox_events (source, dedupe_key, session_id, kind, payload, flow_id) VALUES ('other', $1, $1, 'of.another.version', $2, gen_random_uuid())", [`o${i}`, JSON.stringify({ text, asked: { keys: ["slack:T1:C9:1.1"], by: "U9" } })]);
+        await sql(url, "INSERT INTO inbox_events (source, dedupe_key, session_id, kind, payload, flow_id) VALUES ('other', $1, $1, 'of.another.version', $2, gen_random_uuid())", [
+          `o${i}`,
+          JSON.stringify({ text, asked: { keys: ["slack:T1:C9:1.1"], by: "U9" } }),
+        ]);
       }
       await say(p, "U7", "cancel");
       await expect.poll(states).toEqual(["cancelled"]);
@@ -457,9 +535,12 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
 
     it("ends an event whose work a stop cut short, whatever it was doing", async () => {
       const p = start(() => says("unused"));
-      const handled = p.durable.handler(async () => {
-        throw new Withdrawn("cancelled");
-      }, async () => {});
+      const handled = p.durable.handler(
+        async () => {
+          throw new Withdrawn("cancelled");
+        },
+        async () => {},
+      );
       const event = { id: "0b8f5c1e-0000-4000-8000-000000000001", source: "slack", dedupeKey: "x", sessionId: "s", kind: "k", payload: { team: "T1" }, attempts: 1, createdAt: new Date() };
       const batch = { sessionId: "s", events: [event], signal: new AbortController().signal, write: (fn: never) => p.db.transaction(fn), complete: async () => {} };
       await expect(handled.run(batch as never)).resolves.toBeTypeOf("function");
@@ -471,12 +552,26 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
       const flowId = randomUUID();
       await p.db.transaction((tx) => new PgSessions().resolve(tx, key));
       const told = async (wrote: boolean) => {
-        const handled = p.durable.handler(async () => {
-          if (wrote) inboxRun.getStore()!.wrote = true;
-          await p.durable.notifier({} as never).reply({ kind: "slack", channel: "C1", threadTs: ASK_TS }, `wrote: ${String(wrote)}`);
-        }, async () => {});
-        const event = { id: randomUUID(), source: "slack", dedupeKey: `w${String(wrote)}`, sessionId: "s", kind: "k", payload: { team: "T1", asked: { keys: [key], by: "U7" } }, attempts: 1, createdAt: new Date(Date.now() - 60_000) };
-        await inFlow({ flowId }, () => handled.run({ sessionId: "s", events: [event], signal: new AbortController().signal, write: (fn: never) => p.db.transaction(fn), complete: async () => {} } as never));
+        const handled = p.durable.handler(
+          async () => {
+            if (wrote) inboxRun.getStore()!.wrote = true;
+            await p.durable.notifier({} as never).reply({ kind: "slack", channel: "C1", threadTs: ASK_TS }, `wrote: ${String(wrote)}`);
+          },
+          async () => {},
+        );
+        const event = {
+          id: randomUUID(),
+          source: "slack",
+          dedupeKey: `w${String(wrote)}`,
+          sessionId: "s",
+          kind: "k",
+          payload: { team: "T1", asked: { keys: [key], by: "U7" } },
+          attempts: 1,
+          createdAt: new Date(Date.now() - 60_000),
+        };
+        await inFlow({ flowId }, () =>
+          handled.run({ sessionId: "s", events: [event], signal: new AbortController().signal, write: (fn: never) => p.db.transaction(fn), complete: async () => {} } as never),
+        );
       };
       await sql(url, "INSERT INTO run_stops (flow_id, event, session_id, stopped_by) VALUES ($1, 'c', gen_random_uuid(), 'slack:U7')", [flowId]);
       await told(false);
@@ -547,7 +642,9 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     const keys = [ASK_TS, "1796549900.000002"].map((ts) => `slack:T1:C1:${ts}`) as [string, string];
     let merged = "";
     const p = start(course);
-    during.set("b", () => p.db.transaction(async (tx) => void (merged = (await s.merge(tx, { from: (await s.find(tx, keys[0]))!, into: (await s.resolve(tx, keys[1])).sessionId, confirmedBy: "U1" })).mergeId)));
+    during.set("b", () =>
+      p.db.transaction(async (tx) => void (merged = (await s.merge(tx, { from: (await s.find(tx, keys[0]))!, into: (await s.resolve(tx, keys[1])).sessionId, confirmedBy: "U1" })).mergeId)),
+    );
     during.set("c", () => p.db.transaction((tx) => s.unmerge(tx, { mergeId: merged, actor: "U1" })));
     await p.mention("Ev1", ASK_TS, "ask why");
     await idle();
@@ -559,17 +656,31 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
 
   it("keeps no secret of what a run was sent, and the exact copy no longer than the run", async () => {
     const secret = "hunter2hunter2";
-    const tool: AgentTool<any> = repeatable({ ...query, execute: async (_id, a: { q: string }) => {
-      if (a.q === "b") throw new Error(`refused: password=${secret}`);
-      return { content: [{ type: "text" as const, text: `password=${secret}` }], details: { [KEPT]: { token: secret } } };
-    } });
+    const tool: AgentTool<any> = repeatable({
+      ...query,
+      execute: async (_id, a: { q: string }) => {
+        if (a.q === "b") throw new Error(`refused: password=${secret}`);
+        return { content: [{ type: "text" as const, text: `password=${secret}` }], details: { [KEPT]: { token: secret } } };
+      },
+    });
     let waiting!: () => void;
     const wait = new Promise<void>((r) => (waiting = r));
-    const p = start(async (n) => {
-      if (n === 0) return fauxAssistantMessage([{ type: "thinking", thinking: `the token: ${secret}`, thinkingSignature: "reasoning_content" }, fauxToolCall("o2__SearchSQL", { q: "a", token: secret } as never, { id: "c1" }), fauxToolCall("o2__SearchSQL", { q: "b" } as never, { id: "c2" })], { stopReason: "toolUse" });
-      await wait;
-      return says("the answer");
-    }, { tools: [tool] });
+    const p = start(
+      async (n) => {
+        if (n === 0)
+          return fauxAssistantMessage(
+            [
+              { type: "thinking", thinking: `the token: ${secret}`, thinkingSignature: "reasoning_content" },
+              fauxToolCall("o2__SearchSQL", { q: "a", token: secret } as never, { id: "c1" }),
+              fauxToolCall("o2__SearchSQL", { q: "b" } as never, { id: "c2" }),
+            ],
+            { stopReason: "toolUse" },
+          );
+        await wait;
+        return says("the answer");
+      },
+      { tools: [tool] },
+    );
     await p.mention("Ev1", ASK_TS, `ask why password=${secret} fails`);
     await expect.poll(stored).toHaveLength(4);
     const all = await steps();
@@ -599,13 +710,16 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     await p.db.transaction((tx) => runRecords.purge(tx));
     expect((await steps())[0]!.replay).toBeNull();
     expect((await runs())[0]!.state).toBe("failed");
-    expect((await sql(url, "SELECT hash = 'old' AS old FROM run_prompts"))).toEqual([{ old: false }]);
+    expect(await sql(url, "SELECT hash = 'old' AS old FROM run_prompts")).toEqual([{ old: false }]);
   });
 
   it("starts again when its event was given up and somebody tries again", async () => {
-    const p = start(() => {
-      throw new Error("never asked");
-    }, { diesAfter: nth(1) });
+    const p = start(
+      () => {
+        throw new Error("never asked");
+      },
+      { diesAfter: nth(1) },
+    );
     await p.mention("Ev1", ASK_TS, "ask why");
     await expect.poll(stored).toHaveLength(1);
     await sql(url, "UPDATE inbox_events SET attempts = 4");
@@ -640,7 +754,10 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
     start(() => says("never asked"), { runs: mode, allowedUsers: ["U1"] });
     await idle();
     expect(asked).toHaveLength(1);
-    expect(await sql(url, "SELECT state, ended_at FROM runs")).toEqual([{ state: "cancelled", ended_at: expect.any(Date) }, { state: "cancelled", ended_at: expect.any(Date) }]);
+    expect(await sql(url, "SELECT state, ended_at FROM runs")).toEqual([
+      { state: "cancelled", ended_at: expect.any(Date) },
+      { state: "cancelled", ended_at: expect.any(Date) },
+    ]);
   });
 
   it("starts again when the key is another by then, and still answers once", async () => {
@@ -657,7 +774,10 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
   });
 
   it("starts again without a message that is too large to store", async () => {
-    const big: AgentTool<any> = repeatable({ ...query, execute: async (_id, a: { q: string }) => (ran.push(a.q), { content: [{ type: "text" as const, text: "x ".repeat(200_000) }], details: undefined }) });
+    const big: AgentTool<any> = repeatable({
+      ...query,
+      execute: async (_id, a: { q: string }) => (ran.push(a.q), { content: [{ type: "text" as const, text: "x ".repeat(200_000) }], details: undefined }),
+    });
     const model: Model = (n) => (n === 0 ? calls(["o2__SearchSQL", { q: "a" }, "c1"]) : says("the answer"));
     const a = start(model, { tools: [big], diesAfter: nth(3) });
     await a.mention("Ev1", ASK_TS, "ask why");

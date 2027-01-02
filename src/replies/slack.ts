@@ -34,7 +34,15 @@ interface Page {
 /** What delivery needs of Slack's Web API. Its client must not retry or wait out a rate limit on its own. */
 export interface ReplySlackApi {
   chat: {
-    postMessage(a: { channel: string; thread_ts?: string; text: string; blocks?: unknown[]; metadata: { event_type: string; event_payload: Record<string, unknown> & { key: string } }; unfurl_links: false; unfurl_media: false }): Promise<{ ts?: string }>;
+    postMessage(a: {
+      channel: string;
+      thread_ts?: string;
+      text: string;
+      blocks?: unknown[];
+      metadata: { event_type: string; event_payload: Record<string, unknown> & { key: string } };
+      unfurl_links: false;
+      unfurl_media: false;
+    }): Promise<{ ts?: string }>;
     getPermalink(a: { channel: string; message_ts: string }): Promise<{ permalink?: string }>;
   };
   conversations: {

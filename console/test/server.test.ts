@@ -11,7 +11,12 @@ import { loadConfig } from "../server/config.js";
 const KEY = "k".repeat(40);
 const TASK = "00000000-0000-4000-8000-000000000001";
 const web = mkdtempSync(join(tmpdir(), "console-web-"));
-for (const [name, body] of [["index.html", "<title>index</title>"], ["app.js", "js"], ["app.css", "css"]]) writeFileSync(join(web, name!), body!);
+for (const [name, body] of [
+  ["index.html", "<title>index</title>"],
+  ["app.js", "js"],
+  ["app.css", "css"],
+])
+  writeFileSync(join(web, name!), body!);
 
 const servers: Server[] = [];
 async function listen(server: Server): Promise<string> {
@@ -69,18 +74,26 @@ async function console_(over: Record<string, string> = {}): Promise<string> {
 
 let api = "";
 beforeAll(async () => {
-  idp = await listen(createServer(async (req, res) => {
-    const path = new URL(req.url!, idp).pathname;
-    if (path === "/.well-known/openid-configuration") return reply(res, 200, { issuer: idp, authorization_endpoint: `${idp}/authorize`, token_endpoint: `${idp}/token`, jwks_uri: `${idp}/jwks` });
-    if (path === "/jwks") return reply(res, 200, { keys: [{ ...(await exportJWK(signing.publicKey)), kid: "1", alg: "RS256" }] });
-    const token = await new SignJWT({ email: "ann@example.com", email_verified: true, nonce, ...claims })
-      .setProtectedHeader({ alg: "RS256", kid: "1" }).setIssuer((claims.iss as string) ?? idp).setAudience((claims.aud as string) ?? "console").setExpirationTime("5m").sign(signer);
-    reply(res, 200, { id_token: token });
-  }));
-  api = await listen(createServer(async (req, res) => {
-    apiCalls.push({ method: req.method!, url: req.url!, headers: req.headers, body: await body(req) });
-    reply(res, apiStatus, apiStatus === 200 ? { tasks: [] } : { detail: { code: "x", message: "x" } });
-  }));
+  idp = await listen(
+    createServer(async (req, res) => {
+      const path = new URL(req.url!, idp).pathname;
+      if (path === "/.well-known/openid-configuration") return reply(res, 200, { issuer: idp, authorization_endpoint: `${idp}/authorize`, token_endpoint: `${idp}/token`, jwks_uri: `${idp}/jwks` });
+      if (path === "/jwks") return reply(res, 200, { keys: [{ ...(await exportJWK(signing.publicKey)), kid: "1", alg: "RS256" }] });
+      const token = await new SignJWT({ email: "ann@example.com", email_verified: true, nonce, ...claims })
+        .setProtectedHeader({ alg: "RS256", kid: "1" })
+        .setIssuer((claims.iss as string) ?? idp)
+        .setAudience((claims.aud as string) ?? "console")
+        .setExpirationTime("5m")
+        .sign(signer);
+      reply(res, 200, { id_token: token });
+    }),
+  );
+  api = await listen(
+    createServer(async (req, res) => {
+      apiCalls.push({ method: req.method!, url: req.url!, headers: req.headers, body: await body(req) });
+      reply(res, apiStatus, apiStatus === 200 ? { tasks: [] } : { detail: { code: "x", message: "x" } });
+    }),
+  );
   app = await console_();
 });
 beforeEach(() => {
@@ -96,7 +109,11 @@ afterAll(() => {
 
 const get = (url: string, cookie = "", init: RequestInit = {}) => fetch(url, { redirect: "manual", ...init, headers: { cookie, ...(init.headers as Record<string, string>) } });
 /** The cookie whose name starts with `prefix` and that the answer sets, not clears. */
-const cookieOf = (res: Response, prefix: string) => res.headers.getSetCookie().map((c) => c.split(";")[0]!).find((c) => c.startsWith(prefix) && !c.endsWith("=")) ?? "";
+const cookieOf = (res: Response, prefix: string) =>
+  res.headers
+    .getSetCookie()
+    .map((c) => c.split(";")[0]!)
+    .find((c) => c.startsWith(prefix) && !c.endsWith("=")) ?? "";
 
 async function signIn(base = app, next = "/") {
   const started = await get(`${base}/auth/login?next=${encodeURIComponent(next)}`);
@@ -125,7 +142,8 @@ describe("sign-in", () => {
     const { res, session } = await signIn(app, "/runners");
     expect([res.status, res.headers.get("location")]).toEqual([302, "/runners"]);
     expect((await get(`${app}/runners`, session)).status).toBe(200);
-    for (const next of ["//evil.example", "/\\evil.example", "https://evil.example", "/\t/evil.example", "/.//evil.example", "/\n\\evil.example"]) expect((await signIn(app, next)).res.headers.get("location")).toBe("/");
+    for (const next of ["//evil.example", "/\\evil.example", "https://evil.example", "/\t/evil.example", "/.//evil.example", "/\n\\evil.example"])
+      expect((await signIn(app, next)).res.headers.get("location")).toBe("/");
   });
 
   it("takes no login cookie for a session, and no session cookie that was altered", async () => {
@@ -267,7 +285,15 @@ describe("forwarding", () => {
     const base = await console_({ CONSOLE_NOTES: "true" });
     const { session } = await signIn(base);
     const origin = base;
-    for (const [method, path] of [["POST", `/api/v1/tasks/${TASK}/cancel`], ["POST", `/api/v1/tasks/${TASK}/retry`], ["GET", "/api/v1/stream"], ["GET", "/api/v1/write-controls"], ["DELETE", `/api/v1/tasks/${TASK}`], ["GET", "/api/v1/tasks/%2e%2e/write-controls"], ["GET", "/internal/v1/runs"]]) {
+    for (const [method, path] of [
+      ["POST", `/api/v1/tasks/${TASK}/cancel`],
+      ["POST", `/api/v1/tasks/${TASK}/retry`],
+      ["GET", "/api/v1/stream"],
+      ["GET", "/api/v1/write-controls"],
+      ["DELETE", `/api/v1/tasks/${TASK}`],
+      ["GET", "/api/v1/tasks/%2e%2e/write-controls"],
+      ["GET", "/internal/v1/runs"],
+    ]) {
       const res = await get(base + path, session, { method, headers: { origin } });
       expect(res.status, `${method} ${path}`).toBe(404);
     }
@@ -321,7 +347,9 @@ describe("port-forward mode", () => {
   /** fetch cannot set Host. */
   const asHost = (port: number, host: string, path: string) =>
     new Promise<number>((resolve, reject) => {
-      request({ host: "127.0.0.1", port, path, headers: { host } }, (res) => (res.resume(), resolve(res.statusCode!))).on("error", reject).end();
+      request({ host: "127.0.0.1", port, path, headers: { host } }, (res) => (res.resume(), resolve(res.statusCode!)))
+        .on("error", reject)
+        .end();
     });
 
   it("listens on loopback only", async () => {

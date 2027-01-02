@@ -70,10 +70,13 @@ export async function fireDueTimers(o: FireOptions, stopped: () => boolean = () 
       after = await o.db.transaction(async (tx) => {
         [taken] = await o.timers.fire(tx, 1, { purposes, except: failed });
         const t = taken;
-        return t && inFlow(t, () => handlerOf(o.handlers, t.purpose)!(tx, t)).catch((err: unknown) => {
-          threw = true;
-          throw err;
-        });
+        return (
+          t &&
+          inFlow(t, () => handlerOf(o.handlers, t.purpose)!(tx, t)).catch((err: unknown) => {
+            threw = true;
+            throw err;
+          })
+        );
       });
     } catch (err) {
       // No timer: the database did not answer.

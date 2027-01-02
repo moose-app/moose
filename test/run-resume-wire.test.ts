@@ -22,7 +22,8 @@ describe("the request after a lost Pod", () => {
   let server: http.Server;
   let requests: string[] = [];
   let script: string[] = [];
-  const chunk = (delta: object, finish: string | null = null) => `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+  const chunk = (delta: object, finish: string | null = null) =>
+    `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
   const call = (n: number, ...q: string[]) =>
     chunk({ role: "assistant", reasoning_content: `the token: expired${n}expired`, thinking_blocks: [{ type: "thinking", thinking: `the token: expired${n}expired`, index: 0 }] }) +
     chunk({ thinking_blocks: [{ type: "thinking", thinking: "", signature: `sig-${n}`, index: 0 }] }) +
@@ -52,7 +53,14 @@ describe("the request after a lost Pod", () => {
       const { data, replay } = JSON.parse(JSON.stringify(columnsOf(step))) as { data: Step["message"]; replay?: { message?: Step["message"]; thinking?: Step["thinking"] } };
       if (o.begin) this.system = JSON.parse(JSON.stringify(o.begin.system)) as Transcript["system"];
       const id = String(this.steps.length + 1);
-      this.steps.push({ id, message: replay?.message ?? data, turn: step.turn, ...(step.call !== undefined && { call: step.call }), ...(step.last && { last: step.last }), ...(replay?.thinking && { thinking: replay.thinking }) });
+      this.steps.push({
+        id,
+        message: replay?.message ?? data,
+        turn: step.turn,
+        ...(step.call !== undefined && { call: step.call }),
+        ...(step.last && { last: step.last }),
+        ...(replay?.thinking && { thinking: replay.thinking }),
+      });
       return id;
     }
     async restart() {}
@@ -61,14 +69,34 @@ describe("the request after a lost Pod", () => {
   async function run(journal: Log, replies: string[], version = 1) {
     script = replies;
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
-    const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", LLM_API_KEY: "k" }, () => `llm:\n  baseUrl: ${url}\n  models: { m: { id: claude, reasoning: true } }\n  chains:\n${["agent", "job", "gate", "summary"].map((c) => `    ${c}: [{ model: m, effort: high }]`).join("\n")}\n`);
+    const cfg = loadConfig(
+      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", LLM_API_KEY: "k" },
+      () =>
+        `llm:\n  baseUrl: ${url}\n  models: { m: { id: claude, reasoning: true } }\n  chains:\n${["agent", "job", "gate", "summary"].map((c) => `    ${c}: [{ model: m, effort: high }]`).join("\n")}\n`,
+    );
     const tool: AgentTool<any> = repeatable({
-      name: "q", label: "q", description: version === 1 ? "Runs a query" : "Runs a query, better", parameters: obj({ zsql: str(), a: str() }) as never,
+      name: "q",
+      label: "q",
+      description: version === 1 ? "Runs a query" : "Runs a query, better",
+      parameters: obj({ zsql: str(), a: str() }) as never,
       execute: async (_id, a: { zsql: string }) => ({ content: [{ type: "text", text: `rows of ${a.zsql}, password=hunter2hunter2` }], details: undefined }),
     });
     const extra = version === 1 ? [] : [repeatable({ ...tool, name: "newer" })];
-    const runner = new PiAgentRunner({ jobOnly: [], llmModels: createLlmModels(cfg), index: new SkillPackIndex(new Map()), botName: version === 1 ? "moose" : "renamed", entries: {}, firstTokenTimeoutMs: 5000, maxRetries: 0, charsPerToken: 4, tools: [tool, ...extra] });
-    await runner.run({ source: "slack", sessionId: "s", question: "why does password=hunter2hunter2 fail?" }, { runId: "r", signal: new AbortController().signal, budget: { maxSteps: 9, softDeadline: Number.MAX_SAFE_INTEGER, maxInputTokens: 1e6 }, observer: {}, journal, startedAt: Date.now() });
+    const runner = new PiAgentRunner({
+      jobOnly: [],
+      llmModels: createLlmModels(cfg),
+      index: new SkillPackIndex(new Map()),
+      botName: version === 1 ? "moose" : "renamed",
+      entries: {},
+      firstTokenTimeoutMs: 5000,
+      maxRetries: 0,
+      charsPerToken: 4,
+      tools: [tool, ...extra],
+    });
+    await runner.run(
+      { source: "slack", sessionId: "s", question: "why does password=hunter2hunter2 fail?" },
+      { runId: "r", signal: new AbortController().signal, budget: { maxSteps: 9, softDeadline: Number.MAX_SAFE_INTEGER, maxInputTokens: 1e6 }, observer: {}, journal, startedAt: Date.now() },
+    );
     return requests.splice(0);
   }
 

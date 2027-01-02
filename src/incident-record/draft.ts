@@ -59,7 +59,11 @@ export const emptySections = (): Record<Section, Item[]> => ({ impact: [], timel
 const URLS = /\bhttps?:\/\/\S+/gi;
 const CITES = /[[(（]\s*[ME]\d{1,4}(?:\s*[,，、;；]\s*[ME]\d{1,4})*\s*[\])）]/g;
 export const clean = (text: string, max = MAX_TEXT) =>
-  redact(text.replaceAll("\0", "")).text.replace(/\s+/g, " ").trim().slice(0, max).replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
+  redact(text.replaceAll("\0", ""))
+    .text.replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max)
+    .replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
 /** A model's text: no links or citations of its own. */
 const modelText = (text: string) => clean(text.replace(URLS, "").replace(CITES, ""));
 
@@ -135,7 +139,10 @@ interface Markup {
 }
 
 const slackEsc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const xml = (s: string) => slackEsc(s).replace(/"/g, "&quot;").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "");
+const xml = (s: string) =>
+  slackEsc(s)
+    .replace(/"/g, "&quot;")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "");
 const SLACK: Markup = { esc: slackEsc, link: (url, label) => `<${url.replaceAll("|", "%7C").replaceAll(">", "%3E")}|${label}>` };
 const HTML: Markup = { esc: xml, link: (url, label) => `<a href="${xml(url)}">[${label}]</a>` };
 const MARKDOWN: Markup = { esc: (s) => s, link: (url, label) => `[${label}](${url.replaceAll(")", "%29")})` };
@@ -149,8 +156,7 @@ function statement(m: Markup, doc: Doc, section: Section, i: Item, name: (user: 
   return `${when ? `${when} · ` : ""}${m.esc(i.text)} ${cites.join(" ")}${i.by ? ` (written by ${m.esc(name(i.by))})` : ""}`;
 }
 
-const causeHeading = (doc: Doc, name: (user: string) => string) =>
-  doc.causeConfirmedBy ? `${HEADINGS.cause} (confirmed by ${name(doc.causeConfirmedBy)})` : `${HEADINGS.cause} (to be confirmed)`;
+const causeHeading = (doc: Doc, name: (user: string) => string) => (doc.causeConfirmedBy ? `${HEADINGS.cause} (confirmed by ${name(doc.causeConfirmedBy)})` : `${HEADINGS.cause} (to be confirmed)`);
 const headingOf = (doc: Doc, s: Section, name: (user: string) => string) => (s === "cause" ? causeHeading(doc, name) : HEADINGS[s]);
 const EMPTY: Partial<Record<Section, string>> = { cause: "To be confirmed: the evidence shows none." };
 
@@ -163,7 +169,7 @@ export function slackLines(doc: Doc): string[] {
       `*${headingOf(doc, s, name)}*`,
       ...(doc.sections[s].length
         ? // The author is added here: escaping would break the mention.
-        doc.sections[s].map((i, n) => `${n + 1}. ${statement(SLACK, doc, s, { text: i.text, cites: i.cites }, name)}${i.by ? ` (written by ${name(i.by)})` : ""}`)
+          doc.sections[s].map((i, n) => `${n + 1}. ${statement(SLACK, doc, s, { text: i.text, cites: i.cites }, name)}${i.by ? ` (written by ${name(i.by)})` : ""}`)
         : [`_${EMPTY[s] ?? "Nothing in the evidence."}_`]),
     ]),
     ...(doc.hidden ? [`:lock: ${doc.hidden} thread(s) of this session are not in a public channel. Nothing from them is in this draft.`] : []),

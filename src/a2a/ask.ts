@@ -114,7 +114,13 @@ export function createAskAgent(o: AskOptions): PeerConsult {
       }
       if (s.state === "working" && now() >= deadline) {
         const deadlineAt = started + cfg.timeoutSec * 1000;
-        if (o.later && cfg.lateAnswers && place.thread && now() < deadlineAt && (await o.later({ agent: agent.name, taskId: at.taskId, thread: place.thread, lang: place.lang, deadlineAt: new Date(deadlineAt) }))) {
+        if (
+          o.later &&
+          cfg.lateAnswers &&
+          place.thread &&
+          now() < deadlineAt &&
+          (await o.later({ agent: agent.name, taskId: at.taskId, thread: place.thread, lang: place.lang, deadlineAt: new Date(deadlineAt) }))
+        ) {
           return { state: "late", ...at };
         }
         void client.cancel(at.taskId);
@@ -192,10 +198,27 @@ export function createAskAgent(o: AskOptions): PeerConsult {
               const on = goesOn ? { ...(r.contextId && { contextId: r.contextId }), ...(r.state === "input_required" && { taskId: r.taskId }) } : {};
               contexts.set(name, on);
               // What the model saw is of no use after a lost Pod: the call is asked again, so only what makes it the same call is kept.
-              const kept: Json = { agent: name, question: question.trim().replace(/\s+/g, " "), ...(on.contextId !== undefined && { contextId: on.contextId }), ...(on.taskId !== undefined && { taskId: on.taskId }) };
+              const kept: Json = {
+                agent: name,
+                question: question.trim().replace(/\s+/g, " "),
+                ...(on.contextId !== undefined && { contextId: on.contextId }),
+                ...(on.taskId !== undefined && { taskId: on.taskId }),
+              };
               const answer = r.state === "completed" ? capText(cleanPeerText(r.text), MAX_ANSWER_CHARS) : undefined;
               const endMs = now();
-              recordPeerTask({ peer: name, skill: "ask", taskId: r.taskId ?? spanId, state: r.state, attempts: 1, startMs: started, endMs, submit, captureContent: o.captureContent, question, ...(answer !== undefined && { answer }) });
+              recordPeerTask({
+                peer: name,
+                skill: "ask",
+                taskId: r.taskId ?? spanId,
+                state: r.state,
+                attempts: 1,
+                startMs: started,
+                endMs,
+                submit,
+                captureContent: o.captureContent,
+                question,
+                ...(answer !== undefined && { answer }),
+              });
               o.count(name, r.state);
               o.log[r.state === "completed" || r.state === "input_required" || r.state === "late" ? "info" : "warn"]({ agent: name, state: r.state, durationMs: endMs - started }, "a2a task ended");
 
@@ -219,11 +242,17 @@ export function createAskAgent(o: AskOptions): PeerConsult {
                     kept,
                   );
                 case "late":
-                  return reply(`${cfg.displayName} is still working on it. When it is done you will be given its answer and go on with this request in the thread: say now what you have, tell the user that more follows, and do not ask again.`, kept);
+                  return reply(
+                    `${cfg.displayName} is still working on it. When it is done you will be given its answer and go on with this request in the thread: say now what you have, tell the user that more follows, and do not ask again.`,
+                    kept,
+                  );
                 default: {
                   if (r.state !== "failed") return fail(`No answer from ${cfg.displayName}: ${r.state === "timeout" ? "timed out" : "canceled"}. Report it as a blind spot; don't wait for it.`, kept);
                   // The reason may be the agent's own words.
-                  return fail(`No answer from ${cfg.displayName}. Report it as a blind spot; don't wait for it. The reason:\n${fencePeerAnswer(name, "ask", capText(cleanPeerText(r.reason), 500))}`, kept);
+                  return fail(
+                    `No answer from ${cfg.displayName}. Report it as a blind spot; don't wait for it. The reason:\n${fencePeerAnswer(name, "ask", capText(cleanPeerText(r.reason), 500))}`,
+                    kept,
+                  );
                 }
               }
             },

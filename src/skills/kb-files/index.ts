@@ -67,10 +67,7 @@ export function createKbFiles(): CodeSkill {
       const files = sharedFiles(await ctx.slack.thread(channel, root));
       if (!files.length) return reply("I don't see any files in this message or thread.");
 
-      const [recordedBy, threadLink] = await Promise.all([
-        ctx.slack.userName(task.actor.id),
-        task.thread ? ctx.slack.permalink(channel, task.thread.ts) : undefined,
-      ]);
+      const [recordedBy, threadLink] = await Promise.all([ctx.slack.userName(task.actor.id), task.thread ? ctx.slack.permalink(channel, task.thread.ts) : undefined]);
       const result = await collectFiles(files, ctx, {
         channelName: check.info.name,
         isPrivate: check.isPrivate,
@@ -94,14 +91,14 @@ export function createKbFiles(): CodeSkill {
               ...describeCollected(result),
               check.isPrivate ? ":lock: _These files are from a private channel. They are visible to everyone who can search the knowledge base. Use Undo if that is not what you want._" : "",
               `Ask about them: \`@${ctx.botName} what does <file> say about ...?\``,
-            ].filter(Boolean).join("\n"),
+            ]
+              .filter(Boolean)
+              .join("\n"),
           },
         },
         {
           type: "actions",
-          elements: [
-            { type: "button", action_id: `${NAME}:undo`, value: undoValue(ids), text: { type: "plain_text", text: "Undo" }, style: "danger" },
-          ],
+          elements: [{ type: "button", action_id: `${NAME}:undo`, value: undoValue(ids), text: { type: "plain_text", text: "Undo" }, style: "danger" }],
         },
       ]);
     },

@@ -61,7 +61,9 @@ const baseFiles = (stepMd = STEP_MD) => ({
 const load = (files: Record<string, string>, packs = ["demo-steps", "demo-classify", "helper"]) => loadSkillPacks({ dir: packsDir(files), packs, refs: {}, maxFileBytes: 256 * 1024 });
 
 const cfgFor = (routine: string, extra = "") =>
-  loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "k", MOOSE_CONFIG: "f" }, () => `skillPacks: { packs: [demo-steps, demo-classify, helper] }
+  loadConfig(
+    { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "k", MOOSE_CONFIG: "f" },
+    () => `skillPacks: { packs: [demo-steps, demo-classify, helper] }
 jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }
 outbox: { slack: { allowedChannels: [C0TEST], testChannel: C0TEST } }
 artifacts: { s3: { bucket: b } }
@@ -72,7 +74,8 @@ ${routine}
     trigger: { schedule: "0 9 * * *", timeZone: UTC }
     owner: { slack: C0TEST }
     delivery: { slack: [{ channel: C0TEST, lang: en }] }
-`);
+`,
+  );
 
 const pipelineRoutine = (packs = "[demo-classify]", params = "{ window: 24h }") => `    kind: pipeline\n    type: demo\n    packs: ${packs}\n    params: ${params}`;
 
@@ -121,7 +124,12 @@ describe("step packs", () => {
     // A step pack in a routine's packs (a pipeline's or an agent's) or an entry's.
     expect(stepPackIssues(cfgFor(pipelineRoutine("[demo-classify, demo-steps]")), index).join()).toMatch(/routines.daily.packs: skill pack "demo-steps" is a step pack/);
     expect(stepPackIssues(cfgFor("    kind: agent\n    instructions: x\n    packs: [demo-steps]"), index).join()).toMatch(/routines.daily.packs: skill pack "demo-steps" is a step pack/);
-    expect(stepPackIssues({ ...cfgFor(pipelineRoutine()), routes: { ops: { description: "d", packs: ["demo-steps"], mcp: [], triggers: [], allowedChannels: [], allowedDmUsers: [], ephemeral: false, linkHosts: [] } } }, index).join()).toMatch(/routes.ops.packs: skill pack "demo-steps" is a step pack/);
+    expect(
+      stepPackIssues(
+        { ...cfgFor(pipelineRoutine()), routes: { ops: { description: "d", packs: ["demo-steps"], mcp: [], triggers: [], allowedChannels: [], allowedDmUsers: [], ephemeral: false, linkHosts: [] } } },
+        index,
+      ).join(),
+    ).toMatch(/routes.ops.packs: skill pack "demo-steps" is a step pack/);
     expect(stepPackIssues(cfgFor(pipelineRoutine(), "agent: { entries: { o2: [demo-steps] } }"), index).join()).toMatch(/agent.entries.o2: skill pack "demo-steps" is a step pack/);
     // params against the type's schema.
     expect(stepPackIssues(cfgFor(pipelineRoutine("[demo-classify]", "{ windw: 24h }")), index).join()).toMatch(/routines.daily.params do not match routine type demo's schema/);
@@ -325,4 +333,3 @@ describe("S3 answers to the lease and its records", () => {
     expect(store.objects.size).toBe(0);
   });
 });
-

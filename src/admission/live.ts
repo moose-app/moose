@@ -20,7 +20,9 @@ export interface Selector {
 }
 
 const WORDS = new Set(
-  "sum min max avg count by without on and or unless group group_left group_right ignoring bool rate irate increase time vector offset topk bottomk abs clamp_min clamp_max round delta deriv label_replace label_join absent absent_over_time histogram_quantile scalar stddev stdvar quantile changes resets floor ceil sort sort_desc last_over_time max_over_time min_over_time avg_over_time sum_over_time count_over_time present_over_time quantile_over_time predict_linear count_values timestamp inf nan".split(" "),
+  "sum min max avg count by without on and or unless group group_left group_right ignoring bool rate irate increase time vector offset topk bottomk abs clamp_min clamp_max round delta deriv label_replace label_join absent absent_over_time histogram_quantile scalar stddev stdvar quantile changes resets floor ceil sort sort_desc last_over_time max_over_time min_over_time avg_over_time sum_over_time count_over_time present_over_time quantile_over_time predict_linear count_values timestamp inf nan".split(
+    " ",
+  ),
 );
 const GROUPING = new Set(["by", "without", "on", "ignoring", "group_left", "group_right"]);
 const MAX_SELECTORS = 3;
@@ -147,14 +149,22 @@ function groupFirst(rs: Series[], labels: Record<string, string>): Series[] {
     const shared = Object.keys(labels).filter((k) => k in r.metric);
     return shared.length > 0 && shared.every((k) => r.metric[k] === labels[k]) ? 0 : 1;
   };
-  return rs.map((r, i) => ({ r, i, k: score(r) })).sort((a, b) => a.k - b.k || a.i - b.i).map((x) => x.r);
+  return rs
+    .map((r, i) => ({ r, i, k: score(r) }))
+    .sort((a, b) => a.k - b.k || a.i - b.i)
+    .map((x) => x.r);
 }
 
 /** The "now: N series; ..." line; `total` is the series count when it is known, else the line says "at least". */
 export function nowLine(label: string, now: Series[] | undefined, o: { labels: Record<string, string>; show: number; total?: number | undefined }): string[] {
   if (!now) return [];
   const n = o.total !== undefined && Number.isFinite(o.total) ? String(o.total) : `at least ${now.length}`;
-  return [`${label} now: ${n} series; ${groupFirst(now, o.labels).slice(0, o.show).map((r) => `${series(r)} ${last(r)}`).join("; ")}`];
+  return [
+    `${label} now: ${n} series; ${groupFirst(now, o.labels)
+      .slice(0, o.show)
+      .map((r) => `${series(r)} ${last(r)}`)
+      .join("; ")}`,
+  ];
 }
 
 /** The "over the last 24 h" line from the min and max statements. */
@@ -222,7 +232,12 @@ export const collapse = (v: string) => v.replace(/\s+/g, " ").trim();
 
 /** Whether `value` is `old` with words before it: "shop-api" for "api". Not "api-worker": that names another component. */
 function endsWithName(value: string, old: string): boolean {
-  const words = (v: string) => `-${v.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join("-")}`;
+  const words = (v: string) =>
+    `-${v
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean)
+      .join("-")}`;
   return words(old) !== "-" && words(value).endsWith(words(old));
 }
 
@@ -272,13 +287,27 @@ export function fixedPlan(promql: string, labels: Record<string, string>, low = 
     queries.push({ id: raw, promql: `${low ? "bottomk" : "topk"}(${RAW_TOP}, ${fmt(sel.name, [...ms, ...scope])})`, kind: "now" });
     lines.push((r) => {
       const s = r.get(raw);
-      return s ? [`raw ${one(fmt(sel.name, ms), 300)}: ${groupFirst(s, labels).slice(0, RAW_TOP).map((x) => `${series(x)} ${last(x)}`).join("; ") || "NO SERIES"}`] : [];
+      return s
+        ? [
+            `raw ${one(fmt(sel.name, ms), 300)}: ${
+              groupFirst(s, labels)
+                .slice(0, RAW_TOP)
+                .map((x) => `${series(x)} ${last(x)}`)
+                .join("; ") || "NO SERIES"
+            }`,
+          ]
+        : [];
     });
   });
   sels.forEach((sel, i) => {
     const ms = sel.matchers;
     const scope = ms.some((m) => m.label === "cluster" && m.op === "=") ? [] : extra;
-    const dims = [...new Set([...ms.filter((m) => !SKIP.has(m.label) && (m.op === "=" || m.op === "=~")).map((m) => m.label), ...Object.keys(labels).filter((l) => !SKIP.has(l) && !ms.some((m) => m.label === l))])]
+    const dims = [
+      ...new Set([
+        ...ms.filter((m) => !SKIP.has(m.label) && (m.op === "=" || m.op === "=~")).map((m) => m.label),
+        ...Object.keys(labels).filter((l) => !SKIP.has(l) && !ms.some((m) => m.label === l)),
+      ]),
+    ]
       .filter((l) => LABEL.test(l))
       .slice(0, 3);
     for (const l of dims) {
@@ -287,7 +316,16 @@ export function fixedPlan(promql: string, labels: Record<string, string>, low = 
       queries.push({ id: n, promql: `topk(${COUNT_TOP}, count by (${l}) (${fmt(sel.name, without)}))`, kind: "now" });
       lines.push((r) => {
         const s = r.get(n);
-        return s ? [`${sel.name} series per ${l}, without the ${l} filter: now ${[...s].sort((a, b) => Number(b.values.at(-1)?.[1]) - Number(a.values.at(-1)?.[1])).map((x) => `${one(x.metric[l] ?? "(none)", 50)} (${last(x)})`).join(", ") || "none"}`] : [];
+        return s
+          ? [
+              `${sel.name} series per ${l}, without the ${l} filter: now ${
+                [...s]
+                  .sort((a, b) => Number(b.values.at(-1)?.[1]) - Number(a.values.at(-1)?.[1]))
+                  .map((x) => `${one(x.metric[l] ?? "(none)", 50)} (${last(x)})`)
+                  .join(", ") || "none"
+              }`,
+            ]
+          : [];
       });
       const fromRule = ms.some((m) => m.label === l && m.op === "=");
       const old = ms.find((m) => m.label === l && m.op === "=")?.value ?? (ms.some((m) => m.label === l) ? undefined : labels[l]);
@@ -301,7 +339,17 @@ export function fixedPlan(promql: string, labels: Record<string, string>, low = 
       );
       const rn = (r: LiveResults) => {
         const got = { now: r.get(n), first: r.get(f), lastSeen: r.get(la), alive: r.get(c) };
-        return rename({ name: sel.name, l, old, fromRule, endSec, ...(got.now && { now: got.now }), ...(got.first && { first: got.first }), ...(got.lastSeen && { lastSeen: got.lastSeen }), ...(got.alive && { alive: got.alive }) });
+        return rename({
+          name: sel.name,
+          l,
+          old,
+          fromRule,
+          endSec,
+          ...(got.now && { now: got.now }),
+          ...(got.first && { first: got.first }),
+          ...(got.lastSeen && { lastSeen: got.lastSeen }),
+          ...(got.alive && { alive: got.alive }),
+        });
       };
       renames.push(rn);
       lines.push((r) => {

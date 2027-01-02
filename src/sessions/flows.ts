@@ -52,11 +52,7 @@ export interface Flow {
   meets: string[];
 }
 
-export type Asked =
-  | { flow: string }
-  | { thread: { channel: string; ts: string } }
-  | { ticket: string }
-  | { request: { provider: "gitlab" | "github"; host: string; project: string; iid: number } };
+export type Asked = { flow: string } | { thread: { channel: string; ts: string } } | { ticket: string } | { request: { provider: "gitlab" | "github"; host: string; project: string; iid: number } };
 
 /** What follows `flow` in a message. The lookahead keeps a long link linear. */
 export const ARGUMENT = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[a-z][a-z0-9_]*-\\d+|<(?=[^<>\\s]*/(?:merge_requests|pull)/\\d)[^<>\\s]+>";
@@ -316,7 +312,11 @@ export class FlowQuery {
       const named = "flow" in asked ? [asked.flow] : [...new Set(refs.flatMap((r) => r.flow ?? []))];
       const questions = new Set((await pgTx(tx).query<{ id: string }>(`SELECT id FROM inbox_events WHERE id = ANY($1::uuid[]) AND ${QUESTION}`, [named])).rows.map((r) => r.id));
       const ids = named.filter((id) => id !== now && !questions.has(id));
-      const rows = await this.rows(tx, ids.slice(0, MAX_FLOWS), refs.filter((r) => r.flow === null));
+      const rows = await this.rows(
+        tx,
+        ids.slice(0, MAX_FLOWS),
+        refs.filter((r) => r.flow === null),
+      );
       return { refs, rows: rows.rows, more: rows.more || ids.length > MAX_FLOWS, ...(await this.about(tx, rows.rows)) };
     });
     const { team } = at;
@@ -451,7 +451,12 @@ export class FlowQuery {
         own.length ? [flows, own] : [flows],
       );
       more ||= rows.length > MAX_ROWS;
-      all.push(...rows.slice(0, MAX_ROWS).reverse().map((r) => ({ ...r, table }) as Row));
+      all.push(
+        ...rows
+          .slice(0, MAX_ROWS)
+          .reverse()
+          .map((r) => ({ ...r, table }) as Row),
+      );
     }
     return { rows: all.sort((a, b) => a.began.getTime() - b.began.getTime()), more };
   }
@@ -460,12 +465,12 @@ export class FlowQuery {
   private async about(tx: Tx, rows: Row[]) {
     const ofTable = (t: Table) => rows.filter((r) => r.table === t);
     const tickets = [...new Set([...ofTable("tickets").map((r) => r.id), ...ofTable("actions").flatMap((r) => r.ticket_id ?? [])])];
-    const links = tickets.length
-      ? (await pgTx(tx).query<Link>(`SELECT ticket_id AS ticket, flow_id AS flow, channel FROM actions WHERE ticket_id = ANY($1) LIMIT ${MAX_ROWS}`, [tickets])).rows
-      : [];
+    const links = tickets.length ? (await pgTx(tx).query<Link>(`SELECT ticket_id AS ticket, flow_id AS flow, channel FROM actions WHERE ticket_id = ANY($1) LIMIT ${MAX_ROWS}`, [tickets])).rows : [];
     const people = new Map<string, string>();
     if (this.o.approvers) for (const r of ofTable("actions").filter((a) => a.state === "pending")) people.set(r.id, this.o.approvers((await this.actions.get(tx, r.id))!));
-    const jobs = ofTable("workspace_jobs").filter((j) => j.kind === "code").map((j) => j.id);
+    const jobs = ofTable("workspace_jobs")
+      .filter((j) => j.kind === "code")
+      .map((j) => j.id);
     const opened = new Map(jobs.length ? (await this.o.opened?.(tx, { jobs }))?.map((c) => [c.jobId, `${c.project}!${c.iid}`]) : []);
     // A delivery about several conclusions names their subject; its event is kept with that.
     const subjects = new Map<string, Fields>();
@@ -494,9 +499,10 @@ export class FlowQuery {
         const { channel, team: of } = fields(r.origin);
         const asked = slack(channel, of);
         // A change is asked for in Slack; a review's session may have no thread.
-        return code === undefined || !r.keys!.length || (r.kind === "code" && !(threads && asked)) ? undefined
-          // The comment may have been an internal note: the job's row does not tell.
-          : [r.noted && code.startsWith("gitlab:") ? membersOf(code) : code, ...(threads ?? []), ...(asked ?? [])];
+        return code === undefined || !r.keys!.length || (r.kind === "code" && !(threads && asked))
+          ? undefined
+          : // The comment may have been an internal note: the job's row does not tell.
+            [r.noted && code.startsWith("gitlab:") ? membersOf(code) : code, ...(threads ?? []), ...(asked ?? [])];
       }
       case "reply_outbox": {
         const t = fields(r.target);
@@ -531,7 +537,15 @@ export class FlowQuery {
   private step(r: Row, o: { people: Map<string, string>; opened: Map<string, string> }): Step {
     const status = statusOf(r);
     const waits = status === "waiting" ? waitOf(r, o.people.get(r.id)) : undefined;
-    return { what: oneLine(redact(whatOf(r, o.opened.get(r.id))).text), state: r.state, status, since: r.since, ...(r.reason && { reason: r.reason }), ...(waits && { waits }), ...(r.error && { error: shown(r.error) }) };
+    return {
+      what: oneLine(redact(whatOf(r, o.opened.get(r.id))).text),
+      state: r.state,
+      status,
+      since: r.since,
+      ...(r.reason && { reason: r.reason }),
+      ...(waits && { waits }),
+      ...(r.error && { error: shown(r.error) }),
+    };
   }
 }
 
@@ -581,7 +595,8 @@ function whatOf(r: Row, opened: string | undefined): string {
 
 function waitOf(r: Row, people: string | undefined): Wait {
   const until = r.until && { until: r.until };
-  if (r.table === "actions") return r.state === "pending" ? { for: "people", ...(people !== undefined && { people }), ...until } : r.state === "waiting" ? { for: "ticket" } : { for: r.held ? "hold" : "slot", ...until };
+  if (r.table === "actions")
+    return r.state === "pending" ? { for: "people", ...(people !== undefined && { people }), ...until } : r.state === "waiting" ? { for: "ticket" } : { for: r.held ? "hold" : "slot", ...until };
   if (r.table === "a2a_tasks") return { for: "answer", ...until };
   if (r.table === "runs" && r.state === "waiting") return { for: "outcome" };
   if (r.held) return { for: "resume" };

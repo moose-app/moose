@@ -2,9 +2,7 @@
 export class RateLimiter {
   private hits = new Map<string, number[]>();
 
-  constructor(
-    private o: { limit: number; windowMs: number; now?: () => number },
-  ) {}
+  constructor(private o: { limit: number; windowMs: number; now?: () => number }) {}
 
   private now(): number {
     return this.o.now?.() ?? Date.now();

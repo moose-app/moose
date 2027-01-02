@@ -48,7 +48,5 @@ export function clusterKeys(
     seen.add(key);
     return key;
   };
-  return Object.fromEntries(
-    Object.entries(clusters).map(([name, c]) => [name, [read(name, c.keyFromEnv), ...(c.nextKeyFromEnv && env[c.nextKeyFromEnv] ? [read(name, c.nextKeyFromEnv)] : [])]]),
-  );
+  return Object.fromEntries(Object.entries(clusters).map(([name, c]) => [name, [read(name, c.keyFromEnv), ...(c.nextKeyFromEnv && env[c.nextKeyFromEnv] ? [read(name, c.nextKeyFromEnv)] : [])]]));
 }

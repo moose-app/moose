@@ -81,13 +81,7 @@ export type Route = (req: IncomingMessage, res: ServerResponse) => Promise<void>
  * `drainAnswers503: false` (the relay port, whose routes say themselves what they still take, so that results of work under way arrive until the
  * port closes).
  */
-export function createPortServer(o: {
-  routes: Record<string, Route>;
-  log: Pick<Logger, "error">;
-  name: string;
-  metrics?: () => string;
-  drainAnswers503?: boolean;
-}) {
+export function createPortServer(o: { routes: Record<string, Route>; log: Pick<Logger, "error">; name: string; metrics?: () => string; drainAnswers503?: boolean }) {
   const { log } = o;
   // The longest prefix first: `/api/v1/write-controls` is not the task API's `/api/v1/`.
   const routes = Object.entries(o.routes).sort(([a], [b]) => b.length - a.length);
