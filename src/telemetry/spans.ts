@@ -97,12 +97,7 @@ export function guarded<T>(fn: () => T, fallback: T): T {
  * Run `fn` in an active span (so LLM calls inside it become children); errors mark the span failed and rethrow.
  * `scope` (the root's conversation and agent) is passed on to the spans inside.
  */
-export async function inSpan<T>(
-  name: string,
-  attributes: Attributes,
-  fn: (span: Span) => Promise<T>,
-  scope?: TraceScope,
-): Promise<T> {
+export async function inSpan<T>(name: string, attributes: Attributes, fn: (span: Span) => Promise<T>, scope?: TraceScope): Promise<T> {
   return tracer.startActiveSpan(name, { attributes }, withScope(context.active(), scope), async (span) => {
     try {
       return await fn(span);
@@ -321,10 +316,7 @@ function closeChatSpan(span: Span, outcome: ChatOutcome) {
     costUsd,
   });
   if (outcome.captureContent) {
-    span.setAttribute(
-      "gen_ai.output.messages",
-      JSON.stringify([{ role: "assistant", content: recorded(outcome.text ?? messageText(msg)), parts: replyParts(msg), finish_reason: finish }]),
-    );
+    span.setAttribute("gen_ai.output.messages", JSON.stringify([{ role: "assistant", content: recorded(outcome.text ?? messageText(msg)), parts: replyParts(msg), finish_reason: finish }]));
   }
   if (msg.stopReason === "error" || msg.stopReason === "aborted") fail(span, msg.errorMessage ?? `LLM stopped: ${msg.stopReason}`);
 }

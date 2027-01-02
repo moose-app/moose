@@ -35,11 +35,25 @@ const alertIn = (channel: string, ts: string): AlertEvent =>
     message_ts: ts,
     metadata: {
       event_type: "o2_alert",
-      event_payload: { v: 1, org: "default", alert_id: "a1", alert_name: "PaymentErrors", group_key: "cluster=c1", group_labels: { cluster: "c1" }, firing_started_at: 1796549774980630, status: "firing", priority: 3, refire_count: 0, base_url: "https://o2.example.com/" },
+      event_payload: {
+        v: 1,
+        org: "default",
+        alert_id: "a1",
+        alert_name: "PaymentErrors",
+        group_key: "cluster=c1",
+        group_labels: { cluster: "c1" },
+        firing_started_at: 1796549774980630,
+        status: "firing",
+        priority: 3,
+        refire_count: 0,
+        base_url: "https://o2.example.com/",
+      },
     },
   })!;
 const alert = alertIn("C1", "1796549775.173209");
-const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", MOOSE_CONFIG: "f" }, () => `
+const cfg = loadConfig(
+  { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", MOOSE_CONFIG: "f" },
+  () => `
 mcp: { servers: [{ name: o2, url: http://o2.test/mcp, allowTools: [SearchSQL] }] }
 o2Gateway: { enabled: true }
 skillPacks: { packs: [issue-triage] }
@@ -49,7 +63,8 @@ triage:
   channels: [C1, C2]
   platforms: [{ baseUrl: https://o2.example.com/, orgs: { default: o2 } }]
   burst: { quietSec: 0 }
-`);
+`,
+);
 
 const URL_ = "https://gitlab.example.com/payments/api/-/blob/abc/pay.go#L8";
 const pay: CodeReadData = { repos: ["payment-api"], label: "pay.go:8 @ 1.2.3", url: URL_ };
@@ -86,8 +101,24 @@ function fakeRuns(plans: Plan[]) {
         observer.toolEnd?.({ id, name, isError: end.isError ?? false, output: end.output, ...(end.data !== undefined && { data: end.data }) });
       };
       call("q", "o2__SearchSQL", { request_body: { query: { sql: 'SELECT * FROM "errors"', start_time: 1796544000000000, end_time: 1796556000000000 } } }, { output: "10 rows" });
-      for (const [i, data] of (plan.code ?? []).entries()) call(`c${i}`, "code_read", { repo: data.repos[0] ?? "payment-api", path: "pay.go" }, { isError: !!data.none, output: '<source_code untrusted="true">\n8| return retry(3)\n</source_code>', data });
-      const result = { id: `run${inputs.length}`, sessionId: input.sessionId, state: plan.failed ? "failed" : "done", answer: plan.answer ?? "", ...(plan.output && { output: plan.output }), steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1_000 } satisfies RunResult;
+      for (const [i, data] of (plan.code ?? []).entries())
+        call(
+          `c${i}`,
+          "code_read",
+          { repo: data.repos[0] ?? "payment-api", path: "pay.go" },
+          { isError: !!data.none, output: '<source_code untrusted="true">\n8| return retry(3)\n</source_code>', data },
+        );
+      const result = {
+        id: `run${inputs.length}`,
+        sessionId: input.sessionId,
+        state: plan.failed ? "failed" : "done",
+        answer: plan.answer ?? "",
+        ...(plan.output && { output: plan.output }),
+        steps: 1,
+        toolCalls: 1,
+        usage: { inputTokens: 1, outputTokens: 1 },
+        durationMs: 1_000,
+      } satisfies RunResult;
       return { ok: true, run: { id: result.id, sessionId: input.sessionId, state: "done", result: Promise.resolve(result) } as unknown as RunHandle };
     },
   };
@@ -125,7 +156,17 @@ function setup(plans: Plan[], o: { offline?: boolean; only?: string } = {}) {
   const store = new MemoryArtifactStore();
   const state = new MemoryTriageState();
   const told: Conclusion[] = [];
-  const t = new TriageService({ cfg, runs, slack: slack.slack, state, store, code, log: pino({ level: "silent" }), now: () => new Date("2026-12-06T09:37:00Z"), observer: { asksRuleFault: false, concluded: async (c) => void told.push(c), rated: async () => {} } });
+  const t = new TriageService({
+    cfg,
+    runs,
+    slack: slack.slack,
+    state,
+    store,
+    code,
+    log: pino({ level: "silent" }),
+    now: () => new Date("2026-12-06T09:37:00Z"),
+    observer: { asksRuleFault: false, concluded: async (c) => void told.push(c), rated: async () => {} },
+  });
   const settle = async () => expect(await t.drain(2_000)).toBe(true);
   const ask = (channel: string, threadTs: string, text = "why?") => t.onFollowUp({ channel, threadTs, ts: "1796549950.000001", user: "U7", text, botUserId: BOT });
   return { t, runs, asked, slack, store, state, told, settle, ask };
@@ -242,13 +283,22 @@ it("takes code blocks and copied lines out of an answer, and leaves the words ab
     ledger.annotate({ id, name, args, isError: false });
     ledger.record({ id, name, output, data: pay });
   };
-  has("a", '<source_code untrusted="true">\npay/handler.go\n7| func pay() error {\n8| \treturn retry(ctx, 3, pay)\n9| }\n10| const q = `SELECT id FROM accounts`\n11| --config=/etc/pay/prod.yaml\n12| limits.retries = 30;\n</source_code>');
+  has(
+    "a",
+    '<source_code untrusted="true">\npay/handler.go\n7| func pay() error {\n8| \treturn retry(ctx, 3, pay)\n9| }\n10| const q = `SELECT id FROM accounts`\n11| --config=/etc/pay/prod.yaml\n12| limits.retries = 30;\n</source_code>',
+  );
   has("b", "@@ line 3 before, 3 after @@\n-timeout: 30 seconds\n+timeout: 90 seconds", "code_diff", { path: "app.yaml" });
   has("c", "2242f6b0 2027-01-01 raise the limit\n    pay/limits.go", "code_history");
   const clean = withoutCode(ledger);
-  expect(clean("It retries three times in `retry` (a.go:8):\n```go\nreturn retry(ctx, 3, pay)\n```\n> 8|   return  retry(ctx, 3, pay)\n}\n- pay/handler.go\n- pay/limits.go\nSo the caller waits [E3].")).toBe("It retries three times in `retry` (a.go:8):\n\n}\n- pay/handler.go\n- pay/limits.go\nSo the caller waits [E3].");
+  expect(
+    clean("It retries three times in `retry` (a.go:8):\n```go\nreturn retry(ctx, 3, pay)\n```\n> 8|   return  retry(ctx, 3, pay)\n}\n- pay/handler.go\n- pay/limits.go\nSo the caller waits [E3]."),
+  ).toBe("It retries three times in `retry` (a.go:8):\n\n}\n- pay/handler.go\n- pay/limits.go\nSo the caller waits [E3].");
   expect(clean("Changed:\ntimeout: 90 seconds\n- timeout: 30 seconds\nby a commit")).toBe("Changed:\nby a commit");
-  expect(clean("It says:\n`return retry(ctx, 3, pay)` [E2]\nreturn retry(ctx, 3, pay) [E2][E3]\n- `8| return retry(ctx, 3, pay)` [E2].\nconst q = `SELECT id FROM accounts` [E2]\nreturn retry(ctx, 3, pay) [E2].\n- `--config=/etc/pay/prod.yaml` [E2]\nlimits.retries = 30; [E2]\nso it waits [E2]")).toBe("It says:\nso it waits [E2]");
+  expect(
+    clean(
+      "It says:\n`return retry(ctx, 3, pay)` [E2]\nreturn retry(ctx, 3, pay) [E2][E3]\n- `8| return retry(ctx, 3, pay)` [E2].\nconst q = `SELECT id FROM accounts` [E2]\nreturn retry(ctx, 3, pay) [E2].\n- `--config=/etc/pay/prod.yaml` [E2]\nlimits.retries = 30; [E2]\nso it waits [E2]",
+    ),
+  ).toBe("It says:\nso it waits [E2]");
   expect(clean("An open block:\n```\nsecret sauce")).toBe("An open block:");
   expect([clean("```\nall code\n```"), clean("")]).toEqual(["(source code, left out)", ""]);
 });
@@ -289,7 +339,11 @@ describe("who learns what of it", () => {
     const input = { source: "triage", sessionId: "s" } as unknown as RunInput;
     const confidential = (given: unknown) => !!(given as { code?: string[] }).code;
     const code = { code: [] as string[] };
-    for (const [stored, now] of [[code, {}], [{}, code], [{}, {}]] as [Json, Json][]) {
+    for (const [stored, now] of [
+      [code, {}],
+      [{}, code],
+      [{}, {}],
+    ] as [Json, Json][]) {
       const log = { start: async () => ({ given: stored }), notStarted: async () => {} } as unknown as SessionLog;
       await startRun({ runs, log, spec: {} as never, given: now, input, confidential });
     }
@@ -322,7 +376,11 @@ describe("who learns what of it", () => {
     expect(JSON.stringify(input.context)).not.toMatch(/pay\.go:8|In full|source_code|"E2"/);
     expect(s.slack.shown("C2")).not.toContain(URL_);
     // Its own query has a number that the code it may not see does not have.
-    expect((await s.state.memory(firingKey(alert)))!.evidence.map((e) => [e.id, e.tool])).toEqual([["E1", "SearchSQL"], ["E2", "code_read"], ["E3", "SearchSQL"]]);
+    expect((await s.state.memory(firingKey(alert)))!.evidence.map((e) => [e.id, e.tool])).toEqual([
+      ["E1", "SearchSQL"],
+      ["E2", "code_read"],
+      ["E3", "SearchSQL"],
+    ]);
     expect(await s.ask("C1", alert.ts)).toBe(true);
     await s.settle();
     expect(JSON.stringify(s.runs.inputs[3]!.context)).toContain("In full");
@@ -382,7 +440,18 @@ describe("who learns what of it", () => {
   });
 
   it("shows nobody an entry whose repositories it does not know", () => {
-    const m = { v: 1 as const, record: "r", alert, shown: "full" as const, code: ["payment-api"], answer: out(), evidence: [{ id: "E1", server: "o2", tool: "SearchSQL", args: {} }, { id: "E2", server: "code", tool: "code_read", args: {}, trust: "code" as const, output: "x" }] };
+    const m = {
+      v: 1 as const,
+      record: "r",
+      alert,
+      shown: "full" as const,
+      code: ["payment-api"],
+      answer: out(),
+      evidence: [
+        { id: "E1", server: "o2", tool: "SearchSQL", args: {} },
+        { id: "E2", server: "code", tool: "code_read", args: {}, trust: "code" as const, output: "x" },
+      ],
+    };
     expect(memoryFor(m, () => true).evidence.map((e) => e.id)).toEqual(["E1"]);
     expect(memoryContext(memoryFor(m, () => true))).toMatchObject({ answer: { evidence: [{ id: "E1" }] } });
   });

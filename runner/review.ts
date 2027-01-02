@@ -18,31 +18,40 @@ const secure = z.url({ protocol: /^https$/ }).transform((u) => u.replace(/\/+$/,
 /** An answer is waited for: a `command` runner's engine gets no longer. */
 const COMMAND_TIMEOUT_SEC = 600;
 
-export const reviewHostSchema = z.strictObject({
-  // Which of Moose's jobs it claims. `command` (`ask`) runs apart, so that a long review holds no question up.
-  kind: z.enum(["review", "command"]).default("review"),
-  moose: z.strictObject({ url: z.url(), allowHttp: z.boolean().default(false) }),
-  // The engine reads from here alone, with GITLAB__PERSONAL_ACCESS_TOKEN (read_api, read_repository).
-  gitlab: z
-    .strictObject({ url: z.url().transform((u) => u.replace(/\/+$/, "")), allowHttp: z.boolean().default(false) })
-    .refine((g) => g.allowHttp || g.url.startsWith("https://"), { path: ["url"], message: "must be https: every request carries the token" })
-    .optional(),
-  // And GitHub with GITHUB__USER_TOKEN (contents and pull requests, read only). `apiUrl` of Enterprise Server:
-  // https://host/api/v3.
-  github: z
-    .strictObject({ url: secure.default("https://github.com"), apiUrl: secure.default("https://api.github.com") })
-    .refine(apiOfItsHost, { path: ["apiUrl"], message: "set both addresses or neither: one host's token must not reach the other" })
-    .optional(),
-  // A job may name these projects (GitHub: owner/repo) only. GitLab's may be group/*: every project under the group.
-  projects: z.array(z.string().min(1).refine((p) => !p.includes("*") || isProjectEntry(p), "a wildcard is group/* alone, at the end")).min(1),
-  engine: z
-    .strictObject({
-      command: z.array(z.string().min(1)).min(1).default(["python", "-m", "pr_agent.headless"]),
-      // Absent: 1800, and 600 for `command`, which takes no more.
-      timeoutSec: z.number().int().min(1).max(7200).optional(),
-    })
-    .prefault({}),
-}).refine((c) => c.gitlab || c.github, { path: ["gitlab"], message: "needs gitlab or github" })
+export const reviewHostSchema = z
+  .strictObject({
+    // Which of Moose's jobs it claims. `command` (`ask`) runs apart, so that a long review holds no question up.
+    kind: z.enum(["review", "command"]).default("review"),
+    moose: z.strictObject({ url: z.url(), allowHttp: z.boolean().default(false) }),
+    // The engine reads from here alone, with GITLAB__PERSONAL_ACCESS_TOKEN (read_api, read_repository).
+    gitlab: z
+      .strictObject({ url: z.url().transform((u) => u.replace(/\/+$/, "")), allowHttp: z.boolean().default(false) })
+      .refine((g) => g.allowHttp || g.url.startsWith("https://"), { path: ["url"], message: "must be https: every request carries the token" })
+      .optional(),
+    // And GitHub with GITHUB__USER_TOKEN (contents and pull requests, read only). `apiUrl` of Enterprise Server:
+    // https://host/api/v3.
+    github: z
+      .strictObject({ url: secure.default("https://github.com"), apiUrl: secure.default("https://api.github.com") })
+      .refine(apiOfItsHost, { path: ["apiUrl"], message: "set both addresses or neither: one host's token must not reach the other" })
+      .optional(),
+    // A job may name these projects (GitHub: owner/repo) only. GitLab's may be group/*: every project under the group.
+    projects: z
+      .array(
+        z
+          .string()
+          .min(1)
+          .refine((p) => !p.includes("*") || isProjectEntry(p), "a wildcard is group/* alone, at the end"),
+      )
+      .min(1),
+    engine: z
+      .strictObject({
+        command: z.array(z.string().min(1)).min(1).default(["python", "-m", "pr_agent.headless"]),
+        // Absent: 1800, and 600 for `command`, which takes no more.
+        timeoutSec: z.number().int().min(1).max(7200).optional(),
+      })
+      .prefault({}),
+  })
+  .refine((c) => c.gitlab || c.github, { path: ["gitlab"], message: "needs gitlab or github" })
   .refine((c) => c.kind !== "command" || (c.engine.timeoutSec ?? 0) <= COMMAND_TIMEOUT_SEC, { path: ["engine", "timeoutSec"], message: `at most ${COMMAND_TIMEOUT_SEC} for a command runner` });
 export type ReviewHostConfig = z.infer<typeof reviewHostSchema>;
 
@@ -70,7 +79,10 @@ export function reviewHost(o: { config: ReviewHostConfig; env: NodeJS.ProcessEnv
         const out = join(dir, "result.json");
         // The runner's own secrets stay here, and so does the other host's token.
         const other = provider === "github" ? /^GITLAB__/i : /^GITHUB__/i;
-        const env = Object.fromEntries(Object.entries(o.env).filter(([k, v]) => v !== undefined && !k.startsWith("MOOSE_") && !other.test(k) && !/ARTIFACT_(PATH|INSTRUCTIONS)$/.test(k))) as Record<string, string>;
+        const env = Object.fromEntries(Object.entries(o.env).filter(([k, v]) => v !== undefined && !k.startsWith("MOOSE_") && !other.test(k) && !/ARTIFACT_(PATH|INSTRUCTIONS)$/.test(k))) as Record<
+          string,
+          string
+        >;
         const url = provider === "github" ? `${cfg.github!.url}/${spec.project}/pull/${spec.iid}` : `${cfg.gitlab!.url}/${spec.project}/-/merge_requests/${spec.iid}`;
         Object.assign(env, {
           ...(provider === "github" ? { GITHUB__BASE_URL: cfg.github!.apiUrl, GITHUB__DEPLOYMENT_TYPE: "user" } : { GITLAB__URL: cfg.gitlab!.url }),

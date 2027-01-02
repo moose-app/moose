@@ -45,7 +45,15 @@ export interface TasksApiOptions {
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new HttpError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 300));
+  if (!parsed.success)
+    throw new HttpError(
+      400,
+      "bad_request",
+      parsed.error.issues
+        .map((i) => `${i.path.join(".")}: ${i.message}`)
+        .join("; ")
+        .slice(0, 300),
+    );
   return parsed.data;
 }
 
@@ -207,11 +215,18 @@ export function createTasksApi(o: TasksApiOptions) {
     } catch (err) {
       if (res.destroyed) return;
       const e =
-        err instanceof HttpError ? err
-        : err instanceof TaskRefused ? new HttpError(err.code === "not_found" ? 404 : 409, err.code, err.message)
-        : err instanceof DatabaseUnavailable
-          ? new HttpError(503, "unavailable", req.method === "POST" ? "the database failed; whether this was recorded is unknown: read the task before sending again" : "the database is unavailable; send again", 5)
-        : new HttpError(500, "internal_error", "internal error");
+        err instanceof HttpError
+          ? err
+          : err instanceof TaskRefused
+            ? new HttpError(err.code === "not_found" ? 404 : 409, err.code, err.message)
+            : err instanceof DatabaseUnavailable
+              ? new HttpError(
+                  503,
+                  "unavailable",
+                  req.method === "POST" ? "the database failed; whether this was recorded is unknown: read the task before sending again" : "the database is unavailable; send again",
+                  5,
+                )
+              : new HttpError(500, "internal_error", "internal error");
       if (e.status === 500) log.error({ err, caller }, "task API request failed");
       if (e.retryAfterSec !== undefined) res.setHeader("retry-after", String(e.retryAfterSec));
       sendJson(res, { detail: { code: e.code, message: e.message } }, e.status);

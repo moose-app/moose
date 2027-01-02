@@ -84,7 +84,10 @@ export function decideByPolicy({ hits, alert, cfg, state }: PolicyInput): Decisi
 
 /** Stable for one fingerprint per UTC day, so a group is not suppressed on one ask and sampled on the next. */
 export function inHoldout(fp: string, nowMs: number, ratio: number): boolean {
-  const h = createHash("sha256").update(`${fp}${new Date(nowMs).toISOString().slice(0, 10)}`).digest().readUInt32BE(0);
+  const h = createHash("sha256")
+    .update(`${fp}${new Date(nowMs).toISOString().slice(0, 10)}`)
+    .digest()
+    .readUInt32BE(0);
   return h / 2 ** 32 < ratio;
 }
 

@@ -5,9 +5,7 @@ import { z } from "zod";
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const NAME = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
 
-export const connectorsSchema = z
-  .record(z.string().regex(NAME), z.strictObject({ keyFromEnv: z.string().regex(ENV_NAME), nextKeyFromEnv: z.string().regex(ENV_NAME).optional() }))
-  .default({});
+export const connectorsSchema = z.record(z.string().regex(NAME), z.strictObject({ keyFromEnv: z.string().regex(ENV_NAME), nextKeyFromEnv: z.string().regex(ENV_NAME).optional() })).default({});
 
 export function connectorsIssues(cfg: {
   connectors: Record<string, unknown>;

@@ -31,10 +31,17 @@ const llm = (reply: () => string, seen: string[] = []): LlmClient => ({
 
 it("keeps only statements that cite known evidence, with no links or ids of the model's own", async () => {
   const reply = JSON.stringify({
-    impact: [{ text: "Checkout failed [M9] see https://evil.example.com/x", evidence: ["M1", "M9"] }, { text: "no evidence", evidence: [] }],
+    impact: [
+      { text: "Checkout failed [M9] see https://evil.example.com/x", evidence: ["M1", "M9"] },
+      { text: "no evidence", evidence: [] },
+    ],
     cause: [{ text: "made up", evidence: ["M7"] }],
   });
-  const got = await draftSections(llm(() => reply), { lines: [] }, new Set(["M1"]));
+  const got = await draftSections(
+    llm(() => reply),
+    { lines: [] },
+    new Set(["M1"]),
+  );
   expect(got.sections.impact).toEqual([{ text: "Checkout failed see", cites: ["M1"] }]);
   expect(got.sections.cause).toEqual([]);
   expect(got.dropped).toBe(2);
@@ -43,13 +50,23 @@ it("keeps only statements that cite known evidence, with no links or ids of the 
 it("keeps a secret that the model writes out of its statements", async () => {
   const canary = `glpat-${"c4n4".repeat(6)}`;
   const reply = JSON.stringify({ impact: [{ text: `token ${canary} leaked`, evidence: ["M1"] }] });
-  const got = await draftSections(llm(() => reply), { lines: [] }, new Set(["M1"]));
+  const got = await draftSections(
+    llm(() => reply),
+    { lines: [] },
+    new Set(["M1"]),
+  );
   expect(got.sections.impact[0]!.text).toBe("token [REDACTED] leaked");
 });
 
 it("takes an answer in another shape as no draft", async () => {
   for (const reply of ["{}", JSON.stringify({ record: { impact: [{ text: "x", evidence: ["M1"] }] } })]) {
-    await expect(draftSections(llm(() => reply), { lines: [] }, new Set(["M1"]))).rejects.toThrow("no statement");
+    await expect(
+      draftSections(
+        llm(() => reply),
+        { lines: [] },
+        new Set(["M1"]),
+      ),
+    ).rejects.toThrow("no statement");
   }
 });
 
@@ -87,9 +104,16 @@ incidentRecord: { enabled: true, confluence: { space: ${space}, parent: "1" } }`
   const route = routes.find((r) => r.name === "incident-record")!;
   expect(route.offered!({} as never)).toBe(false);
   for (const text of ["write this up", "Write it up!", "draft the incident record", "写复盘", "writeup", "writeup publish 2", "writeup edit cause 1 x"]) {
-    expect(route.triggers.some((t) => t.test(text)), text).toBe(true);
+    expect(
+      route.triggers.some((t) => t.test(text)),
+      text,
+    ).toBe(true);
   }
-  for (const text of ["how do I write this up?", "write this up in the wiki for me"]) expect(route.triggers.some((t) => t.test(text)), text).toBe(false);
+  for (const text of ["how do I write this up?", "write this up in the wiki for me"])
+    expect(
+      route.triggers.some((t) => t.test(text)),
+      text,
+    ).toBe(false);
 });
 
 it("says when a thread is longer than one read gives", async () => {
@@ -145,7 +169,16 @@ describe.skipIf(!admin)("incident records on PostgreSQL", () => {
   const msg = (ts: string, userName: string, text: string, userId = "U2"): SlackMessage => ({ ts, userId, userName, text, files: [], attachments: [], bot: false });
   const slack = {
     botWorkspace: async () => ({ teamId: "T1" }),
-    userIdentity: async (id: string) => ({ id, teamId: "T1", isBot: false, deleted: false, isRestricted: false, isUltraRestricted: false, isStranger: false, email: `${id.toLowerCase()}@example.com` }),
+    userIdentity: async (id: string) => ({
+      id,
+      teamId: "T1",
+      isBot: false,
+      deleted: false,
+      isRestricted: false,
+      isUltraRestricted: false,
+      isStranger: false,
+      email: `${id.toLowerCase()}@example.com`,
+    }),
     channel: async (id: string) => ({ id, name: id, kind: kinds[id] ?? "unknown" }),
     thread: async (channel: string, ts: string) => Object.assign([...(threads[`${channel}:${ts}`] ?? [])], longThread && { truncated: true }),
     permalink: async (channel: string, ts: string) => {
@@ -212,7 +245,17 @@ describe.skipIf(!admin)("incident records on PostgreSQL", () => {
 
   let n = 0;
   const say = async (text: string, user = "U1", o: Partial<Task> = {}) => {
-    const task: Task = { id: `e${++n}`, source: "slack", actor: { id: user }, text, reply: { kind: "slack", channel: "C1", threadTs: "1000.1" }, thread: { ts: "1000.1" }, triggerTs: `2000.${n}`, botUserId: "UBOT", ...o };
+    const task: Task = {
+      id: `e${++n}`,
+      source: "slack",
+      actor: { id: user },
+      text,
+      reply: { kind: "slack", channel: "C1", threadTs: "1000.1" },
+      thread: { ts: "1000.1" },
+      triggerTs: `2000.${n}`,
+      botUserId: "UBOT",
+      ...o,
+    };
     return (await commands().run(task, slack)).join("\n");
   };
   const rows = async () => (await db.transaction((tx) => pgTx(tx).query("SELECT * FROM incident_records"))).rows as any[];
@@ -221,7 +264,13 @@ describe.skipIf(!admin)("incident records on PostgreSQL", () => {
     await db.transaction((tx) => pgTx(tx).query("TRUNCATE incident_records, sessions, session_keys CASCADE"));
     kinds = { C1: "public", C2: "private", C3: "public" };
     threads = {
-      "C1:1000.1": [msg("1000.1", "alerts", "Checkout error rate high"), msg("1060.2", "kim", "Rolled back the last deploy, errors stopped"), msg("1070.3", "moose", "My verdict: the database", "UBOT"), msg("1080.4", "kim", "@Moose Agent write this up"), msg("1090.5", "kim", "so @Moose Agent writeup edit cause 1 x")],
+      "C1:1000.1": [
+        msg("1000.1", "alerts", "Checkout error rate high"),
+        msg("1060.2", "kim", "Rolled back the last deploy, errors stopped"),
+        msg("1070.3", "moose", "My verdict: the database", "UBOT"),
+        msg("1080.4", "kim", "@Moose Agent write this up"),
+        msg("1090.5", "kim", "so @Moose Agent writeup edit cause 1 x"),
+      ],
     };
     pages = new Map();
     kb = new Map();
@@ -231,14 +280,20 @@ describe.skipIf(!admin)("incident records on PostgreSQL", () => {
     memory = undefined;
     longThread = false;
     answer = JSON.stringify({
-      timeline: [{ text: "Rolled back the last deploy", evidence: ["M2"] }, { text: "Error rate alert fired", evidence: ["M1"] }],
+      timeline: [
+        { text: "Rolled back the last deploy", evidence: ["M2"] },
+        { text: "Error rate alert fired", evidence: ["M1"] },
+      ],
       cause: [{ text: "The last deploy", evidence: ["M2"] }],
       impact: [{ text: "invented", evidence: ["M99"] }],
     });
   });
 
   it("saves no draft when the thread's session is merged or unmerged while the model writes it", async () => {
-    const [mine, other] = await db.transaction(async (tx) => [(await sessions.resolve(tx, sessionKey.slack("T1", "C1", "1000.1"))).sessionId, (await sessions.resolve(tx, sessionKey.slack("T1", "C3", "900.1"))).sessionId]);
+    const [mine, other] = await db.transaction(async (tx) => [
+      (await sessions.resolve(tx, sessionKey.slack("T1", "C1", "1000.1"))).sessionId,
+      (await sessions.resolve(tx, sessionKey.slack("T1", "C3", "900.1"))).sessionId,
+    ]);
     const drafted = answer;
     let during: (tx: Tx) => Promise<unknown>;
     const run = async () => {
@@ -252,7 +307,16 @@ describe.skipIf(!admin)("incident records on PostgreSQL", () => {
         emailDomains: ["example.com"],
         log: quiet,
       });
-      const task: Task = { id: `e${++n}`, source: "slack", actor: { id: "U1" }, text: "write this up", reply: { kind: "slack", channel: "C1", threadTs: "1000.1" }, thread: { ts: "1000.1" }, triggerTs: `2000.${n}`, botUserId: "UBOT" };
+      const task: Task = {
+        id: `e${++n}`,
+        source: "slack",
+        actor: { id: "U1" },
+        text: "write this up",
+        reply: { kind: "slack", channel: "C1", threadTs: "1000.1" },
+        thread: { ts: "1000.1" },
+        triggerTs: `2000.${n}`,
+        botUserId: "UBOT",
+      };
       return (await racing.run(task, slack)).join("\n");
     };
     let mergeId = "";
@@ -266,7 +330,13 @@ describe.skipIf(!admin)("incident records on PostgreSQL", () => {
 
   it("keeps a secret of the triage's answer from the model, and one of an error out of the log", async () => {
     const canary = `glpat-${"c4n4".repeat(6)}`;
-    memory = { v: 1, record: "triage/x", alert: { baseUrl: "http://o2.example.com", org: "default" } as never, answer: { summary: `saw ${canary}`, cause: "deploy", actions: [], evidence: [] } as never, evidence: [] };
+    memory = {
+      v: 1,
+      record: "triage/x",
+      alert: { baseUrl: "http://o2.example.com", org: "default" } as never,
+      answer: { summary: `saw ${canary}`, cause: "deploy", actions: [], evidence: [] } as never,
+      evidence: [],
+    };
     const logged = vi.spyOn(quiet, "warn");
     await say("write this up");
     expect(prompts[0]).toContain("saw [REDACTED]");
@@ -283,9 +353,24 @@ describe.skipIf(!admin)("incident records on PostgreSQL", () => {
       v: 1,
       record: "triage/x",
       alert: { baseUrl: "http://o2.example.com", org: "default" } as never,
-      answer: { summary: "Errors spiked [E3]", cause: "deploy [E3]", actions: [], evidence: [{ id: "E3", label: "5xx by minute" }, { id: "E4", label: "a peer's claim" }] } as never,
+      answer: {
+        summary: "Errors spiked [E3]",
+        cause: "deploy [E3]",
+        actions: [],
+        evidence: [
+          { id: "E3", label: "5xx by minute" },
+          { id: "E4", label: "a peer's claim" },
+        ],
+      } as never,
       evidence: [
-        { id: "E3", server: "o2", tool: "SearchSQL", org: "default", args: {}, sql: { stream_type: "logs", stream_name: "app", request_body: { query: { sql: "select 1", start_time: 990_000_000, end_time: 1_100_000_000 } } } as never },
+        {
+          id: "E3",
+          server: "o2",
+          tool: "SearchSQL",
+          org: "default",
+          args: {},
+          sql: { stream_type: "logs", stream_name: "app", request_body: { query: { sql: "select 1", start_time: 990_000_000, end_time: 1_100_000_000 } } } as never,
+        },
         { id: "E4", server: "peer:net", tool: "path", args: {}, trust: "agent" },
       ],
     };
@@ -513,7 +598,10 @@ describe.skipIf(!admin)("incident records on PostgreSQL", () => {
       let refusal: Error = new WriteRefused("writes are stopped");
       // What the gate on Onyx would do.
       fail.kbDelete = new WriteRefused("writes are stopped");
-      const run = async (text: string) => (await gated.run({ id: "g", source: "slack", actor: { id: "U1" }, text, reply: { kind: "slack", channel: "C1" }, thread: { ts: "1000.1" }, triggerTs: "3000.1", botUserId: "UBOT" }, slack)).join("\n");
+      const run = async (text: string) =>
+        (
+          await gated.run({ id: "g", source: "slack", actor: { id: "U1" }, text, reply: { kind: "slack", channel: "C1" }, thread: { ts: "1000.1" }, triggerTs: "3000.1", botUserId: "UBOT" }, slack)
+        ).join("\n");
       expect(await run("writeup publish 1")).toContain("writes are stopped");
       refusal = new Withdrawn("cancelled");
       expect(await run("writeup publish 1")).toContain("Cancelled.");

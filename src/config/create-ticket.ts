@@ -4,12 +4,18 @@ import { RULE_PART } from "../tickets/patterns.js";
 /** `agents.<name>.actions.create_ticket` (docs/design/034-platform-boundaries.md §3, §5). Agents alone have it. */
 export const createTicketSchema = z.strictObject({
   mode: z.enum(["shadow", "ask", "auto"]).default("shadow"),
-  approvers: z.array(z.string().regex(/^[UWS][A-Z0-9]+$/, "a Slack user or user group id")).min(1).optional(),
+  approvers: z
+    .array(z.string().regex(/^[UWS][A-Z0-9]+$/, "a Slack user or user group id"))
+    .min(1)
+    .optional(),
   // One of jira.projects.
   project: z.string().min(1),
   labels: z.array(z.string().regex(/^[^\s]{1,255}$/, "a Jira label has no spaces")).default([]),
   // Agents that name the same one share its tickets; default the agent's name.
-  about: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).optional(),
+  about: z
+    .string()
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)
+    .optional(),
   key: z
     .strictObject({
       rules: z

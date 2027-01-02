@@ -50,9 +50,20 @@ const search = z.strictObject({
     .optional(),
   under: repoPath.optional(),
   /** ripgrep's `--glob`, e.g. `*.go`; not a `!` exclusion. */
-  glob: z.string().min(1).max(200).regex(/^[^!\0-\x1f][^\0-\x1f]*$/, "not a glob").optional(),
+  glob: z
+    .string()
+    .min(1)
+    .max(200)
+    .regex(/^[^!\0-\x1f][^\0-\x1f]*$/, "not a glob")
+    .optional(),
 });
-const read = z.strictObject({ repo: repoName, version: versionName.optional(), path: repoPath, line: z.number().int().min(1).max(10_000_000).default(1), lines: z.number().int().min(1).max(MAX_READ_LINES).default(80) });
+const read = z.strictObject({
+  repo: repoName,
+  version: versionName.optional(),
+  path: repoPath,
+  line: z.number().int().min(1).max(10_000_000).default(1),
+  lines: z.number().int().min(1).max(MAX_READ_LINES).default(80),
+});
 const list = z.strictObject({ repo: repoName, version: versionName.optional(), path: repoPath.optional() });
 const history = z
   .strictObject({
@@ -62,7 +73,10 @@ const history = z
     since: versionName.optional(),
     path: repoPath.optional(),
     /** Those that changed these lines of `path`, e.g. 120-140. */
-    lines: z.string().regex(/^[1-9]\d{0,6}-[1-9]\d{0,6}$/, "not a range such as 120-140").optional(),
+    lines: z
+      .string()
+      .regex(/^[1-9]\d{0,6}-[1-9]\d{0,6}$/, "not a range such as 120-140")
+      .optional(),
     limit: z.number().int().min(1).max(MAX_COMMITS).default(20),
   })
   .refine((a) => !a.lines || a.path, "lines needs path");
@@ -157,7 +171,12 @@ const skipped = z.array(z.strictObject({ repo: repoName, why: z.string().max(500
 const excerpt = { path: repoPath, from: z.number().int().min(1), lines: z.array(text).max(MAX_READ_LINES) };
 
 const data = {
-  code_search: z.strictObject({ sources: z.array(source).max(100), places: z.array(z.strictObject({ repo: repoName, line: z.number().int().min(1), ...excerpt })).max(MAX_PLACES), more: z.boolean(), skipped }),
+  code_search: z.strictObject({
+    sources: z.array(source).max(100),
+    places: z.array(z.strictObject({ repo: repoName, line: z.number().int().min(1), ...excerpt })).max(MAX_PLACES),
+    more: z.boolean(),
+    skipped,
+  }),
   /** `total`: lines of the file. */
   code_read: z.strictObject({ source, ...excerpt, total: z.number().int().min(0) }),
   /** A directory's name ends in `/`. */
@@ -216,4 +235,8 @@ export function reposOf(r: CodeResult): string[] {
 }
 
 /** A zod error as one line for the model or a log: field and problem, never the value. */
-export const issuesText = (e: z.ZodError): string => e.issues.map((i) => `${i.path.join(".") || "query"}: ${i.message}`).join("; ").slice(0, 500);
+export const issuesText = (e: z.ZodError): string =>
+  e.issues
+    .map((i) => `${i.path.join(".") || "query"}: ${i.message}`)
+    .join("; ")
+    .slice(0, 500);

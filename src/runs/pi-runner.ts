@@ -37,9 +37,7 @@ export interface PiRunnerOptions {
    * input and skill packs, and again if the run starts over on another model. What it registers with `onEnd` runs when
    * that attempt ends, however it ends (run-scoped clients).
    */
-  tools?:
-    | AgentTool<any>[]
-    | ((run: { packs: readonly string[]; input: RunInput; signal: AbortSignal; onEnd: (f: () => unknown) => void }) => AgentTool<any>[] | Promise<AgentTool<any>[]>);
+  tools?: AgentTool<any>[] | ((run: { packs: readonly string[]; input: RunInput; signal: AbortSignal; onEnd: (f: () => unknown) => void }) => AgentTool<any>[] | Promise<AgentTool<any>[]>);
   /** Data sources (MCP servers) that are down at the start of a run; the system prompt names them. */
   unavailable?: (input: RunInput) => string[];
   /** Checked after the built-in rule that only registered tools run. */
@@ -67,7 +65,11 @@ const OBSERVED_OUTPUT_CHARS = 4000;
 const cutNote = (question: string) => (answerLang(question) === "zh" ? "\n\n_（回答被中断，请重新提问）_" : "\n\n_(The answer was cut off; please ask again.)_");
 
 const textOf = (m: AssistantMessage | undefined): string =>
-  (m?.content ?? []).filter((c): c is Extract<typeof c, { type: "text" }> => c.type === "text").map((c) => c.text).join("").trim();
+  (m?.content ?? [])
+    .filter((c): c is Extract<typeof c, { type: "text" }> => c.type === "text")
+    .map((c) => c.text)
+    .join("")
+    .trim();
 
 /** A structured run's result: the output, and as the answer (logs, spans) the same as JSON. */
 const submitted = (value: unknown) => ({ answer: JSON.stringify(value), output: value });
@@ -77,7 +79,14 @@ const submitted = (value: unknown) => ({ answer: JSON.stringify(value), output: 
  * run's `packs` say (startup checks that no routine names one; this does not rely on it).
  */
 const packView = (index: SkillPackIndex, keep: (p: SkillPack) => boolean) =>
-  new SkillPackIndex(new Map(index.list().filter((p) => !p.pipeline && keep(p)).map((p) => [p.name, p])));
+  new SkillPackIndex(
+    new Map(
+      index
+        .list()
+        .filter((p) => !p.pipeline && keep(p))
+        .map((p) => [p.name, p]),
+    ),
+  );
 
 const lastAssistant = (messages: AgentMessage[]): AssistantMessage | undefined => messages.findLast(isAnswer);
 
@@ -139,7 +148,10 @@ export class PiAgentRunner implements AgentRunner {
       const picked = o.llmModels.policy.pick(chain, { vision: !!images, skip: tried, ...(first && { first }) });
       if (!picked) {
         if (budgetError) throw budgetError;
-        const last = o.llmModels.policy.steps(chain).map((s) => s.breaker.lastError).find(Boolean);
+        const last = o.llmModels.policy
+          .steps(chain)
+          .map((s) => s.breaker.lastError)
+          .find(Boolean);
         throw new RunError(new ModelUnavailableError(chain, last).message, "model_unavailable");
       }
       try {
@@ -250,7 +262,8 @@ export class PiAgentRunner implements AgentRunner {
     let holds = input.confidential === true || (part.earlier ?? []).some((c) => keeps.has(c.name) || wasConfidential(c));
     const guard: ToolGuard = async (call) => {
       if (!names.has(call.name)) return { ok: false, reason: `unknown tool ${call.name}` };
-      if (holds && (peerToolNames.has(call.name) || call.name === EXEC_TOOL)) return { ok: false, reason: "this run has read source code, which other agents and commands may not get. Go on without them." };
+      if (holds && (peerToolNames.has(call.name) || call.name === EXEC_TOOL))
+        return { ok: false, reason: "this run has read source code, which other agents and commands may not get. Go on without them." };
       if (keeps.has(call.name)) holds = true;
       return o.guard ? o.guard({ ...call, packs }) : { ok: true };
     };
@@ -317,7 +330,15 @@ export class PiAgentRunner implements AgentRunner {
         // One chat span per gateway request: retries and the tool-less final turn each get their own.
         onAttempt: (attempt, request, options) => {
           const span = startChatSpan({
-            ...agentChatRequest(step.model, request, options, { captureContent, chain, gateway: step.gateway, ...(effortNow && { effort: effortNow }), phase: lastTurn ? "final" : "investigate", attempt, ...(images && { images: images.length }) }),
+            ...agentChatRequest(step.model, request, options, {
+              captureContent,
+              chain,
+              gateway: step.gateway,
+              ...(effortNow && { effort: effortNow }),
+              phase: lastTurn ? "final" : "investigate",
+              attempt,
+              ...(images && { images: images.length }),
+            }),
             priced: isPriced(step.model),
           });
           return (msg) => endChatSpan(span, { msg, captureContent });
@@ -331,8 +352,7 @@ export class PiAgentRunner implements AgentRunner {
           return note ? { content: [{ type: "text" as const, text: note }, ...result.content] } : undefined;
         },
       }),
-      transformContext: async (messages) =>
-        compactToBudget(messages, { maxTokens: budget.maxInputTokens, charsPerToken: o.charsPerToken }).messages,
+      transformContext: async (messages) => compactToBudget(messages, { maxTokens: budget.maxInputTokens, charsPerToken: o.charsPerToken }).messages,
       finishTurn: (turn) => (turnEnds(turn.toolResults, turn.context.messages) ? { action: "end" } : undefined),
     });
 
@@ -345,16 +365,20 @@ export class PiAgentRunner implements AgentRunner {
     // answers to them.
     const store = async (s: Omit<Step, "last">): Promise<string | undefined> => {
       if (!journal || ctx.signal.aborted) return undefined;
-      const begin = !before && s.turn === 1 && {
-        system: agent.state.messages[0] as Transcript["system"],
-        versions: { model: `${step.model.provider}/${step.model.id}`, ...skills() },
-      };
+      const begin = !before &&
+        s.turn === 1 && {
+          system: agent.state.messages[0] as Transcript["system"],
+          versions: { model: `${step.model.provider}/${step.model.id}`, ...skills() },
+        };
       return journal.add({ ...s, ...(lastTurn && { last: lastTurn }) }, { activeMs: now() - (ctx.startedAt ?? now()), ...(begin && { begin }) });
     };
     const skills = () => {
       const used = packs.flatMap((name) => index.get(name) ?? []);
       const version = packsVersion(used);
-      const digests = used.flatMap((p) => (p.digest ? [`${p.name}@${p.digest}`] : [])).sort().join(",");
+      const digests = used
+        .flatMap((p) => (p.digest ? [`${p.name}@${p.digest}`] : []))
+        .sort()
+        .join(",");
       return version && { skills: version, ...(digests && { digests }) };
     };
     const storeResult = async (call: Pick<ToolCall, "id" | "name">, o: Parameters<typeof resultMessage>[1]): Promise<ToolResultMessage> => {
@@ -622,10 +646,7 @@ export class PiAgentRunner implements AgentRunner {
   }
 
   /** How the last request ended. Content rejections (context too long, filters) do not count against the model. */
-  private check(
-    last: AssistantMessage | undefined,
-    ctx: RunContext,
-  ): { kind: "ok" } | { kind: "aborted" } | { kind: "error"; message: string; outcome: "failure" | "neutral"; failure?: string } {
+  private check(last: AssistantMessage | undefined, ctx: RunContext): { kind: "ok" } | { kind: "aborted" } | { kind: "error"; message: string; outcome: "failure" | "neutral"; failure?: string } {
     if (ctx.signal.aborted || last?.stopReason === "aborted") return { kind: "aborted" };
     if (!last) return { kind: "error", message: "the model returned nothing", outcome: "failure", failure: "no response" };
     if (last.stopReason === "error") {

@@ -50,13 +50,24 @@ describe("checkImages", () => {
     expect(r.images[0]).toMatchObject({ mimeType: "image/png", name: "image", bytes: 24 });
   });
   it("bounds count, size and total, the size before decoding", () => {
-    const r = checkImages([{ data: b64(png(200)), name: "big" }, { data: b64(png(70)), name: "a" }, { data: b64(png(70)), name: "b" }, { data: b64(png()), name: "c" }], limits);
+    const r = checkImages(
+      [
+        { data: b64(png(200)), name: "big" },
+        { data: b64(png(70)), name: "a" },
+        { data: b64(png(70)), name: "b" },
+        { data: b64(png()), name: "c" },
+      ],
+      limits,
+    );
     expect(r.images.map((i) => i.name)).toEqual(["a", "c"]); // b would not fit the total; the small c still does
     expect(r.refused).toEqual([
       { name: "big", reason: "too_large" },
       { name: "b", reason: "total_too_large" },
     ]);
-    const many = checkImages([1, 2, 3].map((n) => ({ data: b64(png()), name: `n${n}` })), { ...limits, maxTotalBytes: 1000 });
+    const many = checkImages(
+      [1, 2, 3].map((n) => ({ data: b64(png()), name: `n${n}` })),
+      { ...limits, maxTotalBytes: 1000 },
+    );
     expect(many.refused).toEqual([{ name: "n3", reason: "too_many" }]);
   });
   it("cleans names", () => {
@@ -154,7 +165,7 @@ describe("PiAgentRunner with images", () => {
     return { runner, stream };
   };
   const parts = (c: { context: { messages: unknown[] } }) =>
-    c.context.messages.flatMap((m) => ((m as { content?: unknown }).content instanceof Array ? ((m as { content: { type: string }[] }).content) : [])).map((p) => p.type);
+    c.context.messages.flatMap((m) => ((m as { content?: unknown }).content instanceof Array ? (m as { content: { type: string }[] }).content : [])).map((p) => p.type);
 
   it("sends the image on the first request, to the vision model only", async () => {
     const { runner, stream } = make(`${TEXT}\n${SEES}`, "{ model: text }, { model: seer }");

@@ -21,7 +21,10 @@ describe("audit feed", () => {
       }
       seen.push(`read ${transactions}`);
       const [after, upTo, limit] = values as [string, string, number];
-      const rows = reads.shift()!.filter((s) => BigInt(s) > BigInt(after) && BigInt(s) <= BigInt(upTo)).slice(0, limit);
+      const rows = reads
+        .shift()!
+        .filter((s) => BigInt(s) > BigInt(after) && BigInt(s) <= BigInt(upTo))
+        .slice(0, limit);
       return { rows: rows.map((s) => ({ seq: String(s) })) };
     };
     const db: Transactor = {
@@ -48,12 +51,34 @@ describe("audit feed", () => {
   });
 
   it("reads again in another transaction once nobody writes: the number arrived, or never will", async () => {
-    const f = fake([[1, 2, 4], [1, 2, 3, 4, 5, 7]], false);
+    const f = fake(
+      [
+        [1, 2, 4],
+        [1, 2, 3, 4, 5, 7],
+      ],
+      false,
+    );
     // Not 5 and 7: nobody checked whether 6 is still being written.
     expect(await f.read("0")).toEqual([1, 2, 3, 4]);
     expect(f.seen).toEqual(["read 1", "locks", "read 2"]);
-    expect(await fake([[1, 2, 4], [1, 2, 4]], false).read("0")).toEqual([1, 2, 4]);
-    expect(await fake([[1, 3], [1, 2, 3]], false).read("0", 2)).toEqual([1, 2]);
+    expect(
+      await fake(
+        [
+          [1, 2, 4],
+          [1, 2, 4],
+        ],
+        false,
+      ).read("0"),
+    ).toEqual([1, 2, 4]);
+    expect(
+      await fake(
+        [
+          [1, 3],
+          [1, 2, 3],
+        ],
+        false,
+      ).read("0", 2),
+    ).toEqual([1, 2]);
   });
 
   it("refuses a cursor or limit that is none", async () => {
@@ -92,7 +117,9 @@ describe.skipIf(!admin)("audit feed on PostgreSQL", () => {
     await migrate({ url, log: quiet });
     db = new Database({ url, poolSize: 2, queryTimeoutMs: 5000, log: quiet });
     action = (
-      await (await connect()).query(
+      await (
+        await connect()
+      ).query(
         `INSERT INTO actions (type, cluster, namespace, name, params_hash, service, environment, requester, reason, evidence, channel, expires_at)
          VALUES ('restart_deployment', 'c', 'n', 'd', 'h', 's', 'test', 'U1', 'r', '[]', 'C1', now()) RETURNING id`,
       )
@@ -182,7 +209,7 @@ describe.skipIf(!admin)("audit feed on PostgreSQL", () => {
       }),
     ).finally(() => (writing = false));
     const got: string[] = [];
-    for (let last = false; ; ) {
+    for (let last = false; ;) {
       const page = await createAuditFeed(db).read({ afterSeq: got.at(-1) ?? "0", limit: 7 });
       got.push(...page.map((e) => e.seq));
       if (last && !page.length) break;

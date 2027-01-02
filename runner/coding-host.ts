@@ -20,26 +20,33 @@ import type { HarnessAdapter, HarnessResult } from "./types.js";
 
 const price = z.strictObject({ input: z.number(), output: z.number(), cacheRead: z.number().optional(), cacheWrite: z.number().optional() });
 
-export const hostSchema = z.strictObject({
-  moose: z.strictObject({ url: z.url(), allowHttp: z.boolean().default(false) }),
-  gateway: z.strictObject({ baseUrl: z.url() }),
-  model: z.strictObject({ id: z.string().min(1), contextWindow: z.number().int().positive().optional(), maxTokens: z.number().int().positive().optional(), reasoning: z.boolean().optional(), price: price.optional() }),
-  // The repositories a job may name. Checks come from here, never from the job.
-  repos: z.record(
-    z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
-    z.strictObject({
-      url: z.string().min(1),
-      checks: z.array(z.strictObject({ name: z.string().min(1), argv: z.array(z.string()).min(1), timeoutSec: z.number().int().positive().max(86_400).default(600) })).default([]),
+export const hostSchema = z
+  .strictObject({
+    moose: z.strictObject({ url: z.url(), allowHttp: z.boolean().default(false) }),
+    gateway: z.strictObject({ baseUrl: z.url() }),
+    model: z.strictObject({
+      id: z.string().min(1),
+      contextWindow: z.number().int().positive().optional(),
+      maxTokens: z.number().int().positive().optional(),
+      reasoning: z.boolean().optional(),
+      price: price.optional(),
     }),
-  ),
-  coding: codingSchema.prefault({}),
-  /** Shared with the agent's user: the jobs' checkouts and homes. */
-  workDir: z.string().default("/var/lib/moose-work"),
-  /** The runner's alone: the Git mirrors. */
-  stateDir: z.string().default("/var/lib/moose-runner"),
-  agentSocket: z.string().default("/run/moose-agent.sock"),
-  captureContent: z.boolean().default(false),
-})
+    // The repositories a job may name. Checks come from here, never from the job.
+    repos: z.record(
+      z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
+      z.strictObject({
+        url: z.string().min(1),
+        checks: z.array(z.strictObject({ name: z.string().min(1), argv: z.array(z.string()).min(1), timeoutSec: z.number().int().positive().max(86_400).default(600) })).default([]),
+      }),
+    ),
+    coding: codingSchema.prefault({}),
+    /** Shared with the agent's user: the jobs' checkouts and homes. */
+    workDir: z.string().default("/var/lib/moose-work"),
+    /** The runner's alone: the Git mirrors. */
+    stateDir: z.string().default("/var/lib/moose-runner"),
+    agentSocket: z.string().default("/run/moose-agent.sock"),
+    captureContent: z.boolean().default(false),
+  })
   // runHarness refuses such a job, and a failed job is final: every queued one would be lost.
   .refine((c) => c.coding.limits.maxCostUsd === undefined || c.model.price !== undefined, { path: ["model", "price"], message: "coding.limits.maxCostUsd needs the model's price" });
 export type HostConfig = z.infer<typeof hostSchema>;
@@ -73,9 +80,10 @@ const run = promisify(execFile);
 
 /** The runner's own git: no configuration from anywhere, and the token in the environment, not in a URL or argv. */
 function git(args: string[], token?: { url: string; value: string }): Promise<unknown> {
-  const auth = token && /^https:/.test(token.url)
-    ? { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `http.${token.url}.extraHeader`, GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`oauth2:${token.value}`).toString("base64")}` }
-    : {};
+  const auth =
+    token && /^https:/.test(token.url)
+      ? { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `http.${token.url}.extraHeader`, GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`oauth2:${token.value}`).toString("base64")}` }
+      : {};
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: "/nonexistent", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0", ...auth };
   return run("git", args, { env, timeout: 10 * 60_000, maxBuffer: 16 << 20 });
 }
@@ -84,7 +92,11 @@ function git(args: string[], token?: { url: string; value: string }): Promise<un
 export async function checkout(o: { mirrors: string; name: string; url: string; commit: string; dest: string; token?: string }): Promise<void> {
   const mirror = join(o.mirrors, `${o.name}.git`);
   const token = o.token ? { url: o.url, value: o.token } : undefined;
-  const has = () => git(["-C", mirror, "cat-file", "-e", `${o.commit}^{commit}`]).then(() => true, () => false);
+  const has = () =>
+    git(["-C", mirror, "cat-file", "-e", `${o.commit}^{commit}`]).then(
+      () => true,
+      () => false,
+    );
   if (!(await stat(mirror).catch(() => undefined))) {
     // Cloned aside and renamed: a clone cut short must not pass for a mirror.
     const partial = `${mirror}.partial`;

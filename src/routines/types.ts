@@ -102,7 +102,8 @@ export function stepPackIssues(cfg: Pick<Config, "routines" | "agent" | "routes"
       if (b?.wallClockSec !== undefined && b.wallClockSec > cfg.agent.wallClockSec.job) {
         issues.push(`skill pack ${t.pack.name}: pipeline.classify.budget.wallClockSec may not exceed agent.wallClockSec.job (${cfg.agent.wallClockSec.job})`);
       }
-      if (b?.maxSteps !== undefined && b.maxSteps > cfg.agent.maxSteps) issues.push(`skill pack ${t.pack.name}: pipeline.classify.budget.maxSteps may not exceed agent.maxSteps (${cfg.agent.maxSteps})`);
+      if (b?.maxSteps !== undefined && b.maxSteps > cfg.agent.maxSteps)
+        issues.push(`skill pack ${t.pack.name}: pipeline.classify.budget.maxSteps may not exceed agent.maxSteps (${cfg.agent.maxSteps})`);
     }
   }
   return issues;

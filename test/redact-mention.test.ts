@@ -134,7 +134,14 @@ describe("what the Slack entry removes", () => {
       expect(redact("token=`abc123def`", { knownOnly }).text).toBe("token=`[REDACTED]`");
       // No complete interpolation inside its own backticks.
       expect(redact("password: `abc${defgh` and `${x}`", { knownOnly }).text).toBe("password: `[REDACTED]` and `${x}`");
-      for (const text of ["the `password:` field", "set `token` = `x`", "const tokenKey = `${prefix}:${id}`;", "const token = `Bearer ${value}`;", "secretName = `moose-${name}-tls`", "password: `see the vault`"]) {
+      for (const text of [
+        "the `password:` field",
+        "set `token` = `x`",
+        "const tokenKey = `${prefix}:${id}`;",
+        "const token = `Bearer ${value}`;",
+        "secretName = `moose-${name}-tls`",
+        "password: `see the vault`",
+      ]) {
         expect(redact(text, { knownOnly }).text).toBe(text);
       }
     }
@@ -146,7 +153,29 @@ describe("what the Slack entry removes", () => {
   });
 
   it("stays linear on long hostile text", () => {
-    for (const unit of ["?token=", "?token=a&", "token=ab&", `?${"a".repeat(80)}token=`, "&amp;password=", "?token=a>", "?token=a|", "<https://a?token=abcdef", "?token=abcdef>", "<a:?token=abcdef|", "_glpat-", "-_ghp_", "__github_pat_", "_eyJ", "-_xoxb-", "password=`", "password=`${", "password=`a${{", "?token=abcdef|", "&token=ab>.?", "password=&amp;"]) {
+    for (const unit of [
+      "?token=",
+      "?token=a&",
+      "token=ab&",
+      `?${"a".repeat(80)}token=`,
+      "&amp;password=",
+      "?token=a>",
+      "?token=a|",
+      "<https://a?token=abcdef",
+      "?token=abcdef>",
+      "<a:?token=abcdef|",
+      "_glpat-",
+      "-_ghp_",
+      "__github_pat_",
+      "_eyJ",
+      "-_xoxb-",
+      "password=`",
+      "password=`${",
+      "password=`a${{",
+      "?token=abcdef|",
+      "&token=ab>.?",
+      "password=&amp;",
+    ]) {
       const start = performance.now();
       entry(unit.repeat(Math.ceil(1_000_000 / unit.length)));
       expect(performance.now() - start, unit).toBeLessThan(2000);

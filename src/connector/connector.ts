@@ -39,7 +39,10 @@ export const connectorSchema = z
       // Absent: Moose finds comments by polling alone.
       webhook: z.strictObject({ port: z.number().int().min(0).max(65535).default(3003) }).optional(),
       // The branches `publish` may write to: `<Moose's bot.name>/`, in lower case, with `-` for anything but a-z and 0-9.
-      branchPrefix: z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*\/$/, "must be the bot's name and a slash, e.g. moose/").optional(),
+      branchPrefix: z
+        .string()
+        .regex(/^[a-z0-9]+(-[a-z0-9]+)*\/$/, "must be the bot's name and a slash, e.g. moose/")
+        .optional(),
     }),
   })
   .refine((c) => !c.gitlab.allow.includes("publish") || c.gitlab.branchPrefix !== undefined, { path: ["gitlab", "branchPrefix"], message: "is needed when allow has publish" })
@@ -94,7 +97,11 @@ export function createConnector(o: ConnectorOptions) {
     const token = publishing ? secrets.publishToken : secrets.token;
     if (!token) return refused("there is no token for this account");
     const method = parsed.data!.method;
-    const report = (status: number, extra: object = {}) => log.info({ method, row: call.row, project: call.project, ...(call.group !== undefined && { group: call.group }), ...(publishing && { as: "publish" }), mr: call.iid, status, ...extra }, "gitlab call");
+    const report = (status: number, extra: object = {}) =>
+      log.info(
+        { method, row: call.row, project: call.project, ...(call.group !== undefined && { group: call.group }), ...(publishing && { as: "publish" }), mr: call.iid, status, ...extra },
+        "gitlab call",
+      );
     if (now() - windowStart >= 60_000) [windowStart, calls] = [now(), 0];
     calls += 1 + (call.look?.urls.length ?? 0);
     if (calls > CALLS_PER_MINUTE) {

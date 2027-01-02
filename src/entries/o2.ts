@@ -27,15 +27,15 @@ export interface O2EntryOptions {
   images?: { limits: ImageLimits; sees: (chain: string) => boolean };
 }
 
-const QueryRequest = z.object({
-  query: z.string(),
-  history: z
-    .array(z.object({ role: z.string(), content: z.unknown() }).loose())
-    .nullish(),
-  context: z.record(z.string(), z.unknown()).nullish(),
-  // The panel's pasted images, base64 (mime_type is not trusted: the type comes from the bytes).
-  images: z.array(z.object({ data: z.unknown(), filename: z.unknown() }).loose()).nullish(),
-}).loose();
+const QueryRequest = z
+  .object({
+    query: z.string(),
+    history: z.array(z.object({ role: z.string(), content: z.unknown() }).loose()).nullish(),
+    context: z.record(z.string(), z.unknown()).nullish(),
+    // The panel's pasted images, base64 (mime_type is not trusted: the type comes from the bytes).
+    images: z.array(z.object({ data: z.unknown(), filename: z.unknown() }).loose()).nullish(),
+  })
+  .loose();
 
 const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const EMAIL = /^[^\s@]{1,128}@[^\s@]{1,128}$/;
@@ -182,7 +182,13 @@ export function createO2Entry(o: O2EntryOptions) {
     const { notes: orgNote, server } = orgNotes(orgId, cfg.orgs, asUser);
     const rawImages = body.images ?? [];
     const sees = !!o.images && o.images.sees(cfg.chain ?? "agent");
-    const checked = o.images && sees ? checkImages(rawImages.map((i) => ({ data: i.data, name: i.filename })), o.images.limits) : { images: [], refused: [] };
+    const checked =
+      o.images && sees
+        ? checkImages(
+            rawImages.map((i) => ({ data: i.data, name: i.filename })),
+            o.images.limits,
+          )
+        : { images: [], refused: [] };
     const notes = [...orgNote, ...imageNotes(sees ? checked : { images: [], refused: rawImages.map(() => ({ name: "image", reason: "empty" as const })) }, sees)];
     if (rawImages.length > 0) {
       log.info({ session, sent: rawImages.length, used: checked.images.length, refused: checked.refused.map((r) => r.reason), sees }, "o2 images");

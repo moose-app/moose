@@ -11,7 +11,12 @@ const MAX_ANSWER_BYTES = 8 * 1024 * 1024;
 const MAX_LINE_BYTES = 64 * 1024;
 
 const opError = z.object({ error: z.object({ code: z.enum(ERROR_CODES), message: z.string() }) });
-const searchLine = z.union([opError, z.object({ end: z.literal(true) }), z.object({ repo: z.string(), why: z.string() }), z.object({ repo: z.string(), path: z.string(), line: z.number().int().min(1) })]);
+const searchLine = z.union([
+  opError,
+  z.object({ end: z.literal(true) }),
+  z.object({ repo: z.string(), why: z.string() }),
+  z.object({ repo: z.string(), path: z.string(), line: z.number().int().min(1) }),
+]);
 
 async function post(socketPath: string, path: string, body: unknown, signal: AbortSignal): Promise<IncomingMessage> {
   const req = request({ socketPath, path, method: "POST", agent: false, signal, headers: { "content-type": "application/json" } });
@@ -76,7 +81,8 @@ async function* search(socketPath: string, body: WorkspaceOps["/search"]["req"],
 
 export function createOps(sockets: WorkspaceConfig["sockets"]): Ops {
   return {
-    workspace: async <K extends Exclude<keyof WorkspaceOps, "/search">>(op: K, req: WorkspaceOps[K]["req"], signal: AbortSignal) => (await ask(sockets.workspace, op, req, signal)) as WorkspaceOps[K]["res"],
+    workspace: async <K extends Exclude<keyof WorkspaceOps, "/search">>(op: K, req: WorkspaceOps[K]["req"], signal: AbortSignal) =>
+      (await ask(sockets.workspace, op, req, signal)) as WorkspaceOps[K]["res"],
     search: (req, signal) => search(sockets.workspace, req, signal),
     sync: async (repo, signal) => (await ask(sockets.sync, "/sync", { repo }, signal)) as SyncOps["/sync"]["res"],
   };

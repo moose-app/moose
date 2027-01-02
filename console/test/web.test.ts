@@ -4,7 +4,10 @@ import { ApiError, noteFailure, request } from "../web/api.js";
 const answer = (status: number, body: unknown) => vi.fn(async () => new Response(JSON.stringify(body), { status }));
 const failure = async (fetch: ReturnType<typeof vi.fn>) => {
   vi.stubGlobal("fetch", fetch);
-  return request("/api/v1/tasks/x/notes", { method: "POST" }).then(() => undefined, (err: unknown) => err as ApiError);
+  return request("/api/v1/tasks/x/notes", { method: "POST" }).then(
+    () => undefined,
+    (err: unknown) => err as ApiError,
+  );
 };
 afterEach(() => vi.unstubAllGlobals());
 

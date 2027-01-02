@@ -32,7 +32,15 @@ const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 const V1 = ["def handler(req):", "    user = req.body.user", "    query = 'select ' + user", "    run(query)", "    audit(user)", "    return query"].join("\n");
 
 type Finding = { issue_header: string; start_line: number; end_line: number; confidence?: number; issue_content?: string; relevant_file?: string; existing_code?: string; improved_code?: string };
-const finding = (header: string, start: number, end = start, o: Partial<Finding> = {}) => ({ relevant_file: "app.py", issue_header: header, issue_content: `${header}.`, start_line: start, end_line: end, confidence: 9, ...o });
+const finding = (header: string, start: number, end = start, o: Partial<Finding> = {}) => ({
+  relevant_file: "app.py",
+  issue_header: header,
+  issue_content: `${header}.`,
+  start_line: start,
+  end_line: end,
+  confidence: 9,
+  ...o,
+});
 
 describe.skipIf(!admin)("code review on PostgreSQL", () => {
   const name = `r_${randomBytes(6).toString("hex")}`;
@@ -104,7 +112,16 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
         head_pipeline: gl.pipeline ? { id: 1, sha: gl.head, status: "running" } : null,
       }),
       openMergeRequests: async () => [{ iid: 1, sha: gl.head, title: "Add a handler", state: "opened", web_url: "" }],
-      diffs: async () => [{ old_path: "app.py", new_path: "app.py", diff: `@@ -0,0 +1,${gl.content.split("\n").length} @@\n${gl.content.split("\n").map((l) => `+${l}`).join("\n")}\n` }],
+      diffs: async () => [
+        {
+          old_path: "app.py",
+          new_path: "app.py",
+          diff: `@@ -0,0 +1,${gl.content.split("\n").length} @@\n${gl.content
+            .split("\n")
+            .map((l) => `+${l}`)
+            .join("\n")}\n`,
+        },
+      ],
       file: async (_p: string, _path: string, ref: string) => ({ content: Buffer.from(commits.get(ref) ?? gl.content).toString("base64") }),
       discussions: async function* (_p: string, iid: number) {
         yield of(iid);
@@ -119,7 +136,10 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
         const n = note(iid, body);
         return { id: `d${n.id}`, notes: [n] };
       },
-      editNote: async (_p: string, iid: number, id: number, body: string) => void (of(iid).flatMap((d) => d.notes).find((n) => n.id === id)!.body = body),
+      editNote: async (_p: string, iid: number, id: number, body: string) =>
+        void (of(iid)
+          .flatMap((d) => d.notes)
+          .find((n) => n.id === id)!.body = body),
     };
     const review = createReview({
       cfg: reviewSchema.parse({ mode: o.mode ?? "auto", projects: o.projects ?? ["a/b"], commands: o.commands ?? [], context: { incidents: true } }),
@@ -148,19 +168,34 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     /** The runner's part: the queued job ends with these findings. */
     async function complete(found: object[], o: { commit?: string; warnings?: string[] } = {}) {
       const claimed = (await tx((t) => jobs.claim(t, { kind: "review", runnerId: "r", ttlMs: 60_000 })))!;
-      const result = { schema_version: "1.0", status: "ok", reviewed_commit: o.commit ?? (claimed.job.spec as { headSha: string }).headSha, review: { key_issues_to_review: found }, warnings: o.warnings ?? [] } as never;
+      const result = {
+        schema_version: "1.0",
+        status: "ok",
+        reviewed_commit: o.commit ?? (claimed.job.spec as { headSha: string }).headSha,
+        review: { key_issues_to_review: found },
+        warnings: o.warnings ?? [],
+      } as never;
       await tx((t) => jobs.complete(t, claimed.lease, { state: "succeeded", result }));
       return claimed.job;
     }
     async function handle(jobId: string) {
       const events = [{ payload: { jobId } }] as never;
-      await review.handler.run({ events, signal: new AbortController().signal, complete: async (_e: unknown, commit?: (t: Tx) => Promise<unknown>) => void (await tx(async (t) => commit?.(t))) } as never);
+      await review.handler.run({
+        events,
+        signal: new AbortController().signal,
+        complete: async (_e: unknown, commit?: (t: Tx) => Promise<unknown>) => void (await tx(async (t) => commit?.(t))),
+      } as never);
       await deliver();
     }
     const run = async (found: object[], o?: Parameters<typeof complete>[1]) => handle((await complete(found, o)).id);
     let asked = 0;
     const ask = (discussion = "ask", iid = 1) =>
-      review.request({ project: "a/b", iid, note: { id: ++asked, body: "@moose review", system: false, author: { id: 5, username: "dev" }, created_at: "" }, discussion: { id: discussion, notes: [] } });
+      review.request({
+        project: "a/b",
+        iid,
+        note: { id: ++asked, body: "@moose review", system: false, author: { id: 5, username: "dev" }, created_at: "" },
+        discussion: { id: discussion, notes: [] },
+      });
     let improved = 1000;
     const improve = (discussion = "improve", body = "@moose improve", id = ++improved, iid = 1) =>
       review.improve({ project: "a/b", iid, note: { id, body, system: false, author: { id: 5, username: "dev" }, created_at: "" }, discussion: { id: discussion, notes: [] } });
@@ -172,8 +207,14 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     };
     const bodies = (iid = 1) => of(iid).flatMap((d) => d.notes.map((n) => n.body));
     const inline = () => of(1).filter((d) => d.notes[0]!.body.startsWith("**") && !d.notes[0]!.body.startsWith("**Code review"));
-    const summary = () => bodies().filter((b) => b.startsWith("**Code review")).at(-1)!;
-    const replies = (discussion: string) => of(1).find((d) => d.id === discussion)?.notes.map((n) => n.body) ?? [];
+    const summary = () =>
+      bodies()
+        .filter((b) => b.startsWith("**Code review"))
+        .at(-1)!;
+    const replies = (discussion: string) =>
+      of(1)
+        .find((d) => d.id === discussion)
+        ?.notes.map((n) => n.body) ?? [];
     const states = async () => (await rows<{ header: string; state: string }>("SELECT header, state FROM review_findings ORDER BY header, state")).map((r) => `${r.header}:${r.state}`);
     return { gl, api, review, ask, improve, push, run, complete, handle, deliver, bodies, inline, summary, replies, states };
   }
@@ -791,7 +832,11 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
       await s.push();
       await s.deliver();
       const done = await s.complete([finding("Second", 50)]);
-      await s.review.handler.run({ events: [{ payload: { jobId: done.id } }] as never, signal: new AbortController().signal, complete: async (_e: unknown, commit?: (t: Tx) => Promise<unknown>) => void (await tx(async (t) => commit?.(t))) } as never);
+      await s.review.handler.run({
+        events: [{ payload: { jobId: done.id } }] as never,
+        signal: new AbortController().signal,
+        complete: async (_e: unknown, commit?: (t: Tx) => Promise<unknown>) => void (await tx(async (t) => commit?.(t))),
+      } as never);
       const late = await claim();
       await s.push();
       await s.deliver();
@@ -802,7 +847,9 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
 
       // Its end, then the line it ends.
       s.gl.planStatus = "running";
-      const running = (await tx(async (t) => outbox.list(t, (await sessions.find(t, "gitlab:gitlab.example.com:a/b:mr:1:review"))!))).filter((r) => r.idempotencyKey.startsWith("review-status:")).at(-1)!;
+      const running = (await tx(async (t) => outbox.list(t, (await sessions.find(t, "gitlab:gitlab.example.com:a/b:mr:1:review"))!)))
+        .filter((r) => r.idempotencyKey.startsWith("review-status:"))
+        .at(-1)!;
       await s.push();
       await s.deliver();
       await sender.send(running);
@@ -814,7 +861,11 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
       const s = await start();
       const done = await s.complete([], { commit: "f".repeat(40) });
       // The end is written and held back.
-      await s.review.handler.run({ events: [{ payload: { jobId: done.id } }] as never, signal: new AbortController().signal, complete: async (_e: unknown, commit?: (t: Tx) => Promise<unknown>) => void (await tx(async (t) => commit?.(t))) } as never);
+      await s.review.handler.run({
+        events: [{ payload: { jobId: done.id } }] as never,
+        signal: new AbortController().signal,
+        complete: async (_e: unknown, commit?: (t: Tx) => Promise<unknown>) => void (await tx(async (t) => commit?.(t))),
+      } as never);
       const held = await tx((t) => outbox.claim(t, { holder: "late", ttlMs: 60_000, limit: 100 }));
       expect(held.map((h) => h.reply.idempotencyKey)).toEqual([`review-ended:${done.id}`]);
       await s.push();
@@ -875,7 +926,10 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
       expect(s.inline()).toHaveLength(before.ids + 1);
       expect(s.inline().at(-1)!.notes[0]!.body).toMatch(/^\*\*Audit\*\*[\s\S]*```suggestion:-0\+0\n {4}audit\(user\) {2}# checked\n```/);
       expect(s.replies("improve")).toEqual([
-        "One-click suggestions posted for `" + s.gl.head.slice(0, 8) + "`: 1.\n\nAlready commented on: 1.\n\nSimilar to an earlier comment, not posted: 1. Ask `review` to see them.\n\nWithout a one-click fix, not posted: 3. Ask `review` to see them.\n\n" + s.replies("improve")[0]!.match(/<!--[\s\S]*/)![0],
+        "One-click suggestions posted for `" +
+          s.gl.head.slice(0, 8) +
+          "`: 1.\n\nAlready commented on: 1.\n\nSimilar to an earlier comment, not posted: 1. Ask `review` to see them.\n\nWithout a one-click fix, not posted: 3. Ask `review` to see them.\n\n" +
+          s.replies("improve")[0]!.match(/<!--[\s\S]*/)![0],
       ]);
       expect(s.summary()).toBe(before.summary);
       expect(await rows("SELECT * FROM merge_reviews")).toEqual(before.row);
@@ -919,7 +973,7 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
       await s.ask();
       const second = await s.complete([fix("SQL injection", 2)]);
       // One session: the inbox hands them over one at a time.
-      expect((await rows("SELECT DISTINCT session_id FROM workspace_jobs"))).toHaveLength(1);
+      expect(await rows("SELECT DISTINCT session_id FROM workspace_jobs")).toHaveLength(1);
       await s.handle(first.id);
       await s.handle(second.id);
       expect(s.inline()).toHaveLength(1);
@@ -939,7 +993,11 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
       const replaced = expect.stringContaining("replaced this `improve` run: its comments carry the fixes");
       expect(s.replies("one")).toEqual([replaced]);
       await s.run([]);
-      for (const [d, want] of [["one", [replaced, expect.stringContaining("Done")]], ["again", [expect.stringContaining("Done")]]] as const) expect(s.replies(d)).toEqual(want);
+      for (const [d, want] of [
+        ["one", [replaced, expect.stringContaining("Done")]],
+        ["again", [expect.stringContaining("Done")]],
+      ] as const)
+        expect(s.replies(d)).toEqual(want);
     });
 
     it("answers one discussion that asked for both once", async () => {
@@ -1017,7 +1075,13 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
       // The repository has moved to the other host: the run is dropped.
       const moved = setup({ ...on, github: true });
       await moved.handle(job.id);
-      for (const r of [s.review, moved.review]) expect(r.render().filter((l) => l.startsWith("moose_review_runs_dropped_total")).map((l) => l.split(" ")[1])).toEqual(["0", "0"]);
+      for (const r of [s.review, moved.review])
+        expect(
+          r
+            .render()
+            .filter((l) => l.startsWith("moose_review_runs_dropped_total"))
+            .map((l) => l.split(" ")[1]),
+        ).toEqual(["0", "0"]);
       expect(s.review.render()).toContain('moose_commands_total{command="improve",outcome="failed"} 1');
       expect(moved.review.render()).toContain('moose_commands_total{command="improve",outcome="not_posted"} 1');
     });
@@ -1140,7 +1204,16 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     it("goes from a comment to suggestions through the GitLab entry, the runner and a fake engine", async () => {
       const s = setup(on);
       Object.assign(s.api, { member: async () => ({ state: "active", access_level: 30 }) });
-      const entry = createGitlabEntry({ cfg: { baseUrl: "https://gitlab.example.com", projects: ["a/b"], minAccessLevel: "developer", port: 0, reconcileSec: 60 } as never, api: s.api as never, db, inbox, sessions, outbox, log: quiet, review: s.review });
+      const entry = createGitlabEntry({
+        cfg: { baseUrl: "https://gitlab.example.com", projects: ["a/b"], minAccessLevel: "developer", port: 0, reconcileSec: 60 } as never,
+        api: s.api as never,
+        db,
+        inbox,
+        sessions,
+        outbox,
+        log: quiet,
+        review: s.review,
+      });
       const worker = new InboxWorker({ db, inbox, holder: "t", log: quiet, settleMs: 0, concurrency: 1, pollMs: 10 });
       worker.handle(GITLAB_EVENT, entry.handler);
       worker.handle("job_done", jobDoneHandler({ db, jobs, byKind: { review: s.review.handler }, log: quiet }));
@@ -1170,7 +1243,15 @@ writeFileSync(flag("--json-output"), JSON.stringify({ schema_version: "1.0", sta
         await drain();
         const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
         const config = reviewHostSchema.parse({ moose: { url, allowHttp: true }, gitlab: { url: "https://gitlab.example.com" }, projects: ["a/b"], engine: { command: [process.execPath, engine] } });
-        const running = runQueueRunner({ url, allowHttp: true, key, kind: config.kind, execute: reviewHost({ config, env: { PATH: process.env.PATH }, log: quiet }).execute, signal: stop.signal, log: quiet });
+        const running = runQueueRunner({
+          url,
+          allowHttp: true,
+          key,
+          kind: config.kind,
+          execute: reviewHost({ config, env: { PATH: process.env.PATH }, log: quiet }).execute,
+          signal: stop.signal,
+          log: quiet,
+        });
         await expect.poll(jobStates, { timeout: 8000 }).toEqual(["succeeded"]);
         stop.abort();
         await running;
@@ -1196,7 +1277,10 @@ writeFileSync(flag("--json-output"), JSON.stringify({ schema_version: "1.0", sta
     );
     expect(await tx((t) => incidentsNaming(t, ["billing"]))).toHaveLength(1);
     expect(await tx((t) => incidentsNaming(t, ["bill"]))).toHaveLength(0);
-    for (const [iid, visibility, want] of [[1, "private", true], [2, "public", false]] as const) {
+    for (const [iid, visibility, want] of [
+      [1, "private", true],
+      [2, "public", false],
+    ] as const) {
       const s = setup({ mode: "manual", visibility });
       await s.ask("ask", iid);
       const [job] = await rows<{ context: string }>("SELECT spec->>'context' AS context FROM workspace_jobs WHERE spec->>'iid' = $1", [String(iid)]);

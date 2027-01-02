@@ -69,10 +69,7 @@ function shown(description: string): string {
 }
 
 function draftBlocks(id: string, d: TicketDraft, dupes: JiraIssueRef[], dupesChecked: boolean, redactions: number, permalink: string, isPrivate: boolean) {
-  const head = [
-    `*Draft ticket* in \`${d.project}\` · ${d.type}${d.labels.length ? ` · ${d.labels.map((l) => `\`${l}\``).join(" ")}` : ""}`,
-    `*${esc(d.summary)}*`,
-  ];
+  const head = [`*Draft ticket* in \`${d.project}\` · ${d.type}${d.labels.length ? ` · ${d.labels.map((l) => `\`${l}\``).join(" ")}` : ""}`, `*${esc(d.summary)}*`];
   const dup = dupes.length
     ? `:warning: *Open tickets that may be the same:*\n${dupes.map((t) => `• <${t.url}|${t.key}> ${esc(clip(t.summary, 100))} (${esc(t.status)})`).join("\n")}`
     : dupesChecked
@@ -86,9 +83,7 @@ function draftBlocks(id: string, d: TicketDraft, dupes: JiraIssueRef[], dupesChe
     ...(priv ? [{ type: "section", text: { type: "mrkdwn", text: priv } }] : []),
     {
       type: "context",
-      elements: [
-        { type: "mrkdwn", text: `Nothing is in Jira yet${redactions ? ` · ${redactions} secret(s) redacted` : ""} · <${permalink}|source thread>` },
-      ],
+      elements: [{ type: "mrkdwn", text: `Nothing is in Jira yet${redactions ? ` · ${redactions} secret(s) redacted` : ""} · <${permalink}|source thread>` }],
     },
     {
       type: "actions",
@@ -130,7 +125,14 @@ export function createTicketCreate(): CodeSkill {
       }
 
       // The model proposes; configuration decides. A project, label or type outside it never reaches Jira.
-      const summaryR = redact(out.summary.split("\n")[0]!.replace(/\s+/g, " ").replace(/^\[[^\]]*\]\s*/, "").replace(/\.$/, "").trim());
+      const summaryR = redact(
+        out.summary
+          .split("\n")[0]!
+          .replace(/\s+/g, " ")
+          .replace(/^\[[^\]]*\]\s*/, "")
+          .replace(/\.$/, "")
+          .trim(),
+      );
       const descR = redact(capDescription(out.description.trim(), MAX_DESCRIPTION));
       if (!summaryR.text || !descR.text) return reply("I couldn't draft a ticket from this thread. Add a line on what it should be, e.g. `create a ticket to ...`.");
 
@@ -191,7 +193,13 @@ export function createTicketCreate(): CodeSkill {
         // The ticket exists by now: a failed reply must not turn into an error or a second Create.
         try {
           await ctx.notifier.reply({ kind: "slack", channel: taken.channel, threadTs: taken.threadTs }, `Created ${issue.key}: ${issue.url}`, [
-            { type: "section", text: { type: "mrkdwn", text: `:ticket: Created <${issue.url}|${issue.key}>: ${esc(taken.summary)}\n_Requested by <@${taken.requester}>${action.actor.id === taken.requester ? "" : `, created by <@${action.actor.id}>`}._` } },
+            {
+              type: "section",
+              text: {
+                type: "mrkdwn",
+                text: `:ticket: Created <${issue.url}|${issue.key}>: ${esc(taken.summary)}\n_Requested by <@${taken.requester}>${action.actor.id === taken.requester ? "" : `, created by <@${action.actor.id}>`}._`,
+              },
+            },
           ]);
         } catch (err) {
           ctx.log.warn({ err, key: issue.key }, "ticket created but the thread reply failed");
@@ -213,7 +221,9 @@ export function createTicketCreate(): CodeSkill {
           await t.drafts.put(action.value, taken);
           await tell(`Jira refused the ticket: ${err.message}. The draft is still there; try Create again, or ask the bot's owner.`);
         } else {
-          await tell(`I couldn't confirm that Jira created the ticket (${err instanceof JiraError ? err.message : "unexpected error"}). It may exist: search ${taken.project} for "${taken.summary}" before drafting it again.`);
+          await tell(
+            `I couldn't confirm that Jira created the ticket (${err instanceof JiraError ? err.message : "unexpected error"}). It may exist: search ${taken.project} for "${taken.summary}" before drafting it again.`,
+          );
         }
         return undefined;
       }

@@ -21,8 +21,7 @@ describe("inbox worker", () => {
     const inbox = new MemoryInbox(db);
     const worker = new InboxWorker({ db, inbox, holder: "w", log: quiet, settleMs: 0, concurrency: 4, pollMs: 10, backoffMs: [10, 10, 10], ...o });
     workers.push(worker);
-    const add = (sessionId: string, e: Partial<NewEvent> = {}) =>
-      db.transaction((tx) => inbox.add(tx, { source: "slack", dedupeKey: randomUUID(), sessionId, kind: "message", payload: {}, ...e }));
+    const add = (sessionId: string, e: Partial<NewEvent> = {}) => db.transaction((tx) => inbox.add(tx, { source: "slack", dedupeKey: randomUUID(), sessionId, kind: "message", payload: {}, ...e }));
     const start = (handler: Handler, kind = "message") => {
       worker.handle(kind, handler);
       worker.start();
@@ -80,7 +79,12 @@ describe("inbox worker", () => {
     });
     other.handle("job_done", handler(50));
     a.worker.handle("message", handler(0));
-    for (const [dedupeKey, kind] of [["1", "timer"], ["2", "job_done"], ["3", "message"]] as const) await a.add("s", { dedupeKey, kind });
+    for (const [dedupeKey, kind] of [
+      ["1", "timer"],
+      ["2", "job_done"],
+      ["3", "message"],
+    ] as const)
+      await a.add("s", { dedupeKey, kind });
     a.worker.start();
     await sleep(50);
     expect(ran).toEqual([]);
@@ -96,7 +100,10 @@ describe("inbox worker", () => {
     start({
       run: async (b) => {
         note("run");
-        await b.complete(b.events.filter((e) => e.dedupeKey === "b"), async () => note("commit b"));
+        await b.complete(
+          b.events.filter((e) => e.dedupeKey === "b"),
+          async () => note("commit b"),
+        );
         throw new PermanentError("x");
       },
       dead: async (tx, events) => {
@@ -106,7 +113,12 @@ describe("inbox worker", () => {
     });
     const ids = Object.fromEntries(await Promise.all(["a", "b", "c"].map(async (k) => [k, (await add("s", { dedupeKey: k })).id])));
     await expect.poll(() => seen.length, { timeout: 2000 }).toBe(4);
-    expect(seen).toEqual([["run", ids.a], ["commit b", ids.b], ["dead a", ids.a], ["dead c", ids.c]]);
+    expect(seen).toEqual([
+      ["run", ids.a],
+      ["commit b", ids.b],
+      ["dead a", ids.a],
+      ["dead c", ids.c],
+    ]);
     const later = (await db.transaction((tx) => inbox.claim(tx, { holder: "x", ttlMs: 1000, kinds: ["later"] })))!;
     expect(later.events.map((e) => e.flowId)).toEqual([ids.a, ids.c]);
     expect(flow.getStore()).toBeUndefined();
@@ -231,7 +243,12 @@ describe("inbox worker", () => {
     };
     worker.handle("message", { run });
     worker.handle("timer", { run });
-    for (const [dedupeKey, kind] of [["1", "message"], ["2", "message"], ["3", "timer"]] as const) await add("s", { dedupeKey, kind });
+    for (const [dedupeKey, kind] of [
+      ["1", "message"],
+      ["2", "message"],
+      ["3", "timer"],
+    ] as const)
+      await add("s", { dedupeKey, kind });
     worker.start();
     await expect.poll(() => seen).toEqual(["1+2", "1+2", "3"]);
   });

@@ -35,7 +35,9 @@ const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
 describe("a group/* entry", () => {
   it.each(["group/*", "group/sub/*", "a.b/c-d_e/*", "group/project"])("accepts %s", (e) => expect(isProjectEntry(e)).toBe(true));
-  it.each(["*", "/*", "*/a", "a/*/c", "a/b*", "a/*b", "a/**", "a/*/*", "a//*", "a/../*", "./*", "a/*/", "42/*", "a%2Fb/*", "a b/*", "group"])("refuses %s", (e) => expect(isProjectEntry(e)).toBe(false));
+  it.each(["*", "/*", "*/a", "a/*/c", "a/b*", "a/*b", "a/**", "a/*/*", "a//*", "a/../*", "./*", "a/*/", "42/*", "a%2Fb/*", "a b/*", "group"])("refuses %s", (e) =>
+    expect(isProjectEntry(e)).toBe(false),
+  );
 
   const list = projectList(["a/b/*", "solo/App"]);
   it.each([
@@ -148,9 +150,18 @@ describe("group/* in the configuration", () => {
   });
 
   it("limits a review runner's jobs to the group, on GitLab alone", async () => {
-    const config = reviewHostSchema.parse({ moose: { url: "https://relay.example.com" }, gitlab: { url: "https://gitlab.example.com" }, github: {}, projects: ["g/*", "o/repo"], engine: { command: ["true"] } });
+    const config = reviewHostSchema.parse({
+      moose: { url: "https://relay.example.com" },
+      gitlab: { url: "https://gitlab.example.com" },
+      github: {},
+      projects: ["g/*", "o/repo"],
+      engine: { command: ["true"] },
+    });
     const run = (project: string, provider?: "github") =>
-      reviewHost({ config, env: {}, log: quiet }).execute({ id: "j", spec: { ...(provider && { provider }), project, iid: 1, headSha: "a".repeat(40), context: "", minConfidence: 7 } } as never, new AbortController().signal);
+      reviewHost({ config, env: {}, log: quiet }).execute(
+        { id: "j", spec: { ...(provider && { provider }), project, iid: 1, headSha: "a".repeat(40), context: "", minConfidence: 7 } } as never,
+        new AbortController().signal,
+      );
     for (const [p, provider] of [["gx/app"], ["g/.."], ["other/app"], ["g/app", "github"]] as const) await expect(run(p, provider), p).rejects.toThrow("not configured");
     await expect(run("g/sub/app")).resolves.toMatchObject({ state: "failed" });
   });
@@ -194,7 +205,10 @@ describe("the connector with group/*", () => {
 
   const answer = (body: string) => {
     const cfg = connectorSchema.parse({ moose: { url: "https://relay.example.com" }, gitlab: { url: "https://gitlab.example.com", projects: ["group/*"], allow: ["read"] } });
-    return createConnector({ cfg, secrets: { key: "k".repeat(40), token: "t" }, log: quiet, signal: new AbortController().signal, fetch: async () => new Response(body) }).answer(get("/groups/group/merge_requests", list), 1000);
+    return createConnector({ cfg, secrets: { key: "k".repeat(40), token: "t" }, log: quiet, signal: new AbortController().signal, fetch: async () => new Response(body) }).answer(
+      get("/groups/group/merge_requests", list),
+      1000,
+    );
   };
 
   it("leaves unlisted projects out of a group's list, and passes on no other answer", async () => {
@@ -231,7 +245,17 @@ function fakeGitlab(projects = ["group/app", "group/sub/web", "other/shared"]) {
     const path = url.pathname.replace("/api/v4", "");
     calls.push(`${method} ${path}`);
     if (path === "/user") return Response.json(BOT);
-    const mr = (project: string) => ({ iid: 7, sha: HEAD, title: "Add a handler", state: "opened", web_url: "", head_pipeline: null, user: { can_merge: false }, references: { full: `${project}!7` }, updated_at: new Date(Date.now() - state.updatedAgoMs).toISOString() });
+    const mr = (project: string) => ({
+      iid: 7,
+      sha: HEAD,
+      title: "Add a handler",
+      state: "opened",
+      web_url: "",
+      head_pipeline: null,
+      user: { can_merge: false },
+      references: { full: `${project}!7` },
+      updated_at: new Date(Date.now() - state.updatedAgoMs).toISOString(),
+    });
     if (path === "/groups/group/merge_requests") return Response.json(projects.flatMap((p) => Array.from({ length: state.listed.get(p) ?? 1 }, () => mr(p))));
     const at = /^\/projects\/([^/]+)(\/.*)?$/.exec(path);
     const asked = at && decodeURIComponent(at[1]!).toLowerCase();
@@ -300,7 +324,10 @@ describe.skipIf(!admin)("group/* from a comment to a queued review", () => {
   });
 
   const notesStored = async () => (await rows<{ id: number }>("SELECT (payload->>'noteId')::int AS id FROM inbox_events ORDER BY 1")).map((r) => r.id);
-  const marks = async () => Object.fromEntries((await rows<{ project: string; at: Date }>("SELECT project, reconciled_at AS at FROM gitlab_reconcile")).map((r) => [r.project.replace("gitlab.example.com:", ""), r.at.getTime()]));
+  const marks = async () =>
+    Object.fromEntries(
+      (await rows<{ project: string; at: Date }>("SELECT project, reconciled_at AS at FROM gitlab_reconcile")).map((r) => [r.project.replace("gitlab.example.com:", ""), r.at.getTime()]),
+    );
   const mark = (project: string, agoMs: number) => rows(`INSERT INTO gitlab_reconcile VALUES ('gitlab.example.com:${project}', now() - interval '${agoMs} milliseconds')`);
   const MIN = 60_000;
 
@@ -388,9 +415,22 @@ describe.skipIf(!admin)("group/* from a comment to a queued review", () => {
     const fixed: string[] = [];
     const api = new GitlabApi({ baseUrl: MOOSE_SIDE, token: "t", fetch: async (input, init) => gl.handle(init?.method ?? "GET", new URL(String(input)), init?.body as string | undefined) });
     const spelled = ["Group/App"];
-    const review = createReview({ cfg: reviewSchema.parse({ mode: "manual", projects: ["group/*"] }), spelled, gitlabUrl: MOOSE_SIDE, api, db, jobs, sessions, outbox, mayWrite: async () => true, log: quiet });
+    const review = createReview({
+      cfg: reviewSchema.parse({ mode: "manual", projects: ["group/*"] }),
+      spelled,
+      gitlabUrl: MOOSE_SIDE,
+      api,
+      db,
+      jobs,
+      sessions,
+      outbox,
+      mayWrite: async () => true,
+      log: quiet,
+    });
     const entry = entryOn(gl, { spelled, review, fix: async (c) => (fixed.push(c.project), "on it") });
-    const id = await db.transaction((t) => addFinding(t, { project: "Group/App", mrIid: 7, headSha: HEAD }, { path: "app.py", line: 1, header: "h", content: "c", code: "run()", confidence: 9, state: "posted" }));
+    const id = await db.transaction((t) =>
+      addFinding(t, { project: "Group/App", mrIid: 7, headSha: HEAD }, { path: "app.py", line: 1, header: "h", content: "c", code: "run()", confidence: 9, state: "posted" }),
+    );
     const finding = gl.note("group/app", 0, BOT, `A finding ${marker(`review:${id}`)}`);
     const webhook = await listen("/gitlab/", entry.route);
     for (const n of [gl.note("group/app", 0, DEV, "@moose fix it"), gl.note("group/app", 0, DEV, "@moose useful", finding.id)]) {
@@ -431,7 +471,13 @@ describe.skipIf(!admin)("group/* from a comment to a queued review", () => {
       const relay = await listen("/connectors/v1/", connectors.route);
       const stop = new AbortController();
       const cfg = connectorSchema.parse({ moose: { url: relay, allowHttp: true }, gitlab: { url: INSIDE, projects: ["group/*"], allow: ["read", "comment"], webhook: {} } });
-      const c = createConnector({ cfg, secrets: { key: KEY, token: "t", webhookSecret: SECRET }, log: quiet, signal: stop.signal, fetch: (input, init) => (new URL(String(input)).origin === INSIDE ? inGitlab(input, init) : fetch(input, init)) });
+      const c = createConnector({
+        cfg,
+        secrets: { key: KEY, token: "t", webhookSecret: SECRET },
+        log: quiet,
+        signal: stop.signal,
+        fetch: (input, init) => (new URL(String(input)).origin === INSIDE ? inGitlab(input, init) : fetch(input, init)),
+      });
       const running = c.run();
       stoppers.push(async () => (stop.abort(), await running));
       webhook = await listen("/gitlab/", c.webhook);

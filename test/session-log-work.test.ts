@@ -52,7 +52,8 @@ describe("the session log's switch", () => {
     // A PEM key it would share with another purpose, in another wrapping too.
     const pem = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     const github = `${on()}\ngithub: { appId: 1, installationId: 1, repos: [o/r] }`;
-    for (const given of [pem, pem.replace(/\n/g, "\r\n")]) expect(() => load(github, { SESSION_LOG_KEY: given, GITHUB_APP_PRIVATE_KEY: pem, GITHUB_WEBHOOK_SECRET: "w".repeat(32) })).toThrow("is also another credential");
+    for (const given of [pem, pem.replace(/\n/g, "\r\n")])
+      expect(() => load(github, { SESSION_LOG_KEY: given, GITHUB_APP_PRIVATE_KEY: pem, GITHUB_WEBHOOK_SECRET: "w".repeat(32) })).toThrow("is also another credential");
     expect(load(on(", keyFromEnv: K"), { K: "k".repeat(32) }).secrets.sessionLogKey).toBe("k".repeat(32));
     expect(() => new SessionLog({ db: {} as never, places: {} as never, log: quiet, runs: "record" })).toThrow("without a key");
   });
@@ -85,11 +86,15 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
     await migrate({ url: url.href, log: quiet });
     db = new Database({ url: url.href, poolSize: 12, queryTimeoutMs: 5000, log: quiet });
     const project = async () => ({ visibility: "internal", merge_requests_access_level: "enabled", default_branch: "main" });
-    logOf = (more = {}) => createSessionLog({
-      cfg: { sessionLog: { enabled: true }, gitlab, github, codeChanges: { repos: { app: { project: "g/p" } } }, review: { mode: "auto" }, ...more } as never,
-      db, log: quiet, gitlab: { project }, github: { project },
-      slack: () => ({ channel: async (id) => ({ id, name: id, kind: id === "CPRIV" ? "private" : "public" }), botWorkspace: async () => ({ teamId: "T1" }) }),
-    })!;
+    logOf = (more = {}) =>
+      createSessionLog({
+        cfg: { sessionLog: { enabled: true }, gitlab, github, codeChanges: { repos: { app: { project: "g/p" } } }, review: { mode: "auto" }, ...more } as never,
+        db,
+        log: quiet,
+        gitlab: { project },
+        github: { project },
+        slack: () => ({ channel: async (id) => ({ id, name: id, kind: id === "CPRIV" ? "private" : "public" }), botWorkspace: async () => ({ teamId: "T1" }) }),
+      })!;
     log = logOf();
     jobs = new PgWorkspaceJobs(log);
   });
@@ -158,7 +163,11 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
       await sql("UPDATE workspace_jobs SET state = 'running', attempts = $2, lease_expires_at = now() - interval '1 second' WHERE id = $1", [lost.id, MAX_JOB_ATTEMPTS]);
       for (const n of [1, 0]) expect(await tx((t) => jobs.reap(t, 20))).toHaveLength(n);
       const all = await entries();
-      expect(all.map((e) => [e.kind, e.body.state, e.body.repo])).toEqual([["job", "succeeded", "app"], ["job", "cancelled", "app"], ["job", "failed", "app"]]);
+      expect(all.map((e) => [e.kind, e.body.state, e.body.repo])).toEqual([
+        ["job", "succeeded", "app"],
+        ["job", "cancelled", "app"],
+        ["job", "failed", "app"],
+      ]);
       expect(all[0]).toMatchObject({ visibility: { kind: "org" }, body: { job: job.id, kind: "code", status: "changed" } });
       expect(JSON.stringify(all)).not.toContain("secret");
     });
@@ -260,13 +269,18 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
     const asked: string[] = [];
     let notes: ReturnType<typeof note>[];
     const review = {
-      asks: () => false, ask: async () => undefined, improves: () => false, improve: async () => undefined, verdict: async () => undefined,
+      asks: () => false,
+      ask: async () => undefined,
+      improves: () => false,
+      improve: async () => undefined,
+      verdict: async () => undefined,
       request: async (c: { note: { id: number } }) => (asked.push(String(c.note.id)), "Reviewing."),
     };
     const common = () => ({ db, inbox, sessions, outbox: new PgReplyOutbox(), sessionLog: log, log: quiet, review });
     const onGitlab = () =>
       createGitlabEntry({
-        ...common(), cfg: gitlab,
+        ...common(),
+        cfg: gitlab,
         api: {
           me: async () => ({ id: 1, username: "moose" }),
           member: async (_p: string, user: number) => ({ state: "active", access_level: user === 2 ? 30 : 10 }),
@@ -277,8 +291,14 @@ describe.skipIf(!admin)("the session log of jobs, comments and actions", { timeo
       });
     const onGithub = () =>
       createGithubEntry({
-        ...common(), cfg: github, secret: "s",
-        api: { me: async () => ({ id: 1, username: "moose" }), permission: async () => "write", comment: async (_r: string, _k: string, id: number) => ({ note: notes.find((n) => n.id === id), bot: false, pr: 9 }) } as never,
+        ...common(),
+        cfg: github,
+        secret: "s",
+        api: {
+          me: async () => ({ id: 1, username: "moose" }),
+          permission: async () => "write",
+          comment: async (_r: string, _k: string, id: number) => ({ note: notes.find((n) => n.id === id), bot: false, pr: 9 }),
+        } as never,
       });
     /** Handles all stored events. */
     async function handle() {
@@ -364,13 +384,24 @@ services:
       const post = async (_c: string, _t: string | undefined, card: { text: string }) => String(cards.push(card.text));
       const service = new ActionService({
         cfg: actionsSchema.parse({ clusters: { "prod-1": { environment: "production", namespaces: ["pay"] } }, verify: { enabled: true } }),
-        db, controls, catalog, sessionLog, log: quiet, auditors: [OWNER],
+        db,
+        controls,
+        catalog,
+        sessionLog,
+        log: quiet,
+        auditors: [OWNER],
         exemptions: new WriteControlService({ cfg: wc, db, controls, post: async () => {}, log: quiet }),
         cards: { post, update: async () => {}, notice: async () => {} },
         groupMembers: async () => [],
       });
       const checks = new FollowUps({
-        db, service, cards: { post }, sessionLog, log: quiet, settleMinutes: 0, recheckMinutes: 0,
+        db,
+        service,
+        cards: { post },
+        sessionLog,
+        log: quiet,
+        settleMinutes: 0,
+        recheckMinutes: 0,
         cluster: async () => ({ status: "ok", detail: "secret detail", pods: [] }),
         alert: async () => ({ status: "clear", detail: "x" }),
       });
@@ -460,11 +491,16 @@ services:
             const a = await propose(service, { threadTs: `${n}.1`, name: `api-${n}` });
             expect(await service.approve(a.id, a.paramsHash, OWNER, "C1")).toMatchObject({ ok: true });
             // Whichever is first of the cluster's, until this one has run.
-            await expect.poll(async () => {
-              const got = await service.claim("prod-1", "x1");
-              if (got) await service.finish(got.id, "x1", "succeeded");
-              return (await sql("SELECT state FROM actions WHERE id = $1", [a.id]))[0]!.state;
-            }, { timeout: 15_000 }).toBe("succeeded");
+            await expect
+              .poll(
+                async () => {
+                  const got = await service.claim("prod-1", "x1");
+                  if (got) await service.finish(got.id, "x1", "succeeded");
+                  return (await sql("SELECT state FROM actions WHERE id = $1", [a.id]))[0]!.state;
+                },
+                { timeout: 15_000 },
+              )
+              .toBe("succeeded");
           }
         }),
         (async () => {
@@ -472,8 +508,11 @@ services:
         })(),
       ]);
       expect(errors).toEqual([]);
-      expect((await sql("SELECT body->>'event' AS event, count(*)::int AS n FROM session_entries GROUP BY 1 ORDER BY 1"))).toEqual([
-        { event: "approved", n: 20 }, { event: "claimed", n: 20 }, { event: "proposed", n: 20 }, { event: "succeeded", n: 20 },
+      expect(await sql("SELECT body->>'event' AS event, count(*)::int AS n FROM session_entries GROUP BY 1 ORDER BY 1")).toEqual([
+        { event: "approved", n: 20 },
+        { event: "claimed", n: 20 },
+        { event: "proposed", n: 20 },
+        { event: "succeeded", n: 20 },
       ]);
     });
   });
@@ -485,7 +524,11 @@ services:
       return { sessionId, id: (await tx((t) => tasks.create(t, { sessionId, title: "t", source: "slack", actor: "test" }))).id };
     };
     const state = async (id: string) => (await tx((t) => tasks.get(t, id)))!.state;
-    const start = (key: string, age = "0") => sql("INSERT INTO runs (origin, keys, work, route, state, asked_at, created_at) VALUES (gen_random_uuid()::text, $1, 'chat', 'kb', 'running', now(), clock_timestamp() - $2::interval) RETURNING id", [[key], age]);
+    const start = (key: string, age = "0") =>
+      sql(
+        "INSERT INTO runs (origin, keys, work, route, state, asked_at, created_at) VALUES (gen_random_uuid()::text, $1, 'chat', 'kb', 'running', now(), clock_timestamp() - $2::interval) RETURNING id",
+        [[key], age],
+      );
 
     it("are running while a run of theirs is open, also one of a session merged in, for a day at most", async () => {
       const a = await task("slack:T1:C1:1.1");
@@ -520,7 +563,10 @@ services:
       await tx((t) => jobs.cancel(t, id));
       await tx((t) => sessions.append(t, { sessionId: a.sessionId, kind: "result", body: { answer: "x" }, visibility: { kind: "org" } }));
       const items = (await tx((t) => tasks.timeline(t, a.id)))!;
-      expect(items.filter((i) => i.type !== "change").map((i) => [i.type, i.type === "entry" ? i.kind : undefined])).toEqual([["job", undefined], ["entry", "result"]]);
+      expect(items.filter((i) => i.type !== "change").map((i) => [i.type, i.type === "entry" ? i.kind : undefined])).toEqual([
+        ["job", undefined],
+        ["entry", "result"],
+      ]);
     });
   });
 });

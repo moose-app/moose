@@ -43,7 +43,15 @@ export class TaskCommands {
       if (!who.ok && who.reason !== "email_missing") {
         return who.reason === "lookup_failed" || who.reason === "lookup_unavailable" ? "I couldn't ask Slack about your account; try again shortly." : REFUSED;
       }
-      if (add) return await this.add(task, slackText(add[1]!).replace(/^[\s.!?]+$/, "").trim(), slack, who.ok ? who.email : undefined);
+      if (add)
+        return await this.add(
+          task,
+          slackText(add[1]!)
+            .replace(/^[\s.!?]+$/, "")
+            .trim(),
+          slack,
+          who.ok ? who.email : undefined,
+        );
       // Anything else a configured trigger brought here asks for the list.
       return await this.list();
     } catch (err) {
@@ -54,9 +62,7 @@ export class TaskCommands {
   }
 
   private async list(): Promise<string> {
-    const open = await this.o.db.transaction((tx) =>
-      this.o.tasks.list(tx, { state: ["waiting_human", "waiting_external", "running", "queued", "failed"], limit: LISTED + 1 }),
-    );
+    const open = await this.o.db.transaction((tx) => this.o.tasks.list(tx, { state: ["waiting_human", "waiting_external", "running", "queued", "failed"], limit: LISTED + 1 }));
     if (!open.length) return "No open tasks.";
     const lines = open.slice(0, LISTED).map((t) => {
       const next = t.nextStep ? `, next: ${escape(t.nextStep.text)}` : "";

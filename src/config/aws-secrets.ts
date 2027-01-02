@@ -73,10 +73,7 @@ export function mergeSecretEnv(env: NodeJS.ProcessEnv, layers: Record<string, st
  * Env with AWS Secrets Manager values merged in. No call when AWS_SECRETS_MANAGER_SECRET_IDS is unset; a failure to
  * read or parse a secret fails startup rather than silently running without credentials.
  */
-export async function loadAwsSecretsEnv(
-  env: NodeJS.ProcessEnv = process.env,
-  opts: { client?: SecretsManagerLike; onLoaded?: (r: LoadedSecrets) => void } = {},
-): Promise<NodeJS.ProcessEnv> {
+export async function loadAwsSecretsEnv(env: NodeJS.ProcessEnv = process.env, opts: { client?: SecretsManagerLike; onLoaded?: (r: LoadedSecrets) => void } = {}): Promise<NodeJS.ProcessEnv> {
   const ids = secretIds(env);
   if (!ids.length) return { ...env };
   // Loaded here, not at the top: the SDK is skipped (and its load time saved) whenever no secret is configured.

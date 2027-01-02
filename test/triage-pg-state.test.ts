@@ -35,8 +35,20 @@ describe("sessionLog.triage", () => {
 });
 
 const alert: AlertEvent = {
-  identity: "o2", channel: "C1", ts: "1.1", org: "default", alertId: "3N41mN98noPaX3Ie15ZkXSLujKB", alertName: "A", groupKey: "pod=p1", groupLabels: { pod: "p1" },
-  firingStartedAt: 1, status: "firing", priority: null, refireCount: 0, baseUrl: "https://o2.example.com", edited: false,
+  identity: "o2",
+  channel: "C1",
+  ts: "1.1",
+  org: "default",
+  alertId: "3N41mN98noPaX3Ie15ZkXSLujKB",
+  alertName: "A",
+  groupKey: "pod=p1",
+  groupLabels: { pod: "p1" },
+  firingStartedAt: 1,
+  status: "firing",
+  priority: null,
+  refireCount: 0,
+  baseUrl: "https://o2.example.com",
+  edited: false,
 };
 const member = (firing: string, more: Partial<BurstMember> = {}): BurstMember => ({ firing, channel: "C1", groupKey: `pod=${firing}`, labels: { pod: firing }, ...more });
 const F = firingKey(alert);
@@ -75,7 +87,12 @@ describe.skipIf(!admin)("triage state on PostgreSQL", { timeout: 30_000 }, () =>
 
   /** A Pod; its `inner` is what it has of Redis. */
   const pod = (inner: TriageState = new MemoryTriageState(), on: Transactor = db) => new PgTriageState(on, inner, quiet, { retryMs: [1, 1] });
-  const fallbacks = () => Number(renderSessionLogMetrics().find((l) => l.startsWith("moose_session_log_triage_fallback_total "))!.split(" ")[1]);
+  const fallbacks = () =>
+    Number(
+      renderSessionLogMetrics()
+        .find((l) => l.startsWith("moose_session_log_triage_fallback_total "))!
+        .split(" ")[1],
+    );
 
   it("keeps claims, threads, replies, images and the snapshot when Redis loses them", async () => {
     const a = pod();
@@ -165,12 +182,17 @@ describe.skipIf(!admin)("triage state on PostgreSQL", { timeout: 30_000 }, () =>
       await incidents.conclude(made.member.incidentId, [f1]);
       const before = fallbacks();
       const b = pod(new MemoryTriageState(), small);
-      const joined = await incidents.join({ firing: f2, alert: second }, () => true, 1, async (primary) => {
-        expect(await b.snapshot(primary.firing)).toEqual(snap(1));
-        expect((await b.burst(f2)).members).toHaveLength(1);
-        await b.closeBurst(`default/${f2}`, f2);
-        return true;
-      });
+      const joined = await incidents.join(
+        { firing: f2, alert: second },
+        () => true,
+        1,
+        async (primary) => {
+          expect(await b.snapshot(primary.firing)).toEqual(snap(1));
+          expect((await b.burst(f2)).members).toHaveLength(1);
+          await b.closeBurst(`default/${f2}`, f2);
+          return true;
+        },
+      );
       expect(joined.member.incidentId).toBe(made.member.incidentId);
       expect(fallbacks()).toBe(before);
       expect((await sql("SELECT burst_until <= clock_timestamp() AS closed FROM triage_firings WHERE firing = $1", [f2]))[0]!.closed).toBe(true);
@@ -242,7 +264,7 @@ describe.skipIf(!admin)("triage state on PostgreSQL", { timeout: 30_000 }, () =>
     const a = pod();
     await a.join(text, t1);
     await a.claim(text);
-    expect([await pod().claimedBy(text) !== undefined, await pod().threads(text)]).toEqual([true, [t1]]);
+    expect([(await pod().claimedBy(text)) !== undefined, await pod().threads(text)]).toEqual([true, [t1]]);
 
     const groups = [`token=${secret}`, `token=${secret},pod=2`];
     const alerts = groups.map((groupKey) => ({ ...alert, groupKey }));
@@ -384,7 +406,14 @@ describe.skipIf(!admin)("triage state on PostgreSQL", { timeout: 30_000 }, () =>
     expect((await pod().burst(F)).members.map((m) => m.alert?.alertId)).toEqual([alert.alertId, alert.alertId]);
 
     // By the alert's key, then by a thread's.
-    const log = createSessionLog({ cfg: { sessionLog: { enabled: true, runs: "record", triage: true } } as never, db, log: quiet, slack: () => undefined as never, onErase: eraseTriageRows, key: "k".repeat(32) })!;
+    const log = createSessionLog({
+      cfg: { sessionLog: { enabled: true, runs: "record", triage: true } } as never,
+      db,
+      log: quiet,
+      slack: () => undefined as never,
+      onErase: eraseTriageRows,
+      key: "k".repeat(32),
+    })!;
     const erase = (key: string, event: string) =>
       tx(async (t) => {
         const { sessionId } = await new PgSessions().resolve(t, key);
@@ -439,7 +468,10 @@ describe.skipIf(!admin)("triage state on PostgreSQL", { timeout: 30_000 }, () =>
       await a.joinBurst("default/A", member(f, { groupKey, alert: again }), 60_000);
     }
     const lost = (await pod().burst(leader)).members;
-    expect(lost.map((m) => [m.groupKey, m.alert!.groupKey])).toEqual([[groupKey, groupKey], [groupKey, groupKey]]);
+    expect(lost.map((m) => [m.groupKey, m.alert!.groupKey])).toEqual([
+      [groupKey, groupKey],
+      [groupKey, groupKey],
+    ]);
     expect(lost[0]!.firing).toBe(leader);
     // Redis lost the leader and has taken a firing since.
     const third = firingKey({ ...again, firingStartedAt: 3 });

@@ -124,7 +124,11 @@ export class PgSessions implements Sessions {
     await pgTx(tx).query("UPDATE sessions SET merged_into = $2 WHERE id = $1", [o.from, o.into]);
     // Entries written after this merge get a higher seq: the locks keep these sessions' appends before or after it.
     await pgTx(tx).query("INSERT INTO session_merges (id, from_id, into_id, keys, confirmed_by, after_seq) SELECT $1, $2, $3, $4, $5, coalesce(max(seq), 0) FROM session_entries", [
-      mergeId, o.from, o.into, moved.rows.map((r) => r.key), o.confirmedBy,
+      mergeId,
+      o.from,
+      o.into,
+      moved.rows.map((r) => r.key),
+      o.confirmedBy,
     ]);
     return { mergeId };
   }
@@ -144,13 +148,8 @@ export class PgSessions implements Sessions {
     if (!m || m.undone_at) throw new SessionsChanged(`no merge to undo: ${o.mergeId}`);
     const rows = await this.lockPair(tx, [m.from_id, m.into_id]);
     if (rows.find((r) => r.id === m.into_id)!.merged_into) throw new SessionsChanged("undo the later merge first");
-    const back = await pgTx(tx).query<{ key: string }>(
-      "UPDATE session_keys SET session_id = $1 WHERE session_id = $2 AND key = ANY($3) RETURNING key",
-      [m.from_id, m.into_id, m.keys],
-    );
-    await pgTx(tx).query("UPDATE session_entries SET session_id = $1 WHERE session_id = $2 AND key = ANY($3) AND seq > $4", [
-      m.from_id, m.into_id, back.rows.map((r) => r.key), m.after_seq,
-    ]);
+    const back = await pgTx(tx).query<{ key: string }>("UPDATE session_keys SET session_id = $1 WHERE session_id = $2 AND key = ANY($3) RETURNING key", [m.from_id, m.into_id, m.keys]);
+    await pgTx(tx).query("UPDATE session_entries SET session_id = $1 WHERE session_id = $2 AND key = ANY($3) AND seq > $4", [m.from_id, m.into_id, back.rows.map((r) => r.key), m.after_seq]);
     await pgTx(tx).query("UPDATE sessions SET merged_into = NULL WHERE id = $1", [m.from_id]);
     await pgTx(tx).query("UPDATE session_merges SET undone_by = $2, undone_at = now(), undo_event = $3 WHERE id = $1", [o.mergeId, o.actor, o.event ?? null]);
   }
@@ -169,8 +168,16 @@ export class PgSessions implements Sessions {
       `INSERT INTO session_entries (session_id, key, kind, body, visibility, dedupe_key, run_id, data, asked_at, replay) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING RETURNING seq`,
       [
-        e.sessionId, e.key ?? null, e.kind, jsonb(e.body), JSON.stringify(e.visibility),
-        e.dedupeKey ?? null, e.runId ?? null, e.data === undefined ? null : JSON.stringify(e.data), e.askedAt ?? null, e.replay === undefined ? null : JSON.stringify(e.replay),
+        e.sessionId,
+        e.key ?? null,
+        e.kind,
+        jsonb(e.body),
+        JSON.stringify(e.visibility),
+        e.dedupeKey ?? null,
+        e.runId ?? null,
+        e.data === undefined ? null : JSON.stringify(e.data),
+        e.askedAt ?? null,
+        e.replay === undefined ? null : JSON.stringify(e.replay),
       ],
     );
     return (added.rows[0] ?? (await pgTx(tx).query<{ seq: string }>("SELECT seq FROM session_entries WHERE dedupe_key = $1", [e.dedupeKey])).rows[0]!).seq;
@@ -213,7 +220,12 @@ export class PgSessions implements Sessions {
 
   /** Records that a person stopped what these flows were asked until now. */
   async stop(tx: Tx, s: { sessionId: string; flows: readonly string[]; actor: string; event: string }): Promise<void> {
-    await pgTx(tx).query("INSERT INTO run_stops (flow_id, event, session_id, stopped_by) SELECT f, $2, $3, $4 FROM unnest($1::uuid[]) f ON CONFLICT DO NOTHING", [s.flows, s.event, s.sessionId, s.actor]);
+    await pgTx(tx).query("INSERT INTO run_stops (flow_id, event, session_id, stopped_by) SELECT f, $2, $3, $4 FROM unnest($1::uuid[]) f ON CONFLICT DO NOTHING", [
+      s.flows,
+      s.event,
+      s.sessionId,
+      s.actor,
+    ]);
   }
 
   /** Whether a person stopped this flow after `askedAt`. Ask while holding the sessions it was asked under. */
@@ -251,7 +263,13 @@ export class PgSessions implements Sessions {
       .reverse()
       .filter((r) => mayQuote(r.visibility, destination))
       .map((r) => ({
-        sessionId: r.session_id, ...(r.key !== null && { key: r.key }), kind: r.kind, body: r.body, visibility: r.visibility, ...(r.run_id !== null && { runId: r.run_id }), at: r.created_at,
+        sessionId: r.session_id,
+        ...(r.key !== null && { key: r.key }),
+        kind: r.kind,
+        body: r.body,
+        visibility: r.visibility,
+        ...(r.run_id !== null && { runId: r.run_id }),
+        at: r.created_at,
       }));
   }
 
@@ -371,7 +389,7 @@ export class PgSessions implements Sessions {
    */
   private async lock<T extends { ids: string[] }>(tx: Tx, mode: "SHARE" | "UPDATE", read: () => Promise<T>): Promise<T> {
     const db = pgTx(tx);
-    for (let at = await read(); ; ) {
+    for (let at = await read(); ;) {
       if (!at.ids.length) return at;
       await db.query("SAVEPOINT sessions_lock");
       await db.query(`SELECT 1 FROM sessions WHERE id = ANY($1::uuid[]) ORDER BY id FOR ${mode}`, [at.ids]);
@@ -392,7 +410,7 @@ export class PgSessions implements Sessions {
   /** The session, then each it was merged into; empty for an unknown one. */
   private async wayUp(tx: Tx, sessionId: string): Promise<string[]> {
     const way: string[] = [];
-    for (let id: string | null = sessionId; id !== null; ) {
+    for (let id: string | null = sessionId; id !== null;) {
       // Checked here: a malformed id would fail the statement and abort the transaction.
       const row: { merged_into: string | null } | undefined = UUID.test(id)
         ? (await pgTx(tx).query<{ merged_into: string | null }>("SELECT merged_into FROM sessions WHERE id = $1", [id])).rows[0]

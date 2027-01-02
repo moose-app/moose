@@ -50,13 +50,9 @@ export interface AgentRouteSpec {
 }
 
 /** TLDs common enough that a bare `host.tld` (no path) is a link, not a file name or abbreviation. */
-const AUTOLINK_TLDS = new Set(
-  "com net org io ai dev app co info biz me cn us uk de jp sg hk tw xyz top site online cloud tech link click".split(" "),
-);
+const AUTOLINK_TLDS = new Set("com net org io ai dev app co info biz me cn us uk de jp sg hk tw xyz top site online cloud tech link click".split(" "));
 /** File extensions Slack does not autolink, even with a `:port`/path/query glued to them (`config.yaml:12`, `values.yaml#L5`). */
-const FILE_EXTENSIONS = new Set(
-  "yaml yml json ts tsx js jsx mjs cjs md py go rs sh txt log conf cfg ini toml tf tfvars hcl html htm css xml csv sql lock env pem key".split(" "),
-);
+const FILE_EXTENSIONS = new Set("yaml yml json ts tsx js jsx mjs cjs md py go rs sh txt log conf cfg ini toml tf tfvars hcl html htm css xml csv sql lock env pem key".split(" "));
 /** A dotted hostname with an alphabetic TLD of 2+ characters. */
 const HOSTNAME = String.raw`(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}`;
 // An http(s) URL, or a scheme-less link Slack would autolink: a `www.` host or a dotted host (with optional port and
@@ -73,7 +69,12 @@ const LINK_RE = new RegExp(String.raw`https?:\/\/[^\s<>|]+|(?<![\w@./-])${HOSTNA
  * must not leave the bot in a link.
  */
 export function neutralizeLinks(answer: string, linkHosts: readonly string[]): string {
-  const bare = (h: string) => h.trim().toLowerCase().replace(/\.$/, "").replace(/^\[|\]$/g, "");
+  const bare = (h: string) =>
+    h
+      .trim()
+      .toLowerCase()
+      .replace(/\.$/, "")
+      .replace(/^\[|\]$/g, "");
   const allowed = new Set<string>();
   for (const entry of linkHosts) {
     try {
@@ -252,9 +253,17 @@ export function agentRoute(
       const run = { name: "answer", private: privateReply || askerData };
       // What is said in a DM goes to nobody else, whatever the configuration.
       const handled = cause.getStore()?.event;
-      const end = deps.deliveries && !run.private && !task.dm && threadTs
-        ? runEnd(deps.deliveries, { agent: name, name: run.name, channel: task.reply.channel, threadTs, event: { name: arrival ? "agent.answer" : "slack.mention", ...(handled && { id: handled.key }) }, depth: 1 })
-        : undefined;
+      const end =
+        deps.deliveries && !run.private && !task.dm && threadTs
+          ? runEnd(deps.deliveries, {
+              agent: name,
+              name: run.name,
+              channel: task.reply.channel,
+              threadTs,
+              event: { name: arrival ? "agent.answer" : "slack.mention", ...(handled && { id: handled.key }) },
+              depth: 1,
+            })
+          : undefined;
       const submitted = await startRun({ runs, log, spec: at && { ...run, work: "chat", route: name, askedBy: task.actor.id, ...at }, input, end });
       if (!submitted.ok) {
         deps.log.info({ taskId: task.id, route: name, code: submitted.code }, "agent route not run");

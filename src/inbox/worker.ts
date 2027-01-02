@@ -309,7 +309,11 @@ export class InboxWorker {
     const complete: Batch["complete"] = async (done, commit) => {
       await write(async (tx) => {
         if (commit) await inFlow(done[0] ?? {}, () => commit(tx));
-        await this.o.inbox.complete(tx, lease, done.map((e) => e.id));
+        await this.o.inbox.complete(
+          tx,
+          lease,
+          done.map((e) => e.id),
+        );
       });
       left = left.filter((e) => !done.includes(e));
     };
@@ -320,7 +324,11 @@ export class InboxWorker {
       if (signal.aborted) return true;
       await write(async (tx) => {
         if (commit) await inFlow(batch[0]!, () => commit(tx));
-        await this.o.inbox.complete(tx, lease, left.map((e) => e.id));
+        await this.o.inbox.complete(
+          tx,
+          lease,
+          left.map((e) => e.id),
+        );
       });
     } catch (err) {
       // Stopped, not failed.
@@ -342,16 +350,25 @@ export class InboxWorker {
     const dead = events.filter((e) => err instanceof PermanentError || e.attempts >= max);
     const retry = events.filter((e) => !dead.includes(e));
     /** A line for each event, in its flow. */
-    const each = (of: InboxEvent[], say: (about: object) => void) =>
-      of.forEach((e) => inFlow(e, () => say({ session: lease.sessionId, kind: e.kind, err: error, events: [e.id] })));
+    const each = (of: InboxEvent[], say: (about: object) => void) => of.forEach((e) => inFlow(e, () => say({ session: lease.sessionId, kind: e.kind, err: error, events: [e.id] })));
     const record = (tell: boolean) =>
       db.transaction(async (tx) => {
         if (retry.length) {
           const wait = backoffMs[Math.min(Math.max(...retry.map((e) => e.attempts)), backoffMs.length) - 1]!;
-          await inbox.fail(tx, lease, retry.map((e) => e.id), { error, retryAt: new Date(Date.now() + Math.max(wait, retryAfter)) });
+          await inbox.fail(
+            tx,
+            lease,
+            retry.map((e) => e.id),
+            { error, retryAt: new Date(Date.now() + Math.max(wait, retryAfter)) },
+          );
         }
         if (dead.length) {
-          await inbox.fail(tx, lease, dead.map((e) => e.id), { error });
+          await inbox.fail(
+            tx,
+            lease,
+            dead.map((e) => e.id),
+            { error },
+          );
           if (tell) for (const e of dead) await inFlow(e, () => handler?.dead?.(tx, [e], error));
         }
       });

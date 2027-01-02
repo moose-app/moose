@@ -26,10 +26,7 @@ export const STUB = "[Output dropped to fit the context budget. Run the query ag
  * the model always sees what it just asked for. Returns a new array;
  * the transcript itself is untouched. `fits` is false when even the stubbed transcript is over the budget.
  */
-export function compactToBudget(
-  messages: AgentMessage[],
-  o: { maxTokens: number; charsPerToken: number },
-): { messages: AgentMessage[]; tokens: number; stubbed: number; fits: boolean } {
+export function compactToBudget(messages: AgentMessage[], o: { maxTokens: number; charsPerToken: number }): { messages: AgentMessage[]; tokens: number; stubbed: number; fits: boolean } {
   const max = o.maxTokens * o.charsPerToken;
   let chars = messages.reduce((n, m) => n + messageChars(m), 0);
   const tokens = () => Math.ceil(chars / o.charsPerToken);

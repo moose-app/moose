@@ -24,7 +24,9 @@ const base = (team: string) => `team: ${team}, channels: [C0TEAM1], oncall: { na
 const DEFAULT = `default: { ${base("sre")} }\n`;
 /** A catalog of services given as `name: extra fields` (flow YAML). */
 const yaml = (services: Record<string, string>) =>
-  `${DEFAULT}services:\n${Object.entries(services).map(([n, extra]) => `  - { name: ${n}, ${base(`${n}-team`)}, ${extra} }\n`).join("")}`;
+  `${DEFAULT}services:\n${Object.entries(services)
+    .map(([n, extra]) => `  - { name: ${n}, ${base(`${n}-team`)}, ${extra} }\n`)
+    .join("")}`;
 const build = (services: Record<string, string>) => Catalog.from([{ name: "c.yaml", text: yaml(services) }]);
 const alerts = (...selectors: string[]) => `alerts: [${selectors.map((s) => `{ match: ${s} }`).join(", ")}]`;
 const paths = (...p: string[]) => `repos: [{ project: platform/mono, paths: [${p.map((x) => JSON.stringify(x)).join(", ")}] }]`;
@@ -94,9 +96,19 @@ describe("catalog patterns", () => {
         }
       }
     };
-    const globs = strings(["a", "b", "*"], 3).slice(1).map((c) => c.join(""));
-    check(globs, strings(["a", "b", "z"], 6), (p, v) => matchesGlob(p, v.join("")), globsIntersect, (p) => labelsRank({ l: p }));
-    const globPaths = strings(["a", "*", "**", "a*"], 3).slice(1).map((c) => c.join("/"));
+    const globs = strings(["a", "b", "*"], 3)
+      .slice(1)
+      .map((c) => c.join(""));
+    check(
+      globs,
+      strings(["a", "b", "z"], 6),
+      (p, v) => matchesGlob(p, v.join("")),
+      globsIntersect,
+      (p) => labelsRank({ l: p }),
+    );
+    const globPaths = strings(["a", "*", "**", "a*"], 3)
+      .slice(1)
+      .map((c) => c.join("/"));
     check(globPaths, strings(["a", "ab", "z"], 6), matchesPath, pathsIntersect, pathRank);
   });
 });
@@ -222,7 +234,7 @@ describe("catalog lookups", () => {
     expect(name(c.byRuntime(undefined, "kube-system"))).toBe("not_found");
     const two = build({ a: 'runtime: [{ cluster: c1, namespaces: ["pay*"] }]', b: "runtime: [{ cluster: c2, namespaces: [payments] }]" });
     expect(two.byRuntime(undefined, "payments")).toMatchObject({ reason: "conflict", candidates: ["a", "b"] });
-    const one = build({ a: 'runtime: [{ cluster: c1, namespaces: ["pay*"] }]', b: 'runtime: [{ cluster: c1, namespaces: [payments] }]' });
+    const one = build({ a: 'runtime: [{ cluster: c1, namespaces: ["pay*"] }]', b: "runtime: [{ cluster: c1, namespaces: [payments] }]" });
     expect(name(one.byRuntime(undefined, "payments"))).toBe("b");
   });
 
@@ -259,7 +271,10 @@ describe("catalog files", () => {
     writeFileSync(join(d, "a.yaml"), "a");
     writeFileSync(join(d, ".hidden.yaml"), "x");
     writeFileSync(join(d, "README.md"), "x");
-    expect(readCatalogFiles(d)).toEqual([{ name: "a.yaml", text: "a" }, { name: "b.yml", text: "b" }]);
+    expect(readCatalogFiles(d)).toEqual([
+      { name: "a.yaml", text: "a" },
+      { name: "b.yml", text: "b" },
+    ]);
     expect(readCatalogFiles(join(d, "b.yml"))).toEqual([{ name: "b.yml", text: "b" }]);
     expect(() => readCatalogFiles(tmp())).toThrow(/no \*\.yaml or \*\.yml file/);
     expect(() => readCatalogFiles(join(d, "none"))).toThrow(/ENOENT/);
@@ -396,7 +411,8 @@ describe("catalog-check", () => {
 describe("service-owner", () => {
   const log = pino({ level: "silent" });
   const text = yaml({
-    "payment-api": 'owners: [{ name: "Ann <!channel>", slack: U0ANN }], repos: [{ project: pay/api }, { project: g/mono, paths: ["pay/**"] }], runtime: [{ cluster: cluster-a, namespaces: [payments] }]',
+    "payment-api":
+      'owners: [{ name: "Ann <!channel>", slack: U0ANN }], repos: [{ project: pay/api }, { project: g/mono, paths: ["pay/**"] }], runtime: [{ cluster: cluster-a, namespaces: [payments] }]',
     billing: "",
   });
   const catalog = new CatalogStore({ path: "/x", log, read: () => [{ name: "c.yaml", text }] });
@@ -484,15 +500,27 @@ describe("service-owner", () => {
   });
 
   it("claims a fixed question only when it is certain of it", () => {
-    const claims = (t: string) =>
-      DEFAULT_TRIGGERS["service-owner"]!.map((x) => trigger(x).exec(t)).some((m) => m && claimsMatch(m, (n) => n === "payment-api"));
-    for (const t of ["who owns payment-api", "Who owns the payment-api service?", "who's on call for `billing`?", "payment-api归谁", "payment-api 服务归谁管", "payment-api 的负责人是谁", "谁负责payment-api服务？", "who owns `ledger-api`."]) {
+    const claims = (t: string) => DEFAULT_TRIGGERS["service-owner"]!.map((x) => trigger(x).exec(t)).some((m) => m && claimsMatch(m, (n) => n === "payment-api"));
+    for (const t of [
+      "who owns payment-api",
+      "Who owns the payment-api service?",
+      "who's on call for `billing`?",
+      "payment-api归谁",
+      "payment-api 服务归谁管",
+      "payment-api 的负责人是谁",
+      "谁负责payment-api服务？",
+      "who owns `ledger-api`.",
+    ]) {
       expect(claims(t), t).toBe(true);
     }
-    for (const t of ["who owns this", "who owns the follow-up?", "post-mortem 归谁", "who owns ledger-api", "who is on call for today?", "这个归谁", "who owns the `ticket`?", "谁负责 `SRE-194`"]) expect(claims(t), t).toBe(false);
+    for (const t of ["who owns this", "who owns the follow-up?", "post-mortem 归谁", "who owns ledger-api", "who is on call for today?", "这个归谁", "who owns the `ticket`?", "谁负责 `SRE-194`"])
+      expect(claims(t), t).toBe(false);
     // A configured trigger is not judged, even one that captures a word or matches a built-in question.
     for (const configured of ["who is on call for (?:today|tonight)", "who is on call for (today|tonight)", "who is on call for (?<service>today|tonight)"]) {
-      expect(claimsMatch(trigger(configured).exec("who is on call for tonight")!, () => false), configured).toBe(true);
+      expect(
+        claimsMatch(trigger(configured).exec("who is on call for tonight")!, () => false),
+        configured,
+      ).toBe(true);
     }
   });
 
@@ -525,7 +553,12 @@ describe("service-owner", () => {
     const answered = blocks.map((b) => /^\*(\S+)\*\n/.exec(b)![1]!);
     expect(answered.length).toBeLessThan(names.length);
     expect(intro).toContain(`I answered for ${answered.map((n) => `\`${n}\``).join(", ")}.`);
-    expect(intro).toContain(`also names ${names.slice(answered.length).map((n) => `\`${n}\``).join(", ")}`);
+    expect(intro).toContain(
+      `also names ${names
+        .slice(answered.length)
+        .map((n) => `\`${n}\``)
+        .join(", ")}`,
+    );
   });
 
   it("caps a long left-out list", async () => {

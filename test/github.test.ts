@@ -42,10 +42,7 @@ describe("github api", () => {
     const api = apiOf(gh);
     expect(await api.me()).toEqual({ id: BOT.id, username: "moose-app" });
     await Promise.all([api.project(REPO), api.project(REPO)]);
-    expect(gh.tokens).toEqual([
-      { permissions: { metadata: "read" } },
-      { repositories: ["repo"], permissions: { contents: "read", metadata: "read", pull_requests: "write" } },
-    ]);
+    expect(gh.tokens).toEqual([{ permissions: { metadata: "read" } }, { repositories: ["repo"], permissions: { contents: "read", metadata: "read", pull_requests: "write" } }]);
     expect((await api.mergeRequest(REPO, 7))!.user).toEqual({ can_merge: false });
   });
 
@@ -89,7 +86,12 @@ describe("github api", () => {
     const gh = fakeGithub();
     gh.state.status = status;
     gh.state.headers = headers;
-    const err = await apiOf(gh).project(REPO).then(() => undefined, (e: unknown) => e as GithubError);
+    const err = await apiOf(gh)
+      .project(REPO)
+      .then(
+        () => undefined,
+        (e: unknown) => e as GithubError,
+      );
     expect(err).toBeInstanceOf(GithubError);
     expect([err!.status, err!.permanent]).toEqual([as, permanent]);
   });
@@ -132,7 +134,15 @@ describe("github config", () => {
   const load = (yaml: string, env: Record<string, string> = {}) => {
     const file = join(mkdtempSync(join(tmpdir(), "github-")), "config.yaml");
     writeFileSync(file, yaml);
-    return loadConfig({ MOOSE_CONFIG: file, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: "postgres://x@localhost/x", GITHUB_APP_PRIVATE_KEY: KEY, GITHUB_WEBHOOK_SECRET: SECRET, ...env });
+    return loadConfig({
+      MOOSE_CONFIG: file,
+      SLACK_BOT_TOKEN: "x",
+      SLACK_SIGNING_SECRET: "y",
+      DATABASE_URL: "postgres://x@localhost/x",
+      GITHUB_APP_PRIVATE_KEY: KEY,
+      GITHUB_WEBHOOK_SECRET: SECRET,
+      ...env,
+    });
   };
   const db = "database: { urlFromEnv: DATABASE_URL }\n";
   const gh = `${db}github: { appId: 1, installationId: 2, repos: [owner/repo] }\n`;
@@ -160,9 +170,12 @@ describe("github config", () => {
 it("runs the engine on the pull request, without the other host's token", async () => {
   const dir = mkdtempSync(join(tmpdir(), "engine-"));
   const engine = join(dir, "engine.mjs");
-  writeFileSync(engine, `import { writeFileSync } from "node:fs";
+  writeFileSync(
+    engine,
+    `import { writeFileSync } from "node:fs";
 const out = process.argv.find((a) => a.startsWith("--json-output=")).split("=")[1];
-writeFileSync(out, JSON.stringify({ status: "ok", argv: process.argv.slice(2), env: process.env }));`);
+writeFileSync(out, JSON.stringify({ status: "ok", argv: process.argv.slice(2), env: process.env }));`,
+  );
   const config = reviewHostSchema.parse({ moose: { url: "https://moose.example.com" }, github: {}, projects: [REPO], engine: { command: [process.execPath, engine] } });
   const { execute } = reviewHost({ config, log: quiet, env: { PATH: process.env.PATH, GITHUB__USER_TOKEN: "read", GITLAB__PERSONAL_ACCESS_TOKEN: "other", MOOSE_RUNNER_KEY: "k" } });
   const spec = { provider: "github", project: REPO, iid: 7, headSha: "a".repeat(40), context: "", minConfidence: 7 };
@@ -173,7 +186,9 @@ writeFileSync(out, JSON.stringify({ status: "ok", argv: process.argv.slice(2), e
   expect(env.GITLAB__PERSONAL_ACCESS_TOKEN).toBeUndefined();
   expect(env.MOOSE_RUNNER_KEY).toBeUndefined();
   // A GitLab job on this runner is refused.
-  await expect(execute({ id: "k", kind: "review", attempt: 1, spec: { project: REPO, iid: 7, headSha: spec.headSha, context: "", minConfidence: 7 } }, new AbortController().signal)).rejects.toThrow(/gitlab is not configured/);
+  await expect(execute({ id: "k", kind: "review", attempt: 1, spec: { project: REPO, iid: 7, headSha: spec.headSha, context: "", minConfidence: 7 } }, new AbortController().signal)).rejects.toThrow(
+    /gitlab is not configured/,
+  );
 });
 
 // MOOSE_TEST_DATABASE_URL: see test/database.test.ts.
@@ -262,7 +277,9 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
       await expect.poll(async () => (await rows<{ n: number }>("SELECT count(*)::int AS n FROM inbox_events WHERE state <> 'done'"))[0]!.n, { timeout: 5000, interval: 10 }).toBe(0);
       await worker.drain(1000);
       for (;;) {
-        await (await delivery.tick()).done;
+        await (
+          await delivery.tick()
+        ).done;
         await delivery.idle();
         if (!(await rows<{ n: number }>("SELECT count(*)::int AS n FROM reply_outbox WHERE state = 'pending'"))[0]!.n) break;
       }
@@ -279,7 +296,10 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
       const claimed = await tx((t) => jobs.claim(t, { kind: "review", runnerId: "runner", ttlMs: 60_000 }));
       const spec = claimed!.job.spec as { headSha: string };
       await tx(async (t) => {
-        await jobs.complete(t, claimed!.lease, { state: "succeeded", result: { schema_version: "1.0", status: "ok", reviewed_commit: spec.headSha, review: { key_issues_to_review: findings }, warnings: [] } as never });
+        await jobs.complete(t, claimed!.lease, {
+          state: "succeeded",
+          result: { schema_version: "1.0", status: "ok", reviewed_commit: spec.headSha, review: { key_issues_to_review: findings }, warnings: [] } as never,
+        });
         const { sessionId } = await sessions.resolve(t, `job:${claimed!.job.id}`);
         await inbox.add(t, { source: "job", dedupeKey: claimed!.job.id, sessionId, kind: "job_done", payload: { jobId: claimed!.job.id } });
       });
@@ -391,14 +411,20 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
     const finish = async () => {
       const claimed = (await tx((t) => jobs.claim(t, { kind: "command", runnerId: "runner", ttlMs: 60_000 })))!;
       await tx(async (t) => {
-        await jobs.complete(t, claimed.lease, { state: "succeeded", result: { schema_version: "1.0", status: "ok", command: "ask", answer: "Because of #12, @dev.", reviewed_commit: head, warnings: [] } });
+        await jobs.complete(t, claimed.lease, {
+          state: "succeeded",
+          result: { schema_version: "1.0", status: "ok", command: "ask", answer: "Because of #12, @dev.", reviewed_commit: head, warnings: [] },
+        });
         await inbox.add(t, { source: "job", dedupeKey: claimed.job.id, sessionId: claimed.job.sessionId, kind: "job_done", payload: { jobId: claimed.job.id } });
       });
     };
     await finish();
     await work();
     const thread = gh.review.filter((c) => c.user === BOT);
-    expect(thread).toMatchObject([{ in_reply_to_id: inline.id, body: expect.stringContaining("I will answer here") }, { in_reply_to_id: inline.id, body: expect.stringContaining("**Answer** about") }]);
+    expect(thread).toMatchObject([
+      { in_reply_to_id: inline.id, body: expect.stringContaining("I will answer here") },
+      { in_reply_to_id: inline.id, body: expect.stringContaining("**Answer** about") },
+    ]);
     expect(thread[1]!.body).not.toMatch(/#1|@dev/);
     // A conversation comment has no thread: the answer is a new comment.
     await send(gh.comment(DEV, "@moose-app ask and overall?"));
@@ -415,9 +441,21 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
     expect(gh.issue.at(-1)!.body).toContain("I will look for one-click suggestions");
     const [job] = await rows<{ id: string; session_id: string }>("SELECT id, session_id FROM workspace_jobs");
     const claimed = (await tx((t) => jobs.claim(t, { kind: "review", runnerId: "runner", ttlMs: 60_000 })))!;
-    const found = { relevant_file: "app.py", issue_header: "SQL injection", issue_content: "Concatenated.", start_line: 3, end_line: 3, confidence: 9, existing_code: "    query = 'select ' + user", improved_code: "    query = bind(user)" };
+    const found = {
+      relevant_file: "app.py",
+      issue_header: "SQL injection",
+      issue_content: "Concatenated.",
+      start_line: 3,
+      end_line: 3,
+      confidence: 9,
+      existing_code: "    query = 'select ' + user",
+      improved_code: "    query = bind(user)",
+    };
     await tx(async (t) => {
-      await jobs.complete(t, claimed.lease, { state: "succeeded", result: { schema_version: "1.0", status: "ok", reviewed_commit: gh.state.head, review: { key_issues_to_review: [found] }, warnings: [] } });
+      await jobs.complete(t, claimed.lease, {
+        state: "succeeded",
+        result: { schema_version: "1.0", status: "ok", reviewed_commit: gh.state.head, review: { key_issues_to_review: [found] }, warnings: [] },
+      });
       await inbox.add(t, { source: "job", dedupeKey: job!.id, sessionId: job!.session_id, kind: "job_done", payload: { jobId: job!.id } });
     });
     await work();
@@ -428,7 +466,10 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
   it("reviews new commits on both hosts by itself", async () => {
     await autoReview(fakeGithub(), [REPO]).watch();
     const specs = await rows<{ spec: { project: string; provider?: string } }>("SELECT spec FROM workspace_jobs ORDER BY spec->>'project'");
-    expect(specs.map((r) => [r.spec.project, r.spec.provider])).toEqual([["group/app", undefined], [REPO, "github"]]);
+    expect(specs.map((r) => [r.spec.project, r.spec.provider])).toEqual([
+      ["group/app", undefined],
+      [REPO, "github"],
+    ]);
   });
 
   it("drops the result of a repository that is no longer configured, reading nothing", async () => {
@@ -540,12 +581,18 @@ describe.skipIf(!admin)("github on PostgreSQL", () => {
   it("is wired up by the server, on its own port", async () => {
     const config = join(mkdtempSync(join(tmpdir(), "github-")), "config.yaml");
     const listen = await freePort();
-    writeFileSync(config, `slack: { port: ${await freePort()} }\ndatabase: { urlFromEnv: DATABASE_URL }\ngithub: { appId: 1, installationId: 2, repos: [owner/repo], apiUrl: "https://github.invalid/api/v3", webUrl: "https://github.invalid", port: ${listen} }`);
+    writeFileSync(
+      config,
+      `slack: { port: ${await freePort()} }\ndatabase: { urlFromEnv: DATABASE_URL }\ngithub: { appId: 1, installationId: 2, repos: [owner/repo], apiUrl: "https://github.invalid/api/v3", webUrl: "https://github.invalid", port: ${listen} }`,
+    );
     const env = { PATH: process.env.PATH, MOOSE_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: url, GITHUB_APP_PRIVATE_KEY: KEY, GITHUB_WEBHOOK_SECRET: SECRET };
     const bot = spawn(process.execPath, ["--import", "tsx", "--import", "./test/fixtures/slack-stub.mjs", "src/index.ts"], { env, stdio: "ignore" });
     try {
       const post = (secret: string) =>
-        fetch(`http://127.0.0.1:${listen}${GITHUB_WEBHOOK_PATH}`, { method: "POST", headers: { "x-hub-signature-256": signed("{}", secret) }, body: "{}" }).then((r) => r.status, () => 0);
+        fetch(`http://127.0.0.1:${listen}${GITHUB_WEBHOOK_PATH}`, { method: "POST", headers: { "x-hub-signature-256": signed("{}", secret) }, body: "{}" }).then(
+          (r) => r.status,
+          () => 0,
+        );
       await expect.poll(() => post("x".repeat(32)), { timeout: 30_000, interval: 100 }).toBe(401);
       expect(await post(SECRET)).toBe(200);
     } finally {

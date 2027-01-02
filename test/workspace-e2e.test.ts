@@ -51,9 +51,13 @@ describe.skipIf(!process.env.CI && !(has("git") && has("rg")))("Moose and an inv
   let calls: CodeCalls;
   let cfg: WorkspaceConfig;
 
-  const git = (repo: string, ...args: string[]) => execFileSync("git", ["-C", join(root, "work", repo), "-c", "user.name=a", "-c", "user.email=a@example.com", ...args], { env, encoding: "utf8" }).trim();
+  const git = (repo: string, ...args: string[]) =>
+    execFileSync("git", ["-C", join(root, "work", repo), "-c", "user.name=a", "-c", "user.email=a@example.com", ...args], { env, encoding: "utf8" }).trim();
   const create = (repo: string, project: string) => {
-    for (const [dir, bare] of [[join(root, "remotes", `${project}.git`), ["--bare"]], [join(root, "work", repo), []]] as const) {
+    for (const [dir, bare] of [
+      [join(root, "remotes", `${project}.git`), ["--bare"]],
+      [join(root, "work", repo), []],
+    ] as const) {
       mkdirSync(dir, { recursive: true });
       execFileSync("git", ["init", "-q", ...bare, "-b", "main", dir], { env });
     }
@@ -96,7 +100,12 @@ describe.skipIf(!process.env.CI && !(has("git") && has("rg")))("Moose and an inv
       },
       "v1.0.0",
     );
-    ids.v2 = commit("api", "raise the limit", { "svc/pay.go": "package svc\n\nfunc Pay() error {\n\treturn retry(4)\n}\n", "svc/client.go": `package svc\n\nvar password = "${SECRET}x"\n\nfunc client() { retry(1) }\n` }, "v2.0.0");
+    ids.v2 = commit(
+      "api",
+      "raise the limit",
+      { "svc/pay.go": "package svc\n\nfunc Pay() error {\n\treturn retry(4)\n}\n", "svc/client.go": `package svc\n\nvar password = "${SECRET}x"\n\nfunc client() { retry(1) }\n` },
+      "v2.0.0",
+    );
     ids.config = commit("config", "limits", { "prod/values.yaml": "retries: 9\n" });
 
     const loaded = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", WS_KEY: KEY }, () => YAML);
@@ -130,7 +139,13 @@ describe.skipIf(!process.env.CI && !(has("git") && has("rg")))("Moose and an inv
     const found = await ok("code_search", { pattern: "retry\\(", glob: "pay.go" });
     expect(found).toMatchObject({ sources: [{ repo: "api", commit: ids.v1, version: "1.0.0" }], more: false, skipped: [] });
     expect(found.places).toEqual([{ repo: "api", path: "svc/pay.go", from: 3, line: 4, lines: ["func Pay() error {", "\treturn retry(3)", "}"] }]);
-    expect(await ok("code_read", { repo: "api", path: "svc/pay.go", line: 4, lines: 1 })).toEqual({ source: { repo: "api", commit: ids.v1, version: "1.0.0" }, path: "svc/pay.go", from: 4, lines: ["\treturn retry(3)"], total: 5 });
+    expect(await ok("code_read", { repo: "api", path: "svc/pay.go", line: 4, lines: 1 })).toEqual({
+      source: { repo: "api", commit: ids.v1, version: "1.0.0" },
+      path: "svc/pay.go",
+      from: 4,
+      lines: ["\treturn retry(3)"],
+      total: 5,
+    });
     expect((await ok("code_list", { repo: "api", path: "svc" })).names).toEqual(["client.go", "many.go", "pay.go"]);
     expect((await ok("code_history", { repo: "api", version: "v2.0.0", path: "svc/pay.go", lines: "4-4" })).commits.map((c) => c.title)).toEqual(["raise the limit", "first"]);
     const diff = await ok("code_diff", { repo: "api", from: "1.0.0", version: "2.0.0", path: "svc/pay.go" });

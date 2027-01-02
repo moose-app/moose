@@ -31,7 +31,14 @@ const platforms = [{ baseUrl: "https://o2.example.com", orgs: { prod: "o2", stag
 const alert = { baseUrl: "https://o2.example.com", org: "prod", alertName: "[c1]_DiskFull" };
 const digest = `sha256:${"a".repeat(64)}`;
 const settings = (over: Record<string, unknown> = {}): CreateTicketSettings => createTicketSchema.parse({ project: "OPS", labels: ["alert-rule"], mode: "auto", maxPerDay: 5, ...over });
-const passed = (event = "E1", over: Partial<CommandRun> = {}): CommandRun => ({ pack: "p", digest, argv: ["replay", "check"], exitCode: 0, stdout: `working\n{"check":"passed","event":"${event}"}\n`, ...over });
+const passed = (event = "E1", over: Partial<CommandRun> = {}): CommandRun => ({
+  pack: "p",
+  digest,
+  argv: ["replay", "check"],
+  exitCode: 0,
+  stdout: `working\n{"check":"passed","event":"${event}"}\n`,
+  ...over,
+});
 
 describe("create_ticket settings", () => {
   const agent = (over: Record<string, unknown> = {}, on: { channels?: string[] }[] = [{ channels: ["C1"] }]) => ({ on, actions: { create_ticket: settings(over) } });
@@ -59,7 +66,16 @@ describe("create_ticket settings", () => {
     const log = { info: () => {}, warn: () => {}, error: () => {} };
     const writes = new WriteControlService({ cfg: { sre: ["U1"], onCall: [], nonProdClusters: [], freezes: [] }, db: undefined as never, controls: undefined as never, post: async () => {}, log });
     const type = createTicketType({ agents: {} } as never) as ActionType;
-    createActions({ cfg: { routes: {}, actions: { clusters: {} }, writeControls: { sre: [] } } as never, types: [type], db: undefined, writeControls: { controls: undefined as never, service: writes }, catalog: undefined, slack: () => undefined as never, log: log as never, verify: {} as never });
+    createActions({
+      cfg: { routes: {}, actions: { clusters: {} }, writeControls: { sre: [] } } as never,
+      types: [type],
+      db: undefined,
+      writeControls: { controls: undefined as never, service: writes },
+      catalog: undefined,
+      slack: () => undefined as never,
+      log: log as never,
+      verify: {} as never,
+    });
     expect(writes.note({ level: "actions", scope: {} })).toContain("`create_ticket`");
     expect(writes.note({ level: "actions", scope: { actionType: "create_ticket" } })).toContain("use `stop writes`");
   });
@@ -194,7 +210,18 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
   let events = 0;
   const proposal = (over: Partial<TicketProposal> = {}): TicketProposal => {
     const agent = over.agent ?? "a";
-    return { agent, settings: agents[agent]!, platforms, event: { id: `E${++events}`, alert }, summary: "The rule is at fault", description: "It fires on nothing.", commands: [], channel: "C1", threadTs: `${++threads}.0`, ...over };
+    return {
+      agent,
+      settings: agents[agent]!,
+      platforms,
+      event: { id: `E${++events}`, alert },
+      summary: "The rule is at fault",
+      description: "It fires on nothing.",
+      commands: [],
+      channel: "C1",
+      threadTs: `${++threads}.0`,
+      ...over,
+    };
   };
   const actions = () => sql("SELECT state, ticket_id FROM actions ORDER BY created_at");
   const states = async () => (await actions()).map((a) => a.state);
@@ -459,7 +486,9 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
   it("neither drops nor doubles when a Pod is lost, before or after it queued", async () => {
     await proposeTicket(pod().service, proposal());
     // Took the action and died.
-    await dbs[0].transaction(async (tx) => { await (await import("../src/actions/store.js")).PgActions.prototype.claimDue(tx, [CREATE_TICKET], 60_000); });
+    await dbs[0].transaction(async (tx) => {
+      await (await import("../src/actions/store.js")).PgActions.prototype.claimDue(tx, [CREATE_TICKET], 60_000);
+    });
     await work(pod(1));
     expect(jira.writes).toBe(0);
     await sql("UPDATE actions SET due_at = clock_timestamp()");
@@ -683,7 +712,15 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
     if (!p.ok) throw new Error(p.message);
     await sql("ALTER TABLE actions DISABLE TRIGGER USER");
     await sql(`UPDATE actions SET params = '{"old": true}', card_ts = NULL, card_claimed_at = NULL`).finally(() => sql("ALTER TABLE actions ENABLE TRIGGER USER"));
-    const again = await pod().service.proposeAction({ type: CREATE_TICKET, params: { agent: "a", event: "E1", about: "a", project: "OPS", labels: [], summary: "s", description: "d" }, route: "a", requester: "a", reason: "r", channel: "C1", runCall: "r1" });
+    const again = await pod().service.proposeAction({
+      type: CREATE_TICKET,
+      params: { agent: "a", event: "E1", about: "a", project: "OPS", labels: [], summary: "s", description: "d" },
+      route: "a",
+      requester: "a",
+      reason: "r",
+      channel: "C1",
+      runCall: "r1",
+    });
     expect(again).toMatchObject({ ok: false, message: expect.stringContaining("void") });
     expect(await states()).toEqual(["void"]);
   });
@@ -706,7 +743,13 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
   it("proposes through the agent's tool only after the required command passed, and counts both", async () => {
     agents.a = settings({ mode: "shadow", requires: [{ pack: "p", digest, argv: ["replay", "check"] }] });
     const { service } = pod();
-    const run = { agent: "a", event: { name: "alert.posted", key: "E1", data: { alert: { identity: "o2", url: alert.baseUrl, org: "prod", name: alert.alertName } } } as never, channel: "C1", threadTs: "9.0", overturned: () => {} };
+    const run = {
+      agent: "a",
+      event: { name: "alert.posted", key: "E1", data: { alert: { identity: "o2", url: alert.baseUrl, org: "prod", name: alert.alertName } } } as never,
+      channel: "C1",
+      threadTs: "9.0",
+      overturned: () => {},
+    };
     const of = () => ticketRun(() => service, { agents, platforms, log: { info: () => {} } }, run);
     const first = of();
     const call = (r: ReturnType<typeof of>, earlier: { name: string; args: unknown; isError: boolean; kept?: never }[] = []) =>
@@ -738,7 +781,13 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
 
   it("counts commands in the order they ran, whatever their call ids", async () => {
     agents.a = settings({ mode: "shadow", requires: [{ pack: "p", digest, argv: ["replay", "check"] }] });
-    const run = { agent: "a", event: { key: "E1", data: { alert: { identity: "o2", url: alert.baseUrl, org: "prod", name: alert.alertName } } } as never, channel: "C1", threadTs: "9.0", overturned: () => {} };
+    const run = {
+      agent: "a",
+      event: { key: "E1", data: { alert: { identity: "o2", url: alert.baseUrl, org: "prod", name: alert.alertName } } } as never,
+      channel: "C1",
+      threadTs: "9.0",
+      overturned: () => {},
+    };
     const of = () => ticketRun(() => pod().service, { agents, platforms, log: { info: () => {} } }, run);
     const first = of();
     const saved: unknown[] = [];
@@ -755,12 +804,24 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
     expect(saved).toHaveLength(3);
     const second = of();
     second.keep!.restore(saved as never);
-    for (const r of [first, second]) expect(await r.runTools!({ softDeadline: 0 })[0]!.execute("t1", { summary: "s", description: "d" })).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("did not pass") }] });
+    for (const r of [first, second])
+      expect(await r.runTools!({ softDeadline: 0 })[0]!.execute("t1", { summary: "s", description: "d" })).toMatchObject({
+        isError: true,
+        content: [{ text: expect.stringContaining("did not pass") }],
+      });
   });
 
   it("keeps that its conclusion was overturned, for a run that goes on", async () => {
     let overturned = 0;
-    const run = { agent: "a", event: { key: "E1", data: { alert: { url: alert.baseUrl, org: alert.org, name: alert.alertName } } } as never, channel: "C1", threadTs: "9.0", overturned: () => { overturned++; } };
+    const run = {
+      agent: "a",
+      event: { key: "E1", data: { alert: { url: alert.baseUrl, org: alert.org, name: alert.alertName } } } as never,
+      channel: "C1",
+      threadTs: "9.0",
+      overturned: () => {
+        overturned++;
+      },
+    };
     const service = { count: () => {}, proposeAction: async () => ({ ok: false, message: "No proposal: overturned.", overturned: true }) };
     agents.a = settings({ mode: "shadow" });
     const tool = ticketRun(() => service as never, { agents, platforms, log: { info: () => {} } }, run).runTools!({ softDeadline: 0 })[0]!;
@@ -780,7 +841,15 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
 
   it("says again that its conclusion was overturned when the run goes on", () => {
     let overturned = 0;
-    const run = { agent: "a", event: { key: "E1", data: {} } as never, channel: "C1", threadTs: "9.0", overturned: () => { overturned++; } };
+    const run = {
+      agent: "a",
+      event: { key: "E1", data: {} } as never,
+      channel: "C1",
+      threadTs: "9.0",
+      overturned: () => {
+        overturned++;
+      },
+    };
     const earlier = [{ name: "propose_ticket", args: {}, isError: true, kept: { overturned: true } }];
     ticketRun(() => undefined, { agents, platforms, log: { info: () => {} } }, run).runTools!({ softDeadline: 0, earlier });
     expect(overturned).toBe(1);
@@ -799,7 +868,13 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
   });
 
   it("names no alert for a triage that someone asked for on a thread", async () => {
-    const run = { agent: "a", event: { key: "E1", data: { alert: { identity: "request", url: alert.baseUrl, org: "prod", name: "thread" } } } as never, channel: "C1", threadTs: "9.0", overturned: () => {} };
+    const run = {
+      agent: "a",
+      event: { key: "E1", data: { alert: { identity: "request", url: alert.baseUrl, org: "prod", name: "thread" } } } as never,
+      channel: "C1",
+      threadTs: "9.0",
+      overturned: () => {},
+    };
     const tool = ticketRun(() => pod().service, { agents, platforms, log: { info: () => {} } }, run).runTools!({ softDeadline: 0 })[0]!;
     expect(await tool.execute("t1", { summary: "s", description: "d" })).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("names nothing") }] });
   });

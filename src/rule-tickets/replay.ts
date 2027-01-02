@@ -80,9 +80,7 @@ const QUERY = words(
    search_event_type multi_time_range slo_condition`,
 );
 const CONDITION = words("column operator value ignore_case case_insensitive");
-const TRIGGER = words(
-  "period operator threshold warning_threshold notify_on_warning frequency cron frequency_type silence timezone tolerance_in_secs align_time",
-);
+const TRIGGER = words("period operator threshold warning_threshold notify_on_warning frequency cron frequency_type silence timezone tolerance_in_secs align_time");
 
 const set = (v: unknown) => v !== undefined && v !== null && v !== "" && v !== false && !(Array.isArray(v) && !v.length);
 const minutes = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v >= 1 ? v : undefined);
@@ -96,7 +94,12 @@ export function readRule(rule: Obj): { settings: RuleSettings } | { refusals: Re
   if (JSON.stringify([q, t]).includes(REDACTED)) return { refusals: [{ code: "redacted", detail: "part of the rule is redacted" }] };
   const refusals: Refusal[] = [];
   const no = (code: RefusalCode, detail: string) => refusals.push({ code, detail });
-  for (const [prefix, part, known] of [["", rule, RULE], ["query_condition.", q, QUERY], ["query_condition.promql_condition.", c, CONDITION], ["trigger_condition.", t, TRIGGER]] as const) {
+  for (const [prefix, part, known] of [
+    ["", rule, RULE],
+    ["query_condition.", q, QUERY],
+    ["query_condition.promql_condition.", c, CONDITION],
+    ["trigger_condition.", t, TRIGGER],
+  ] as const) {
     for (const k of Object.keys(part)) if (!known.has(k)) no("unknown_setting", `${prefix}${said(k, 100)}`);
   }
   if (rule.is_real_time) no("real_time", "is_real_time");

@@ -18,7 +18,11 @@ describe("policy: reasons", () => {
       const h = hit(r, r === "known_case" ? "case" : "check");
       expect(decideByPolicy({ hits: [h], alert: alert(), cfg: policyFor(), state: state() })).toMatchObject({ verdict: "suppress", reason: r, source: h.source });
       const others = reasons.filter((x) => x !== r);
-      expect(decideByPolicy({ hits: [h], alert: alert(), cfg: policyFor(`{ suppressReasons: [${others.join(", ")}] }`), state: state() })).toMatchObject({ verdict: "annotate", reason: r, note: `n-${r}` });
+      expect(decideByPolicy({ hits: [h], alert: alert(), cfg: policyFor(`{ suppressReasons: [${others.join(", ")}] }`), state: state() })).toMatchObject({
+        verdict: "annotate",
+        reason: r,
+        note: `n-${r}`,
+      });
     });
   }
   it("admits without hits", () => {
@@ -28,7 +32,10 @@ describe("policy: reasons", () => {
 
 describe("policy: priority 1", () => {
   const p1 = (hits: Hit[], alerts: string[]) => decideByPolicy({ hits, alert: alert(1), cfg: policyFor(`{ p1: { alerts: [${alerts.join(", ")}] } }`), state: state() });
-  for (const [r, allowedByP1] of [["known_case", true], ["flapping", false]] as const) {
+  for (const [r, allowedByP1] of [
+    ["known_case", true],
+    ["flapping", false],
+  ] as const) {
     for (const listed of [true, false]) {
       it(`${r}, rule ${listed ? "in" : "not in"} p1.alerts`, () => {
         const out = p1([hit(r)], listed ? ["Rule"] : []);

@@ -3,16 +3,7 @@ import { createServer as createNetServer, type IncomingMessage, type Server, typ
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  CALLS_PATH,
-  MAX_RESULT_BYTES,
-  MAX_SLOTS,
-  PROTOCOL_VERSION,
-  TOOLS,
-  type AllowedRepo,
-  type CodeResult,
-  type DataOf,
-} from "../src/investigate/protocol.js";
+import { CALLS_PATH, MAX_RESULT_BYTES, MAX_SLOTS, PROTOCOL_VERSION, TOOLS, type AllowedRepo, type CodeResult, type DataOf } from "../src/investigate/protocol.js";
 import { createOps } from "../runner/workspace/client.js";
 import { CallFailed, type Hit, type Ops, type Unsearched, type RawCommit, type WorkspaceConfig, type WorkspaceOps } from "../runner/workspace/contract.js";
 import { diffLines } from "../runner/workspace/diff.js";
@@ -134,11 +125,12 @@ describe("code_search", () => {
         "/resolve": () => ({ commit: R1, version: "v1" }),
         "/file": fileHandler({ [`payment-api@${R1}:src/pay.ts`]: lines.join("\n") }),
       },
-      search: (() => hitsFrom([
-        { repo: "payment-api", path: "src/pay.ts", line: 4 },
-        { repo: "payment-api", path: "src/pay.ts", line: 5 },
-        { repo: "payment-api", path: "src/pay.ts", line: 9 },
-      ]))(),
+      search: (() =>
+        hitsFrom([
+          { repo: "payment-api", path: "src/pay.ts", line: 4 },
+          { repo: "payment-api", path: "src/pay.ts", line: 5 },
+          { repo: "payment-api", path: "src/pay.ts", line: 9 },
+        ]))(),
     });
     const ex = createExecutor({ cfg: cfg(), ops, log: captureLog().log });
     const r = await ex.answer(ask("code_search", { pattern: "needle" }), 20_000);
@@ -205,9 +197,10 @@ describe("code_search", () => {
         "/resolve": () => ({ commit: R1, version: "v1" }),
         "/file": fileHandler(files),
       },
-      search: () => (async function* () {
-        for (const h of currentHits) yield h;
-      })(),
+      search: () =>
+        (async function* () {
+          for (const h of currentHits) yield h;
+        })(),
     });
     const ex = createExecutor({ cfg: cfg(), ops, log: captureLog().log });
 
@@ -218,7 +211,10 @@ describe("code_search", () => {
     // Every prefix of the secret in a withheld line changes nothing.
     for (let n = 1; n <= PASSWORD.length; n++) {
       const prefix = PASSWORD.slice(0, n);
-      const normalHits: Hit[] = bruteLines.map((l, i) => ({ path: "src/brute.ts", line: i + 1, l })).filter((h) => h.line !== 2 && h.l.includes(prefix)).map((h) => ({ repo: "payment-api", path: "src/brute.ts", line: h.line }));
+      const normalHits: Hit[] = bruteLines
+        .map((l, i) => ({ path: "src/brute.ts", line: i + 1, l }))
+        .filter((h) => h.line !== 2 && h.l.includes(prefix))
+        .map((h) => ({ repo: "payment-api", path: "src/brute.ts", line: h.line }));
       currentHits = [hiddenHit, ...normalHits];
       const withSecret = await ex.answer(ask("code_search", { pattern: prefix }), 20_000);
       currentHits = normalHits;
@@ -227,11 +223,7 @@ describe("code_search", () => {
     }
 
     // Hits in a secret-named file and in a file whose name the filter changes are left out too.
-    currentHits = [
-      hiddenHit,
-      { repo: "payment-api", path: ".env", line: 1 },
-      { repo: "payment-api", path: `src/${TOKEN}.ts`, line: 1 },
-    ];
+    currentHits = [hiddenHit, { repo: "payment-api", path: ".env", line: 1 }, { repo: "payment-api", path: `src/${TOKEN}.ts`, line: 1 }];
     const onlyHidden = await ex.answer(ask("code_search", { pattern: "needle" }), 20_000);
     currentHits = [];
     const noHits = await ex.answer(ask("code_search", { pattern: "needle" }), 20_000);
@@ -286,9 +278,10 @@ describe("code_search", () => {
   it("passes a preparing error from the workspace through", async () => {
     const { ops } = makeOps({
       workspace: { "/resolve": () => ({ commit: R1, version: "v1" }) },
-      search: () => (async function* () {
-        throw new CallFailed("preparing", "checkout is still being made");
-      })(),
+      search: () =>
+        (async function* () {
+          throw new CallFailed("preparing", "checkout is still being made");
+        })(),
     });
     const ex = createExecutor({ cfg: cfg(), ops, log: captureLog().log });
     const r = await ex.answer(ask("code_search", { pattern: "x" }), 20_000);
@@ -347,7 +340,10 @@ describe("code_search", () => {
     const odd = "a\tb.ts";
     const { ops } = makeOps({
       workspace: { "/resolve": () => ({ commit: R1, version: "v1" }), "/file": fileHandler({ [`payment-api@${R1}:${odd}`]: "x\n", [`payment-api@${R1}:b.ts`]: "x\n" }) },
-      search: hitsFrom([{ repo: "payment-api", path: odd, line: 1 }, { repo: "payment-api", path: "b.ts", line: 1 }]),
+      search: hitsFrom([
+        { repo: "payment-api", path: odd, line: 1 },
+        { repo: "payment-api", path: "b.ts", line: 1 },
+      ]),
     });
     const ex = createExecutor({ cfg: cfg(), ops, log: captureLog().log });
     expect(dataOf(await ex.answer(ask("code_search", { pattern: "x" }), 20_000), "code_search").places.map((p) => p.path)).toEqual(["b.ts"]);
@@ -356,10 +352,11 @@ describe("code_search", () => {
   it("names a repository that could not be searched, and keeps the hits of the others", async () => {
     const { ops, calls } = makeOps({
       workspace: { "/resolve": () => ({ commit: R1, version: "v1" }), "/file": fileHandler({ [`payment-api@${R1}:b.ts`]: "x\n" }) },
-      search: () => (async function* () {
-        yield { repo: "cluster-config", why: `too large near ${TOKEN}` };
-        yield { repo: "payment-api", path: "b.ts", line: 1 };
-      })(),
+      search: () =>
+        (async function* () {
+          yield { repo: "cluster-config", why: `too large near ${TOKEN}` };
+          yield { repo: "payment-api", path: "b.ts", line: 1 };
+        })(),
     });
     const ex = createExecutor({ cfg: cfg(), ops, log: captureLog().log });
     const d = dataOf(await ex.answer(ask("code_search", { pattern: "x" }, [allowed("cluster-config"), allowed("payment-api")]), 20_000), "code_search");
@@ -373,9 +370,10 @@ describe("code_search", () => {
   it("passes too_broad on, its text filtered", async () => {
     const { ops } = makeOps({
       workspace: { "/resolve": () => ({ commit: R1, version: "v1" }) },
-      search: () => (async function* () {
-        throw new CallFailed("too_broad", `took too long near ${TOKEN}`);
-      })(),
+      search: () =>
+        (async function* () {
+          throw new CallFailed("too_broad", `took too long near ${TOKEN}`);
+        })(),
     });
     const ex = createExecutor({ cfg: cfg(), ops, log: captureLog().log });
     const r = await ex.answer(ask("code_search", { pattern: "x" }), 20_000);
@@ -440,13 +438,23 @@ describe("versions and repositories", () => {
     // Still lacking: one sync ask, then no_version. The same version within the hold does not sync again.
     present = false;
     syncs = 0;
-    const lacking = createExecutor({ cfg: cfg(), ops: makeOps({
-      workspace: { "/list": () => ({ names: [] }), "/resolve": () => { throw new CallFailed("no_version", "no such version v9.0.0"); } },
-      sync: () => {
-        syncs++;
-        return Promise.resolve({ ok: true, syncedAt: new Date(clock).toISOString() });
-      },
-    }).ops, log: captureLog().log, now: () => clock });
+    const lacking = createExecutor({
+      cfg: cfg(),
+      ops: makeOps({
+        workspace: {
+          "/list": () => ({ names: [] }),
+          "/resolve": () => {
+            throw new CallFailed("no_version", "no such version v9.0.0");
+          },
+        },
+        sync: () => {
+          syncs++;
+          return Promise.resolve({ ok: true, syncedAt: new Date(clock).toISOString() });
+        },
+      }).ops,
+      log: captureLog().log,
+      now: () => clock,
+    });
     const first = await lacking.answer(ask("code_list", { repo: "payment-api", version: "v9.0.0" }, [allowed("payment-api", { versions: ["v9.0.0"] })]), 20_000);
     expect(errCode(first)).toBe("no_version");
     expect(syncs).toBe(1);
@@ -463,7 +471,11 @@ describe("versions and repositories", () => {
     let clock = 1_000_000;
     let syncs = 0;
     const { ops } = makeOps({
-      workspace: { "/resolve": () => { throw new CallFailed("no_version", "no such version"); } },
+      workspace: {
+        "/resolve": () => {
+          throw new CallFailed("no_version", "no such version");
+        },
+      },
       sync: () => {
         syncs++;
         return Promise.resolve({ ok: false });
@@ -605,7 +617,10 @@ describe("code_history", () => {
       },
     });
     const ex = createExecutor({ cfg: cfg(), ops, log: captureLog().log });
-    const r = await ex.answer(ask("code_history", { repo: "payment-api", version: "v2", since: "v1", path: "src/app.ts", lines: "2-4", limit: 2 }, [allowed("payment-api", { versions: ["v1", "v2"] })]), 20_000);
+    const r = await ex.answer(
+      ask("code_history", { repo: "payment-api", version: "v2", since: "v1", path: "src/app.ts", lines: "2-4", limit: 2 }, [allowed("payment-api", { versions: ["v1", "v2"] })]),
+      20_000,
+    );
     const d = dataOf(r, "code_history");
     expect(d.more).toBe(true);
     expect(d.commits).toHaveLength(2);
@@ -671,12 +686,15 @@ describe("code_diff", () => {
   });
 
   it("refuses a file that cannot be read on one side, and does not show it as removed", async () => {
-    const { ops } = twoVersions({}, {
-      "/file": (req) => {
-        if (req.commit === R2) throw new CallFailed("refused", "src/grown.json is over 1048576 bytes");
-        return { text: "one\n" };
+    const { ops } = twoVersions(
+      {},
+      {
+        "/file": (req) => {
+          if (req.commit === R2) throw new CallFailed("refused", "src/grown.json is over 1048576 bytes");
+          return { text: "one\n" };
+        },
       },
-    });
+    );
     const ex = createExecutor({ cfg: cfg(), ops, log: captureLog().log });
     const r = await ex.answer(askDiff({ version: "v2", path: "src/grown.json" }), 20_000);
     expect(r).toEqual({ ok: false, code: "refused", message: "src/grown.json is over 1048576 bytes" });
@@ -825,11 +843,12 @@ describe("timeouts, failures and the sync", () => {
   it("answers timeout when the deadline passes while a search is read", async () => {
     const { ops } = makeOps({
       workspace: { "/resolve": () => ({ commit: R1, version: "v1" }), "/file": fileHandler({ [`payment-api@${R1}:a.ts`]: "one\ntwo\nthree\n" }) },
-      search: () => (async function* () {
-        yield { repo: "payment-api", path: "a.ts", line: 1 };
-        await delay(60);
-        yield { repo: "payment-api", path: "a.ts", line: 2 };
-      })(),
+      search: () =>
+        (async function* () {
+          yield { repo: "payment-api", path: "a.ts", line: 1 };
+          await delay(60);
+          yield { repo: "payment-api", path: "a.ts", line: 2 };
+        })(),
     });
     const ex = createExecutor({ cfg: cfg(), ops, log: captureLog().log });
     const r = await ex.answer(ask("code_search", { pattern: "o" }), 420);
@@ -1109,7 +1128,9 @@ describe("runExecutor", () => {
     const stop = new AbortController();
     stop.abort();
     await expect(executorMain(cfg(), {}, log, stop.signal)).rejects.toThrow("MOOSE_INVESTIGATE_KEY must be set to at least 32 characters");
-    await expect(executorMain(cfg({ moose: { url: "http://moose.example.com", allowHttp: false } }), { MOOSE_INVESTIGATE_KEY: KEY32 }, log, stop.signal)).rejects.toThrow("moose.url must be an https URL");
+    await expect(executorMain(cfg({ moose: { url: "http://moose.example.com", allowHttp: false } }), { MOOSE_INVESTIGATE_KEY: KEY32 }, log, stop.signal)).rejects.toThrow(
+      "moose.url must be an https URL",
+    );
     await expect(executorMain(cfg(), { MOOSE_INVESTIGATE_KEY: KEY32 }, log, stop.signal)).resolves.toBeUndefined();
     expect(CALLS_PATH).toBe("/runners/v1/calls");
   });

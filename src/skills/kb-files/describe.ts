@@ -61,10 +61,5 @@ export async function describeFile(llm: LlmClient, f: DescribeInput, budgetChars
 /** The summary as it is stored: plain Markdown, searchable alongside the file's own text. */
 export function renderFileSummary(s: FileSummary, note?: string): string {
   const list = (title: string, items: string[]) => (items.length ? [`${title}:`, ...items.map((i) => `- ${i}`)] : []);
-  return [
-    `Summary: ${s.description}`,
-    ...(note ? [`Shared with the message: "${note}"`] : []),
-    ...list("Contents", s.contents),
-    ...list("Key facts", s.key_facts),
-  ].join("\n");
+  return [`Summary: ${s.description}`, ...(note ? [`Shared with the message: "${note}"`] : []), ...list("Contents", s.contents), ...list("Key facts", s.key_facts)].join("\n");
 }

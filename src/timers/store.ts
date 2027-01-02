@@ -17,7 +17,16 @@ interface Row {
   flow_id: string | null;
 }
 
-const timerOf = (r: Row): Timer => ({ id: r.id, key: r.key, sessionId: r.session_id, dueAt: r.due_at, purpose: r.purpose, data: r.data, state: r.state, ...(r.flow_id !== null && { flowId: r.flow_id }) });
+const timerOf = (r: Row): Timer => ({
+  id: r.id,
+  key: r.key,
+  sessionId: r.session_id,
+  dueAt: r.due_at,
+  purpose: r.purpose,
+  data: r.data,
+  state: r.state,
+  ...(r.flow_id !== null && { flowId: r.flow_id }),
+});
 
 export class PgTimers implements Timers {
   async schedule(tx: Tx, t: NewTimer) {
@@ -29,10 +38,14 @@ export class PgTimers implements Timers {
     if (found) return { id: found.id, duplicate: true };
     const pending = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM timers WHERE session_id = $1 AND state = 'pending'", [t.sessionId]);
     if (pending.rows[0]!.n >= MAX_PENDING_TIMERS) throw new TimerLimit(t.sessionId);
-    const added = await db.query<{ id: string }>(
-      "INSERT INTO timers (key, session_id, due_at, purpose, data, flow_id) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (key) DO NOTHING RETURNING id",
-      [t.key, t.sessionId, t.dueAt, t.purpose, jsonb(t.data), flow.getStore() ?? null],
-    );
+    const added = await db.query<{ id: string }>("INSERT INTO timers (key, session_id, due_at, purpose, data, flow_id) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (key) DO NOTHING RETURNING id", [
+      t.key,
+      t.sessionId,
+      t.dueAt,
+      t.purpose,
+      jsonb(t.data),
+      flow.getStore() ?? null,
+    ]);
     // The key went to another session's concurrent call.
     return added.rows[0] ? { id: added.rows[0].id, duplicate: false } : { id: (await existing())!.id, duplicate: true };
   }

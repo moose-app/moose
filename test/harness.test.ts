@@ -47,7 +47,10 @@ describe("patch", () => {
 
   it("handles a file that became a directory", async () => {
     const { r } = await run("file-to-directory");
-    expect(r.patch!.files.map((f) => [f.path, f.status])).toEqual([["old.txt", "deleted"], ["old.txt/inner", "added"]]);
+    expect(r.patch!.files.map((f) => [f.path, f.status])).toEqual([
+      ["old.txt", "deleted"],
+      ["old.txt/inner", "added"],
+    ]);
   });
 
   it("refuses a nested repository, whose files it would not hold", async () => {
@@ -130,7 +133,21 @@ describe("PiAdapter", () => {
     const off = ["--no-session", "--no-approve", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-mcp"];
     for (const prompt of ["--extension /tmp/x", "@/etc/passwd", "fix it"]) {
       const { argv } = pi.launch({ ...req, prompt, skills: ["/skills/a", "/skills/b"] });
-      expect(argv).toEqual(["/opt/pi/bin/pi", "--mode", "json", ...off, "--tools", "read,bash,edit,write", "--extension", "/run/home/.pi/agent/command-timeout.mjs", "--skill", "/skills/a", "--skill", "/skills/b", `Task:\n\n${prompt}`]);
+      expect(argv).toEqual([
+        "/opt/pi/bin/pi",
+        "--mode",
+        "json",
+        ...off,
+        "--tools",
+        "read,bash,edit,write",
+        "--extension",
+        "/run/home/.pi/agent/command-timeout.mjs",
+        "--skill",
+        "/skills/a",
+        "--skill",
+        "/skills/b",
+        `Task:\n\n${prompt}`,
+      ]);
     }
     expect(() => pi.launch({ ...req, prompt: "x".repeat(200_000), skills: [] })).toThrow("over 100000 bytes");
   });
@@ -169,7 +186,15 @@ describe("PiAdapter", () => {
     expect(pi.parse('{"type":"agent_end","messages":[]}')).toEqual({ type: "end", ok: false, error: "stopped: no reply" });
     const summary = JSON.stringify({ type: "compaction_end", result: { usage: { input: 5, output: 1, cacheRead: 0, cacheWrite: 0 } } });
     expect(pi.parse(summary)).toEqual({ type: "usage", input: 5, output: 1, cacheRead: 0, cacheWrite: 0 });
-    for (const line of ["", '{"type":"auto_retry_start"}', '{"type":"compaction_end","aborted":true}', '{"type":"agent_settled"}', '{"type":"turn_end"}', '{"type":"message_end","message":{"role":"user"}}']) expect(pi.parse(line)).toBeUndefined();
+    for (const line of [
+      "",
+      '{"type":"auto_retry_start"}',
+      '{"type":"compaction_end","aborted":true}',
+      '{"type":"agent_settled"}',
+      '{"type":"turn_end"}',
+      '{"type":"message_end","message":{"role":"user"}}',
+    ])
+      expect(pi.parse(line)).toBeUndefined();
   });
 
   it("throws on lines the limits could not be counted from", () => {

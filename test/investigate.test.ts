@@ -125,7 +125,11 @@ describe("Moose and an investigation workspace executor", () => {
 
   it("answers a call once, then 404 for the same id", async () => {
     const { url, calls } = await relay();
-    const result: CodeResult = { ok: true, tool: "code_search", data: { sources: [source], places: [{ repo: "payment-api", path: "src/payments/api.ts", from: 1, line: 1, lines: ["retry"] }], more: false, skipped: [] } };
+    const result: CodeResult = {
+      ok: true,
+      tool: "code_search",
+      data: { sources: [source], places: [{ repo: "payment-api", path: "src/payments/api.ts", from: 1, line: 1, lines: ["retry"] }], more: false, skipped: [] },
+    };
     const warm = await poll(url);
     await warm.body?.cancel();
     const answer = calls.call(searchQuery());
@@ -186,7 +190,10 @@ describe("Moose and an investigation workspace executor", () => {
     const { url, calls } = await relay();
     const other = { ...source, repo: "cluster-config" };
     const place = { repo: "cluster-config", path: "a.yaml", from: 1, line: 1, lines: ["retry"] };
-    for (const data of [{ sources: [other], places: [], more: false, skipped: [] }, { sources: [source], places: [place], more: false, skipped: [] }]) {
+    for (const data of [
+      { sources: [other], places: [], more: false, skipped: [] },
+      { sources: [source], places: [place], more: false, skipped: [] },
+    ]) {
       const r = await roundTrip(url, calls, { ok: true, tool: "code_search", data });
       expect(r).toMatchObject({ ok: false, code: "unavailable" });
       expect(JSON.stringify(r)).not.toContain("cluster-config");
@@ -206,7 +213,8 @@ describe("Moose and an investigation workspace executor", () => {
     const bad = await calls.call({ tool: "code_search", workspace: "workspace", allowed: ALLOWED, args: { pattern: "" } } as unknown as CodeQuery);
     expect(bad).toMatchObject({ ok: false, code: "bad_request" });
     expect(calls.render()).toContain('moose_code_calls_total{tool="code_search",outcome="refused"} 1');
-    for (const tool of ["code_everything", undefined]) expect(await calls.call({ tool, workspace: "workspace", allowed: ALLOWED, args: {} } as unknown as CodeQuery)).toMatchObject({ ok: false, code: "bad_request" });
+    for (const tool of ["code_everything", undefined])
+      expect(await calls.call({ tool, workspace: "workspace", allowed: ALLOWED, args: {} } as unknown as CodeQuery)).toMatchObject({ ok: false, code: "bad_request" });
     // Nothing was queued.
     const res = await poll(url);
     expect(await res.json()).toEqual({ queries: [] });
@@ -214,7 +222,11 @@ describe("Moose and an investigation workspace executor", () => {
 
   it("refuses a result over the body limit, and one that is not a result", async () => {
     const { url } = await relay();
-    const big = await post(url, "/runners/v1/calls/results/00000000-0000-4000-8000-000000000000", JSON.stringify({ ok: true, tool: "code_search", data: { matches: [], pad: "x".repeat(MAX_RESULT_BYTES) } }));
+    const big = await post(
+      url,
+      "/runners/v1/calls/results/00000000-0000-4000-8000-000000000000",
+      JSON.stringify({ ok: true, tool: "code_search", data: { matches: [], pad: "x".repeat(MAX_RESULT_BYTES) } }),
+    );
     expect(big.status).toBe(413);
     await big.body?.cancel();
     const bad = await post(url, "/runners/v1/calls/results/00000000-0000-4000-8000-000000000000", { ok: true, tool: "nope" });
@@ -225,7 +237,11 @@ describe("Moose and an investigation workspace executor", () => {
   it("masks secrets in a result and keeps commit ids, paths and repository names", async () => {
     const { url, calls } = await relay();
     const leaked = `token ghp_${"A1b2C3d4E5f6G7h8I9j0K1l2M3n4".repeat(2)} and Authorization: Bearer ${"abcdefghijklmnopqrstuvwxyz0123456789"}`;
-    const result = await roundTrip(url, calls, { ok: true, tool: "code_search", data: { sources: [source], places: [{ repo: "payment-api", path: LONG_PATH, from: 3, line: 3, lines: [`version 1.2.3 ${leaked}`] }], more: false, skipped: [] } });
+    const result = await roundTrip(url, calls, {
+      ok: true,
+      tool: "code_search",
+      data: { sources: [source], places: [{ repo: "payment-api", path: LONG_PATH, from: 3, line: 3, lines: [`version 1.2.3 ${leaked}`] }], more: false, skipped: [] },
+    });
     if (!result.ok || result.tool !== "code_search") throw new Error("expected an ok code_search result");
     const place = result.data.places[0]!;
     const line = place.lines[0]!;
@@ -237,7 +253,12 @@ describe("Moose and an investigation workspace executor", () => {
     expect(result.data.sources[0]!.commit).toBe(COMMIT);
 
     const historyQuery = querySchema.parse({ tool: "code_history", workspace: "workspace", allowed: ALLOWED, args: { repo: "payment-api", version: "1.2.3", limit: 5 } });
-    const history = await roundTrip(url, calls, { ok: true, tool: "code_history", data: { source, commits: [{ id: COMMIT, date: T0, title: `fix ${leaked}`, files: ["src/payments/api.ts"] }], more: false } }, historyQuery);
+    const history = await roundTrip(
+      url,
+      calls,
+      { ok: true, tool: "code_history", data: { source, commits: [{ id: COMMIT, date: T0, title: `fix ${leaked}`, files: ["src/payments/api.ts"] }], more: false } },
+      historyQuery,
+    );
     if (!history.ok || history.tool !== "code_history") throw new Error("expected an ok code_history result");
     const commit = history.data.commits[0]!;
     expect(commit.id).toBe(COMMIT);
@@ -314,7 +335,9 @@ investigate:
   it("refuses an image with a tag or digest, an image in two repositories, a channel outside triage, a non-https link, and the code graph", () => {
     expect(() => load(withRepo("images: [registry.example.com/payment-api:1.2.3]"))).toThrow(/tag/);
     expect(() => load(withRepo("images: [registry.example.com/payment-api@sha256:abc]"))).toThrow(/digest/);
-    const two = withRepo("images: [registry.example.com/payment-api]") + `
+    const two =
+      withRepo("images: [registry.example.com/payment-api]") +
+      `
     other:
       description: Other
       link: https://gitlab.example.com/payments/other
@@ -329,7 +352,8 @@ investigate:
   });
 
   it("refuses a link with a user or a password in it", () => {
-    for (const who of ["someone", "someone:word", ":word"]) expect(() => load(YAML.replace("https://gitlab.example.com/payments/payment-api", `https://${who}@gitlab.example.com/payments/payment-api`)), who).toThrow("no user or password in a link");
+    for (const who of ["someone", "someone:word", ":word"])
+      expect(() => load(YAML.replace("https://gitlab.example.com/payments/payment-api", `https://${who}@gitlab.example.com/payments/payment-api`)), who).toThrow("no user or password in a link");
   });
 
   it("takes the next key for rotation", () => {

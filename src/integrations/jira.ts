@@ -204,8 +204,7 @@ export const safeText = (s: string, o: { keepUrls?: boolean } = {}) =>
     .text.replace(/\p{Surrogate}/gu, "\ufffd")
     .replace(/[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "\ufffd");
 
-export const safeParts = (parts: JiraPart[]): JiraPart[] =>
-  parts.map((p) => ("md" in p ? { md: safeText(p.md, { keepUrls: true }) } : { text: safeText(p.text) }));
+export const safeParts = (parts: JiraPart[]): JiraPart[] => parts.map((p) => ("md" in p ? { md: safeText(p.md, { keepUrls: true }) } : { text: safeText(p.text) }));
 
 /**
  * Text that Jira's wiki renderer shows as it is. Character references instead of backslashes: the renderer leaves some
@@ -235,7 +234,7 @@ function fit(parts: JiraPart[], size: (text: string) => number): JiraPart[] {
     let kept = "";
     for (const c of p.text) {
       room -= size(c);
-      if (room < 0) return (room = 0), { text: kept + CUT };
+      if (room < 0) return ((room = 0), { text: kept + CUT });
       kept += c;
     }
     return p;

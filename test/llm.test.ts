@@ -7,8 +7,7 @@ import { createLlmModels } from "../src/llm/models.js";
 import { inputBudgetTokens, loadConfig } from "../src/config/index.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
-const cfgFor = (env: Record<string, string> = {}, yaml = "") =>
-  loadConfig({ ...base, ...(yaml && { MOOSE_CONFIG: "f" }), ...env }, () => yaml);
+const cfgFor = (env: Record<string, string> = {}, yaml = "") => loadConfig({ ...base, ...(yaml && { MOOSE_CONFIG: "f" }), ...env }, () => yaml);
 
 describe("llm config", () => {
   it("defaults to the OpenAI base url with no model, and fails fast without one", () => {
@@ -18,10 +17,7 @@ describe("llm config", () => {
     expect(() => createLlm(c)).toThrow(/llm.model is not set/);
   });
   it("takes base url, model and key from env, overriding the file", () => {
-    const c = cfgFor(
-      { LLM_BASE_URL: "http://litellm:4000/v1", LLM_MODEL: "gw-model", LLM_API_KEY: "sk-1" },
-      "llm:\n  baseUrl: https://other.test/v1\n  model: file-model\n",
-    );
+    const c = cfgFor({ LLM_BASE_URL: "http://litellm:4000/v1", LLM_MODEL: "gw-model", LLM_API_KEY: "sk-1" }, "llm:\n  baseUrl: https://other.test/v1\n  model: file-model\n");
     expect(c.llm).toMatchObject({ baseUrl: "http://litellm:4000/v1", model: "gw-model" });
     expect(c.secrets.llmApiKey).toBe("sk-1");
   });
@@ -62,13 +58,13 @@ describe("llm limits config", () => {
 
 describe("createLlmModels", () => {
   it("builds an openai-completions model from config, passing compat flags through", () => {
-    const c = cfgFor(
-      { LLM_MODEL: "m", LLM_BASE_URL: "http://gw.test/v1" },
-      "llm:\n  contextWindow: 32000\n  compat:\n    supportsStore: false\n",
-    );
+    const c = cfgFor({ LLM_MODEL: "m", LLM_BASE_URL: "http://gw.test/v1" }, "llm:\n  contextWindow: 32000\n  compat:\n    supportsStore: false\n");
     const { model } = createLlmModels(c);
     expect(model).toMatchObject({
-      id: "m", api: "openai-completions", baseUrl: "http://gw.test/v1", contextWindow: 32000,
+      id: "m",
+      api: "openai-completions",
+      baseUrl: "http://gw.test/v1",
+      contextWindow: 32000,
       compat: { supportsStore: false, supportsDeveloperRole: false },
     });
   });
@@ -95,8 +91,11 @@ describe("router model", () => {
 describe("PiLlmClient", () => {
   const msg = (over: object = {}) =>
     ({
-      role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop",
-      usage: { input: 3, output: 2 }, ...over,
+      role: "assistant",
+      content: [{ type: "text", text: "ok" }],
+      stopReason: "stop",
+      usage: { input: 3, output: 2 },
+      ...over,
     }) as never;
   const noSleep = async () => {};
 
@@ -104,7 +103,10 @@ describe("PiLlmClient", () => {
     const complete = vi.fn().mockResolvedValue(msg());
     const c = new PiLlmClient({ complete, timeoutMs: 1000, maxRetries: 0 });
     const r = await c.chat(
-      [{ role: "system", content: "sys" }, { role: "user", content: "hi" }],
+      [
+        { role: "system", content: "sys" },
+        { role: "user", content: "hi" },
+      ],
       { temperature: 0, maxTokens: 50, json: true },
     );
     expect(r).toEqual({ text: "ok", usage: { promptTokens: 3, completionTokens: 2 } });
@@ -116,7 +118,8 @@ describe("PiLlmClient", () => {
   });
 
   it("retries transient errors then succeeds", async () => {
-    const complete = vi.fn()
+    const complete = vi
+      .fn()
       .mockResolvedValueOnce(msg({ stopReason: "error", errorMessage: "429 rate limit" }))
       .mockRejectedValueOnce(new Error("503 service unavailable"))
       .mockResolvedValueOnce(msg());
@@ -146,8 +149,15 @@ describe("PiLlmClient", () => {
         return reply as never;
       });
       const client = new PiLlmClient({
-        complete, timeoutMs: 60_000, maxRetries: 2, maxTokensCap: 8192, now: () => t,
-        sleep: async (ms) => { sleeps.push(ms); t += ms; },
+        complete,
+        timeoutMs: 60_000,
+        maxRetries: 2,
+        maxTokensCap: 8192,
+        now: () => t,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          t += ms;
+        },
       });
       return { client, complete, sleeps };
     };
@@ -161,21 +171,32 @@ describe("PiLlmClient", () => {
     });
 
     it("retries in the time left, then gives up at the deadline instead of after maxRetries", async () => {
-      const { client, complete } = clocked([[30_000, timeout], [29_000, timeout]]);
+      const { client, complete } = clocked([
+        [30_000, timeout],
+        [29_000, timeout],
+      ]);
       await expect(client.chat([{ role: "user", content: "x" }])).rejects.toThrow(/after 2 attempts/);
       expect(complete).toHaveBeenCalledTimes(2); // 59.5s spent: no room for a third
     });
 
     it("still retries fast failures maxRetries times", async () => {
       const busy = msg({ stopReason: "error", errorMessage: "503 service unavailable" });
-      const { client, complete } = clocked([[100, busy], [100, busy], [100, msg()]]);
+      const { client, complete } = clocked([
+        [100, busy],
+        [100, busy],
+        [100, msg()],
+      ]);
       expect((await client.chat([{ role: "user", content: "x" }])).text).toBe("ok");
       expect(complete).toHaveBeenCalledTimes(3);
     });
 
     it("gives the reply widened for a bigger output budget a full timeout of its own", async () => {
       const busy = msg({ stopReason: "error", errorMessage: "503 service unavailable" });
-      const { client, complete } = clocked([[59_000, msg({ content: [], stopReason: "length" })], [100, busy], [100, msg()]]);
+      const { client, complete } = clocked([
+        [59_000, msg({ content: [], stopReason: "length" })],
+        [100, busy],
+        [100, msg()],
+      ]);
       expect((await client.chat([{ role: "user", content: "x" }], { maxTokens: 1000 })).text).toBe("ok");
       expect(complete).toHaveBeenCalledTimes(3);
     });
@@ -189,7 +210,10 @@ describe("PiLlmClient", () => {
   // The model "thinks" until max_tokens, so the reply has no text block (seen with a reasoning model on the router's 200 tokens).
   it("retries once with a bigger budget when the answer was eaten by thinking", async () => {
     const thinkingOnly = msg({ content: [{ type: "thinking", thinking: "hmm..." }], stopReason: "length", usage: { input: 3, output: 200 } });
-    const complete = vi.fn().mockResolvedValueOnce(thinkingOnly).mockResolvedValueOnce(msg({ content: [{ type: "text", text: '{"skill":"kb-ask"}' }] }));
+    const complete = vi
+      .fn()
+      .mockResolvedValueOnce(thinkingOnly)
+      .mockResolvedValueOnce(msg({ content: [{ type: "text", text: '{"skill":"kb-ask"}' }] }));
     const c = new PiLlmClient({ complete, timeoutMs: 1000, maxRetries: 0, maxTokensCap: 8192 });
     expect((await c.chat([{ role: "user", content: "x" }], { maxTokens: 200 })).text).toBe('{"skill":"kb-ask"}');
     expect(complete.mock.calls.map((c) => c[1].maxTokens)).toEqual([200, 1024]);
@@ -220,7 +244,11 @@ describe("PiLlmClient", () => {
     await c.chat([{ role: "user", content: "x" }], { purpose: "router" });
     await c.chat([{ role: "user", content: "x" }], { purpose: "answer", maxTokens: 50, temperature: 0 });
     await c.chat([{ role: "user", content: "x" }]);
-    expect(complete.mock.calls.map((c) => [c[1].maxTokens, c[1].temperature])).toEqual([[700, 0.3], [50, 0], [undefined, 0.3]]);
+    expect(complete.mock.calls.map((c) => [c[1].maxTokens, c[1].temperature])).toEqual([
+      [700, 0.3],
+      [50, 0],
+      [undefined, 0.3],
+    ]);
     // no configured temperature (null in config): none is sent, so the gateway default applies
     const free = new PiLlmClient({ complete, timeoutMs: 1000, maxRetries: 0 });
     await free.chat([{ role: "user", content: "x" }], { purpose: "router" });
@@ -233,7 +261,9 @@ describe("PiLlmClient", () => {
     const c = new PiLlmClient({ complete, timeoutMs: 1000, maxRetries: 0, extraBody: { chat_template_kwargs: { enable_thinking: false } } });
     await c.chat([{ role: "user", content: "x" }], { json: true });
     expect(complete.mock.calls[0]![1].onPayload({ model: "m" })).toEqual({
-      model: "m", response_format: { type: "json_object" }, chat_template_kwargs: { enable_thinking: false },
+      model: "m",
+      response_format: { type: "json_object" },
+      chat_template_kwargs: { enable_thinking: false },
     });
     await c.chat([{ role: "user", content: "x" }]);
     expect(complete.mock.calls[1]![1].onPayload({ model: "m" })).toEqual({ model: "m", chat_template_kwargs: { enable_thinking: false } });
@@ -263,12 +293,17 @@ describe("end to end against a fake OpenAI-compatible gateway", () => {
     [
       { id: "c1", object: "chat.completion.chunk", model: "gw-model", choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }] },
       { id: "c1", object: "chat.completion.chunk", model: "gw-model", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } },
-    ].map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n";
+    ]
+      .map((c) => `data: ${JSON.stringify(c)}\n\n`)
+      .join("") + "data: [DONE]\n\n";
 
   it("calls the configured base url with the bearer key and model", async () => {
     const gw = await fakeGateway(() => sse("hello from gateway"));
     const llm = createLlm(cfgFor({ LLM_BASE_URL: gw.url, LLM_MODEL: "gw-model", LLM_API_KEY: "sk-test" }));
-    const r = await llm.chat([{ role: "system", content: "be brief" }, { role: "user", content: "hi" }]);
+    const r = await llm.chat([
+      { role: "system", content: "be brief" },
+      { role: "user", content: "hi" },
+    ]);
     expect(r.text).toBe("hello from gateway");
     expect(r.usage).toEqual({ promptTokens: 7, completionTokens: 3 });
     expect(gw.seen[0]).toMatchObject({ url: "/v1/chat/completions", auth: "Bearer sk-test", body: { model: "gw-model" } });

@@ -278,7 +278,10 @@ export interface RunContext {
 
 export class RunAbort extends Error {
   /** `interrupted`: the Pod stops, or its inbox event is taken away; the run may go on elsewhere. */
-  constructor(public readonly kind: "cancelled" | "deadline" | "interrupted", message: string) {
+  constructor(
+    public readonly kind: "cancelled" | "deadline" | "interrupted",
+    message: string,
+  ) {
     super(message);
     this.name = "RunAbort";
   }

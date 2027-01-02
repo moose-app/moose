@@ -54,4 +54,3 @@ describe("a triage ledger", () => {
     expect(back.get("E2")).toMatchObject({ tool: "SearchSQL", output: "3 rows" });
   });
 });
-

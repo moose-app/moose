@@ -24,18 +24,7 @@ export interface FileChange {
 }
 
 /** CI configuration, and what decides who must review. */
-export const DENIED_PATHS = [
-  "**/.gitlab-ci*.yml",
-  "**/*.gitlab-ci.yml",
-  "**/.gitlab-ci*.yaml",
-  ".gitlab/**",
-  ".github/**",
-  "ci/**",
-  ".ci/**",
-  "**/Jenkinsfile",
-  "**/CODEOWNERS",
-  "**/.gitmodules",
-];
+export const DENIED_PATHS = ["**/.gitlab-ci*.yml", "**/*.gitlab-ci.yml", "**/.gitlab-ci*.yaml", ".gitlab/**", ".github/**", "ci/**", ".ci/**", "**/Jenkinsfile", "**/CODEOWNERS", "**/.gitmodules"];
 
 /** `*` stays within a segment, `**` crosses them; letter case is ignored. */
 export function pathMatches(pattern: string, path: string): boolean {
@@ -138,7 +127,8 @@ export function checkPatch(files: FileChange[], o: { bytes: number; maxBytes: nu
 // costs a run, a pushed secret more. Set aside first: references, limits and lockfile hashes.
 const ASSIGNMENT = /(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]{0,100})(?=(["']?\s*[:=]\s*["']?)([^\s"'`,;]{6,201}))/gi;
 /** A variable or a lookup with nothing after it: a fallback, on this line or the next, is not exempt. */
-const LOOKUP = /^(?:\$\{?[A-Za-z_]\w*\}?|<[\w .-]+>|(?:os\.environ|os\.getenv|os\.Getenv|process\.env)(?:\.get)?(?:\.\w+|\[["']\w+["']\]|\(\s{0,20}["']\w+["']\s{0,20}\))?)!?["'`]?[ \t]*[;,]?[ \t]*\r?(?:$|\n(?!\s*(?:\|\||\?|or\b|\+|\.)))/;
+const LOOKUP =
+  /^(?:\$\{?[A-Za-z_]\w*\}?|<[\w .-]+>|(?:os\.environ|os\.getenv|os\.Getenv|process\.env)(?:\.get)?(?:\.\w+|\[["']\w+["']\]|\(\s{0,20}["']\w+["']\s{0,20}\))?)!?["'`]?[ \t]*[;,]?[ \t]*\r?(?:$|\n(?!\s*(?:\|\||\?|or\b|\+|\.)))/;
 
 function harmless(key: string, separator: string, value: string, from: string): boolean {
   // Read only in part: never exempt.
@@ -236,7 +226,10 @@ export function secretLines(path: string, file: string): Set<number> {
     }
   };
   mark(hashless, namedValues(hashless, CODE.test(path)));
-  mark(text, Array.from(text.matchAll(QUOTED_AFTER_NAME), (m): Span => [m.index, m.index + m[0].length]));
+  mark(
+    text,
+    Array.from(text.matchAll(QUOTED_AFTER_NAME), (m): Span => [m.index, m.index + m[0].length]),
+  );
   return found;
 }
 

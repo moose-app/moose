@@ -53,8 +53,10 @@ describe("thinking_blocks replay in createAgent tool loops", () => {
     });
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
-    const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () =>
-      `llm:
+    const cfg = loadConfig(
+      { ...base, MOOSE_CONFIG: "f" },
+      () =>
+        `llm:
   baseUrl: ${url}
   maxRetries: ${o.maxRetries ?? 0}
   models:
@@ -77,8 +79,7 @@ describe("thinking_blocks replay in createAgent tool loops", () => {
     return { agent, seen };
   }
 
-  const assistantOf = (request: Record<string, unknown>) =>
-    (request.messages as AssistantMsg[]).find((m) => m.role === "assistant" && m.tool_calls?.length);
+  const assistantOf = (request: Record<string, unknown>) => (request.messages as AssistantMsg[]).find((m) => m.role === "assistant" && m.tool_calls?.length);
 
   it("replays the streamed thinking blocks with the assistant message that made the tool call", async () => {
     const gw = await gateway([thinkingToolTurn(), finalTurn()]);

@@ -68,7 +68,13 @@ describe("job queue config", () => {
 
   it("refuses code changes when no code runner serves GitLab", () => {
     const runners = { c: { kinds: ["code"], hosts: ["github"] } };
-    const issues = codeChangesIssues({ codeChanges: codeChangesSchema.parse({ repos: { app: { project: "a/b" } } }), database: {}, gitlab: { projects: ["a/b"] }, jobQueue: { runners }, writeControls: { sre: ["U1"] } });
+    const issues = codeChangesIssues({
+      codeChanges: codeChangesSchema.parse({ repos: { app: { project: "a/b" } } }),
+      database: {},
+      gitlab: { projects: ["a/b"] },
+      jobQueue: { runners },
+      writeControls: { sre: ["U1"] },
+    });
     expect(issues.map((i) => i.message)).toEqual(["needs a jobQueue runner of kind code that serves gitlab"]);
   });
 
@@ -141,8 +147,7 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     return { db, jobs, inbox: pgInbox };
   });
 
-  const enqueue = async (kind: NewJob["kind"] = "code") =>
-    (await db.transaction((tx) => jobs.enqueue(tx, { idempotencyKey: randomUUID(), sessionId: randomUUID(), kind, spec: { goal: "fix" } }))).id;
+  const enqueue = async (kind: NewJob["kind"] = "code") => (await db.transaction((tx) => jobs.enqueue(tx, { idempotencyKey: randomUUID(), sessionId: randomUUID(), kind, spec: { goal: "fix" } }))).id;
   const job = async (id: string) => (await db.transaction((tx) => jobs.get(tx, id)))!;
   const events = () => db.transaction(async (tx) => (await pgTx(tx).query("SELECT source, dedupe_key, kind, payload FROM inbox_events")).rows);
 
@@ -172,11 +177,22 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
 
   function runner(url: string, key: string, execute: QueueRunnerOptions["execute"], o: Partial<QueueRunnerOptions> = {}) {
     const stop = new AbortController();
-    const done = runQueueRunner({ url, key, kind: "code", execute, signal: stop.signal, log: quiet, allowHttp: true, sleep: (ms, signal) => new Promise((r) => {
-      // Backoffs shortened.
-      const t = setTimeout(r, Math.min(ms, 50));
-      signal.addEventListener("abort", () => (clearTimeout(t), r(undefined)), { once: true });
-    }), ...o });
+    const done = runQueueRunner({
+      url,
+      key,
+      kind: "code",
+      execute,
+      signal: stop.signal,
+      log: quiet,
+      allowHttp: true,
+      sleep: (ms, signal) =>
+        new Promise((r) => {
+          // Backoffs shortened.
+          const t = setTimeout(r, Math.min(ms, 50));
+          signal.addEventListener("abort", () => (clearTimeout(t), r(undefined)), { once: true });
+        }),
+      ...o,
+    });
     const end = async () => {
       stop.abort();
       await done;
@@ -189,8 +205,19 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     const config = join(mkdtempSync(join(tmpdir(), "jobs-")), "config.yaml");
     const relay = await freePort();
     const api = await freePort();
-    writeFileSync(config, `slack: { port: ${await freePort()} }\npeerRelay: { port: ${relay} }\ndatabase: { urlFromEnv: DATABASE_URL }\njobQueue: { runners: { a: { keyFromEnv: A, kinds: [code] } } }\no2Gateway: { port: ${api} }\ntasksApi: { callers: { console: { keyFromEnv: T } } }`);
-    const env = { PATH: process.env.PATH, MOOSE_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: Object.assign(new URL(admin!), { pathname: `/${name}` }).href, A: KEYS.codeA, T: TASKS_KEY };
+    writeFileSync(
+      config,
+      `slack: { port: ${await freePort()} }\npeerRelay: { port: ${relay} }\ndatabase: { urlFromEnv: DATABASE_URL }\njobQueue: { runners: { a: { keyFromEnv: A, kinds: [code] } } }\no2Gateway: { port: ${api} }\ntasksApi: { callers: { console: { keyFromEnv: T } } }`,
+    );
+    const env = {
+      PATH: process.env.PATH,
+      MOOSE_CONFIG: config,
+      SLACK_BOT_TOKEN: "x",
+      SLACK_SIGNING_SECRET: "y",
+      DATABASE_URL: Object.assign(new URL(admin!), { pathname: `/${name}` }).href,
+      A: KEYS.codeA,
+      T: TASKS_KEY,
+    };
     const server = spawn(process.execPath, ["--import", "tsx", "--import", "./test/fixtures/slack-stub.mjs", "src/index.ts"], { env, stdio: "ignore" });
     cleanups.push(() => server.kill("SIGKILL"));
     const id = await enqueue();
@@ -219,15 +246,20 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
     const m = await moose();
     const ids = [await enqueue(), await enqueue()].sort();
     const replies = await Promise.all([KEYS.codeA, KEYS.codeB, KEYS.codeA].map((k) => m.post(k, "/claim", { kind: "code" })));
-    expect(replies.map((r) => r.body.job?.id).filter(Boolean).sort()).toEqual(ids);
+    expect(
+      replies
+        .map((r) => r.body.job?.id)
+        .filter(Boolean)
+        .sort(),
+    ).toEqual(ids);
   });
 
   it("sends each host's review job to the runner that serves it", async () => {
-    const yaml = "database: { urlFromEnv: DATABASE_URL }\njobQueue: { runners: { cloud: { keyFromEnv: A, kinds: [review], hosts: [github] }, site: { keyFromEnv: B, kinds: [review], hosts: [gitlab] } } }";
+    const yaml =
+      "database: { urlFromEnv: DATABASE_URL }\njobQueue: { runners: { cloud: { keyFromEnv: A, kinds: [review], hosts: [github] }, site: { keyFromEnv: B, kinds: [review], hosts: [gitlab] } } }";
     const env = { MOOSE_CONFIG: "c.yaml", SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", DATABASE_URL: "postgres://db", A: KEYS.codeA, B: KEYS.codeB };
     const m = await moose({ runners: loadConfig(env, () => yaml).secrets.runners! });
-    const review = async (spec: NewJob["spec"]) =>
-      (await db.transaction((tx) => jobs.enqueue(tx, { idempotencyKey: randomUUID(), sessionId: randomUUID(), kind: "review", spec }))).id;
+    const review = async (spec: NewJob["spec"]) => (await db.transaction((tx) => jobs.enqueue(tx, { idempotencyKey: randomUUID(), sessionId: randomUUID(), kind: "review", spec }))).id;
     // The GitLab job is the older one, so a claim by age alone would give it to the first caller.
     const gitlab = await review({ project: "group/app" });
     const github = await review({ provider: "github", project: "owner/repo" });
@@ -490,7 +522,10 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
   });
 
   /** `fetch`, except where `answer` gives a response of its own. */
-  const answering = (answer: (path: string) => Response | undefined): typeof fetch => async (input, init) => answer(new URL(String(input)).pathname) ?? fetch(input, init);
+  const answering =
+    (answer: (path: string) => Response | undefined): typeof fetch =>
+    async (input, init) =>
+      answer(new URL(String(input)).pathname) ?? fetch(input, init);
 
   it("keeps a result that a proxy refuses as too large", async () => {
     const m = await moose();
@@ -607,5 +642,7 @@ describe.skipIf(!admin)("job queue on PostgreSQL", () => {
 });
 
 it("refuses to send the key over http unless allowed", async () => {
-  await expect(runQueueRunner({ url: "http://moose.example.com", key: "k", kind: "code", execute: async () => ({ state: "failed", result: null }), signal: AbortSignal.abort(), log: quiet })).rejects.toThrow("https");
+  await expect(
+    runQueueRunner({ url: "http://moose.example.com", key: "k", kind: "code", execute: async () => ({ state: "failed", result: null }), signal: AbortSignal.abort(), log: quiet }),
+  ).rejects.toThrow("https");
 });

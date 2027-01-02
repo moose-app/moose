@@ -87,9 +87,7 @@ export async function serveAgent(socket: Socket, side: AgentSide): Promise<void>
   socket.end();
 }
 
-type Request =
-  | ({ op: "run"; own: string } & Pick<SuperviseOptions, "argv" | "cwd" | "env" | "timeoutMs" | "killGraceMs">)
-  | { op: "reap" | "purge"; own: string };
+type Request = ({ op: "run"; own: string } & Pick<SuperviseOptions, "argv" | "cwd" | "env" | "timeoutMs" | "killGraceMs">) | { op: "reap" | "purge"; own: string };
 
 /** Deletes what this user can under `dir`, with tools that walk any depth and any name. */
 async function purge(dir: string): Promise<void> {

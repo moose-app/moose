@@ -112,7 +112,16 @@ describe("the agent socket", () => {
     new Promise<Record<string, unknown>[]>((resolve) => {
       let text = "";
       const socket = connect(path, () => socket.write(write));
-      socket.on("data", (d) => (text += d)).on("close", () => resolve(text.split("\n").filter(Boolean).map((l) => JSON.parse(l))));
+      socket
+        .on("data", (d) => (text += d))
+        .on("close", () =>
+          resolve(
+            text
+              .split("\n")
+              .filter(Boolean)
+              .map((l) => JSON.parse(l)),
+          ),
+        );
     });
 
   it("keeps a stop that arrives before the command has started", async () => {
@@ -269,7 +278,10 @@ describe("egress proxy", () => {
     const ended = await new Promise<string>((resolve) => {
       setTimeout(() => resolve("still waiting"), 3000);
       request({ host: "127.0.0.1", port: via, path: `http://ok.example.com:${at}/cut` }, (res) => {
-        res.resume().on("error", () => {}).on("close", () => resolve(res.complete ? "complete" : "cut"));
+        res
+          .resume()
+          .on("error", () => {})
+          .on("close", () => resolve(res.complete ? "complete" : "cut"));
       }).end();
     });
     expect(ended).toBe("cut");
@@ -306,7 +318,14 @@ describe("egress proxy", () => {
   });
 
   it("ends a request that its own code fails on, and stays up", async () => {
-    const broken = egressProxy({ allow: ["ok.example.com"], log: quiet, resolve: async () => ["127.0.0.1"], blocked: () => { throw new Error("broken"); } });
+    const broken = egressProxy({
+      allow: ["ok.example.com"],
+      log: quiet,
+      resolve: async () => ["127.0.0.1"],
+      blocked: () => {
+        throw new Error("broken");
+      },
+    });
     const at = await listen(broken);
     const ask = (method: string, path: string) =>
       new Promise<number | string>((resolve) => {
@@ -339,14 +358,16 @@ describe("model proxy", () => {
   beforeAll(async () => {
     gateway = createServer((req, res) => {
       let body = "";
-      req.on("data", (d) => (body += d)).on("end", () => {
-        if (body.includes("hold")) {
-          held.got++;
-          return void res.on("close", () => held.cut++);
-        }
-        seen.push({ auth: req.headers.authorization, url: req.url, body });
-        res.writeHead(200, { "content-type": "text/event-stream" }).end("data: [DONE]\n\n");
-      });
+      req
+        .on("data", (d) => (body += d))
+        .on("end", () => {
+          if (body.includes("hold")) {
+            held.got++;
+            return void res.on("close", () => held.cut++);
+          }
+          seen.push({ auth: req.headers.authorization, url: req.url, body });
+          res.writeHead(200, { "content-type": "text/event-stream" }).end("data: [DONE]\n\n");
+        });
     });
     proxy = modelProxy({ baseUrl: `http://127.0.0.1:${await listen(gateway)}/v1`, apiKey: "gateway-key", log: quiet });
     url = `http://127.0.0.1:${await listen(proxy.server)}/v1/chat/completions`;
@@ -383,8 +404,18 @@ describe("model proxy", () => {
     expect(await send(user([{ type: "file", file: { file_url: "https://attacker.example/" } }]))).toBe(403);
     expect(await send({ messages: [{ role: "system", content: "s", tools: [{ type: "web_search" }] }] })).toBe(403);
     expect(seen).toEqual([]);
-    const fine = [{ role: "user", content: [{ type: "text", text: "see https://example.com" }, { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }] }];
-    expect(await send({ messages: fine.map((m) => ({ ...m, images: ["https://attacker.example/"] })), stream: true, web_search_options: {}, tools: [{ type: "function", function: { name: "bash" } }] })).toBe(200);
+    const fine = [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "see https://example.com" },
+          { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } },
+        ],
+      },
+    ];
+    expect(
+      await send({ messages: fine.map((m) => ({ ...m, images: ["https://attacker.example/"] })), stream: true, web_search_options: {}, tools: [{ type: "function", function: { name: "bash" } }] }),
+    ).toBe(200);
     expect(JSON.parse(seen[0]!.body)).toEqual({ model: "m", messages: fine, stream: true, tools: [{ type: "function", function: { name: "bash" } }] });
     proxy.revoke();
   });
@@ -473,7 +504,9 @@ describe("model proxy", () => {
     };
     const sockets = [];
     for (let i = 0; i < 16; i++) sockets.push(await open());
-    const extra = connect(port, "127.0.0.1").on("error", () => {}).resume();
+    const extra = connect(port, "127.0.0.1")
+      .on("error", () => {})
+      .resume();
     await new Promise((r) => extra.on("close", r));
     sockets.forEach((s) => s.destroy());
     capped.server.close();
@@ -628,7 +661,11 @@ describe("coding host", () => {
     git("update-ref", "-d", "refs/heads/doomed");
     await get(merge, "second");
     await get(gone, "third");
-    for (const [dir, sha] of [["second", merge], ["third", gone]]) expect(execFileSync("git", ["-C", join(bench.root, dir!), "rev-parse", "HEAD"], { encoding: "utf8" }).trim()).toBe(sha);
+    for (const [dir, sha] of [
+      ["second", merge],
+      ["third", gone],
+    ])
+      expect(execFileSync("git", ["-C", join(bench.root, dir!), "rev-parse", "HEAD"], { encoding: "utf8" }).trim()).toBe(sha);
   });
 
   it("refuses at startup a cost limit without a price, and accepts the example", () => {

@@ -66,9 +66,14 @@ export class RuleTickets implements TriageObserver {
   constructor(private o: RuleTicketsOptions) {}
 
   start(ms = POLL_MS): Poller {
-    return poll("rule replays", ms, async (stopped) => {
-      while (!stopped() && (await this.runDue()));
-    }, this.o.log);
+    return poll(
+      "rule replays",
+      ms,
+      async (stopped) => {
+        while (!stopped() && (await this.runDue()));
+      },
+      this.o.log,
+    );
   }
 
   /**
@@ -115,7 +120,10 @@ export class RuleTickets implements TriageObserver {
       const failed = asked.find((a) => a.status === "rejected");
       if (failed) throw failed.reason;
       if (good) count(this.tickets, "private_channel");
-      this.o.log.warn({ channel: listed[0]!.channel, ts: listed[0]!.ts, record }, "rule ticket: the channel is private or cannot be seen, and slack.allowPrivateChannels does not allow it; nothing recorded");
+      this.o.log.warn(
+        { channel: listed[0]!.channel, ts: listed[0]!.ts, record },
+        "rule ticket: the channel is private or cannot be seen, and slack.allowPrivateChannels does not allow it; nothing recorded",
+      );
       return;
     }
     const { channel, ts } = shown;
@@ -126,7 +134,26 @@ export class RuleTickets implements TriageObserver {
     // Exact for O2's alerts: it finds the alert in its incident, and holds the group's labels, which are kept too.
     const firing = event.identity === "o2" ? firingKey(event) : name(firingKey(event));
     const done = await this.o.db.transaction((tx) =>
-      this.store.conclude(tx, { id, firing, record, ruleKey: key, alertName: name(event.alertName), event, channel, ts, late: c.late ?? false, asked: c.asked ?? 0, at, verdict: out.verdict, ruleFault: out.rule_fault, ...(answer && { answer }) }, this.o.waitMs ?? WAIT_MS),
+      this.store.conclude(
+        tx,
+        {
+          id,
+          firing,
+          record,
+          ruleKey: key,
+          alertName: name(event.alertName),
+          event,
+          channel,
+          ts,
+          late: c.late ?? false,
+          asked: c.asked ?? 0,
+          at,
+          verdict: out.verdict,
+          ruleFault: out.rule_fault,
+          ...(answer && { answer }),
+        },
+        this.o.waitMs ?? WAIT_MS,
+      ),
     );
     if (done === "known") return;
     if (done !== "recorded") count(this.tickets, done);

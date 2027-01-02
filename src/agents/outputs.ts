@@ -35,7 +35,9 @@ export function requiresIssues(
   return Object.entries(agents).flatMap(([name, a]) =>
     (a.actions?.create_ticket?.requires ?? []).flatMap((r, i) => {
       const pack = packOf(r.pack);
-      return pack?.digest !== r.digest || pack.sandbox?.tools.includes(r.argv[0]!) ? [] : [`agents.${name}.actions.create_ticket.requires.${i}.argv: ${JSON.stringify(r.argv[0])} is not one of the pack's sandbox.tools`];
+      return pack?.digest !== r.digest || pack.sandbox?.tools.includes(r.argv[0]!)
+        ? []
+        : [`agents.${name}.actions.create_ticket.requires.${i}.argv: ${JSON.stringify(r.argv[0])} is not one of the pack's sandbox.tools`];
     }),
   );
 }
@@ -43,7 +45,10 @@ export function requiresIssues(
 /** Likewise each `where.agent` that the configuration could not check: `known` are its own agents, `extensions` the others that answer in channels. */
 export function followIssues(agents: Record<string, { on: Subscription[] }>, known: readonly string[], extensions: readonly string[]): string[] {
   return Object.entries(agents).flatMap(([name, { on }]) =>
-    on.flatMap(({ where: { agent } }, i) => (agent === undefined || [...known, ...extensions].includes(String(agent)) ? [] : [`agents.${name}.on.${i}.where.agent: no agent "${agent}" that answers in channels`])));
+    on.flatMap(({ where: { agent } }, i) =>
+      agent === undefined || [...known, ...extensions].includes(String(agent)) ? [] : [`agents.${name}.on.${i}.where.agent: no agent "${agent}" that answers in channels`],
+    ),
+  );
 }
 
 function outputFieldIssue(schema: Record<string, unknown>, field: string, value: Scalar): string | undefined {

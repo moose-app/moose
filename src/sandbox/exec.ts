@@ -112,10 +112,7 @@ export class SkillExecutor {
       // An executor refusal can echo the request (file paths, env names), so only its code is kept; the other
       // messages are this client's own.
       const reason = e.kind === "refused" && e.code !== "busy" && e.code !== "aborted" ? undefined : e.message;
-      this.o.log.warn(
-        { ...audit, ...declared, outcome: e.kind, code: e.code, ...(reason && { reason }), ...waited(e.wait), durationMs: Date.now() - started },
-        "sandbox exec failed",
-      );
+      this.o.log.warn({ ...audit, ...declared, outcome: e.kind, code: e.code, ...(reason && { reason }), ...waited(e.wait), durationMs: Date.now() - started }, "sandbox exec failed");
       throw e;
     }
     {

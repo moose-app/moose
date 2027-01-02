@@ -17,6 +17,7 @@ describe("a run's exact messages in the database", () => {
     changed[changed.length - 1]! ^= 1;
     expect(new Sealer("l".repeat(32)).open(sealed, "run:1:1:1")).toBeUndefined();
     expect(sealer.open(sealed, "run:1:1:2")).toBeUndefined();
-    for (const other of [{ v: 1, sealed: changed.toString("base64") }, { v: 1, sealed: "AAAA" }, { v: 2, sealed: sealed.sealed }, { message }, {}, null, "x"]) expect(sealer.open(other, "run:1:1:1")).toBeUndefined();
+    for (const other of [{ v: 1, sealed: changed.toString("base64") }, { v: 1, sealed: "AAAA" }, { v: 2, sealed: sealed.sealed }, { message }, {}, null, "x"])
+      expect(sealer.open(other, "run:1:1:1")).toBeUndefined();
   });
 });

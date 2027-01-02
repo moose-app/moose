@@ -46,7 +46,10 @@ describe("timers", () => {
   it("go to the handler of their purpose, and wait without one", async () => {
     const s = setup();
     const seen: string[] = [];
-    const sees = (by: string): TimerHandler => async (_tx, t) => void seen.push(`${by}:${t.purpose}`);
+    const sees =
+      (by: string): TimerHandler =>
+      async (_tx, t) =>
+        void seen.push(`${by}:${t.purpose}`);
     await s.due(1000, "a", "wait");
     await s.due(900, "b", "recheck");
     await s.due(800, "c", "toString");
@@ -59,7 +62,16 @@ describe("timers", () => {
     const s = setup();
     await s.due(2000, "a", "broken");
     await s.due(1000, "b");
-    await fireDueTimers({ ...s.o, handlers: { broken: async (tx, t) => { await s.wake(tx, t); throw new Error("no"); }, recheck: s.wake } });
+    await fireDueTimers({
+      ...s.o,
+      handlers: {
+        broken: async (tx, t) => {
+          await s.wake(tx, t);
+          throw new Error("no");
+        },
+        recheck: s.wake,
+      },
+    });
     expect(await s.events()).toMatchObject([{ sessionId: "b" }]);
     expect(await s.events()).toEqual([]);
     await fireDueTimers({ ...s.o, handlers: { broken: s.wake } });
@@ -76,7 +88,15 @@ describe("timers", () => {
   it("are handled also when a Pod of an older version made them events, and hold back nothing without a handler", async () => {
     const s = setup();
     const old = (session: string, purpose: string) =>
-      s.db.transaction((tx) => s.inbox.add(tx, { source: "timer", dedupeKey: session, sessionId: session, kind: "timer", payload: { timerId: `t-${session}`, key: "k", purpose, data: { n: 2 }, dueAt: new Date(0).toISOString() } }));
+      s.db.transaction((tx) =>
+        s.inbox.add(tx, {
+          source: "timer",
+          dedupeKey: session,
+          sessionId: session,
+          kind: "timer",
+          payload: { timerId: `t-${session}`, key: "k", purpose, data: { n: 2 }, dueAt: new Date(0).toISOString() },
+        }),
+      );
     const { id } = await old("a", "recheck");
     await old("b", "other");
     await s.db.transaction((tx) => s.inbox.add(tx, { source: "x", dedupeKey: "after", sessionId: "b", kind: "message", payload: {} }));
@@ -93,32 +113,68 @@ describe("timers", () => {
   it("handles each of a batch of such events in its own flow, before it gives up those without a handler", async () => {
     const s = setup();
     const add = (purpose: string, flowId: string) =>
-      inFlow({ flowId }, () => s.db.transaction((tx) => s.inbox.add(tx, { source: "timer", dedupeKey: flowId, sessionId: "a", kind: "timer", payload: { timerId: flowId, key: flowId, purpose, data: {}, dueAt: new Date(0).toISOString() } })));
-    for (const [purpose, f] of [["recheck", "A"], ["other", "B"], ["recheck", "C"]] as const) await add(purpose, f);
+      inFlow({ flowId }, () =>
+        s.db.transaction((tx) =>
+          s.inbox.add(tx, { source: "timer", dedupeKey: flowId, sessionId: "a", kind: "timer", payload: { timerId: flowId, key: flowId, purpose, data: {}, dueAt: new Date(0).toISOString() } }),
+        ),
+      );
+    for (const [purpose, f] of [
+      ["recheck", "A"],
+      ["other", "B"],
+      ["recheck", "C"],
+    ] as const)
+      await add(purpose, f);
     const got: unknown[] = [];
     const dead: unknown[] = [];
     const error = (about: { events?: string[]; err: string }, msg: string) => void (msg === "inbox: events are dead" && dead.push([about.events!.length, about.err, flow.getStore()]));
     const worker = new InboxWorker({ db: s.db, inbox: s.inbox, holder: "w", log: { ...log, error } as never, settleMs: 0, concurrency: 1, pollMs: 5 });
-    worker.handle("timer", firedElsewhere({ recheck: async (_tx, t) => { got.push([t.id, flow.getStore()]); return () => void got.push([`after ${t.id}`, flow.getStore()]); } }, log));
+    worker.handle(
+      "timer",
+      firedElsewhere(
+        {
+          recheck: async (_tx, t) => {
+            got.push([t.id, flow.getStore()]);
+            return () => void got.push([`after ${t.id}`, flow.getStore()]);
+          },
+        },
+        log,
+      ),
+    );
     worker.start();
     await expect.poll(() => dead.length).toBe(1);
     await worker.drain(100);
-    expect(got).toEqual([["A", "A"], ["after A", "A"], ["C", "C"], ["after C", "C"]]);
+    expect(got).toEqual([
+      ["A", "A"],
+      ["after A", "A"],
+      ["C", "C"],
+      ["after C", "C"],
+    ]);
     expect(dead).toEqual([[1, 'no handler for timers of the purpose "other"', "B"]]);
   });
 
   it("handles the others of such a batch at the first try when one fails, and tries only that one again", async () => {
     const s = setup();
     for (const purpose of ["broken", "other", "recheck"])
-      await s.db.transaction((tx) => s.inbox.add(tx, { source: "timer", dedupeKey: purpose, sessionId: "a", kind: "timer", payload: { timerId: purpose, key: purpose, purpose, data: {}, dueAt: new Date(0).toISOString() } }));
+      await s.db.transaction((tx) =>
+        s.inbox.add(tx, { source: "timer", dedupeKey: purpose, sessionId: "a", kind: "timer", payload: { timerId: purpose, key: purpose, purpose, data: {}, dueAt: new Date(0).toISOString() } }),
+      );
     const got: string[] = [];
     const dead: unknown[] = [];
     const error = (about: { err: string }, msg: string) => void (msg === "inbox: events are dead" && dead.push(about.err));
     const worker = new InboxWorker({ db: s.db, inbox: s.inbox, holder: "w", log: { ...log, error } as never, settleMs: 0, concurrency: 1, pollMs: 5, backoffMs: [5] });
-    worker.handle("timer", firedElsewhere({
-      broken: async () => { got.push("broken"); if (got.length === 1) throw new Error("no"); },
-      recheck: async () => void got.push("recheck"),
-    }, log));
+    worker.handle(
+      "timer",
+      firedElsewhere(
+        {
+          broken: async () => {
+            got.push("broken");
+            if (got.length === 1) throw new Error("no");
+          },
+          recheck: async () => void got.push("recheck"),
+        },
+        log,
+      ),
+    );
     worker.start();
     await expect.poll(() => dead.length).toBe(1);
     await worker.drain(100);
@@ -126,9 +182,14 @@ describe("timers", () => {
     expect(dead).toEqual(['no handler for timers of the purpose "other"']);
   });
 
-  it.each([["the lease is lost", new LeaseLost("a")], ["the database is away", new DatabaseUnavailable("away")]])("stops such a batch at once when %s", async (_, err) => {
+  it.each([
+    ["the lease is lost", new LeaseLost("a")],
+    ["the database is away", new DatabaseUnavailable("away")],
+  ])("stops such a batch at once when %s", async (_, err) => {
     const event = (id: string) => ({ id, sessionId: "a", payload: { timerId: id, key: id, purpose: "recheck", data: {}, dueAt: new Date(0).toISOString() } });
-    const complete = vi.fn(async () => { throw err; });
+    const complete = vi.fn(async () => {
+      throw err;
+    });
     await expect(firedElsewhere({ recheck: async () => {} }, log).run({ events: [event("1"), event("2")], complete, signal: new AbortController().signal } as never)).rejects.toBe(err);
     expect(complete).toHaveBeenCalledTimes(1);
   });
@@ -136,13 +197,32 @@ describe("timers", () => {
   it("names each failed event of a batch with its own error, and gives the batch up only if no try can mend it", async () => {
     const event = (purpose: string) => ({ id: `e-${purpose}`, sessionId: "a", payload: { timerId: purpose, key: purpose, purpose, data: {}, dueAt: new Date(0).toISOString() } });
     const warn = vi.fn();
-    const handlers = { one: async () => { throw new Error("first"); }, two: async () => { throw new Error("second"); }, never: async () => { throw new PermanentError("bad"); } };
+    const handlers = {
+      one: async () => {
+        throw new Error("first");
+      },
+      two: async () => {
+        throw new Error("second");
+      },
+      never: async () => {
+        throw new PermanentError("bad");
+      },
+    };
     const run = (...of: string[]) =>
-      Promise.resolve(firedElsewhere(handlers, { ...log, warn }).run({ events: of.map(event), complete: (_: unknown, fn: (tx: Tx) => Promise<void>) => fn({} as Tx), signal: new AbortController().signal } as never)).then(() => undefined, (e: Error) => e);
+      Promise.resolve(
+        firedElsewhere(handlers, { ...log, warn }).run({ events: of.map(event), complete: (_: unknown, fn: (tx: Tx) => Promise<void>) => fn({} as Tx), signal: new AbortController().signal } as never),
+      ).then(
+        () => undefined,
+        (e: Error) => e,
+      );
     const mixed = await run("one", "gone", "two");
     expect(mixed?.message).toBe('event e-one (one): first; event e-gone (gone): no handler for timers of the purpose "gone"; event e-two (two): second');
     expect(mixed).not.toBeInstanceOf(PermanentError);
-    expect(warn.mock.calls.map(([about]) => [about.event, about.purpose, about.err.message])).toEqual([["e-one", "one", "first"], ["e-gone", "gone", 'no handler for timers of the purpose "gone"'], ["e-two", "two", "second"]]);
+    expect(warn.mock.calls.map(([about]) => [about.event, about.purpose, about.err.message])).toEqual([
+      ["e-one", "one", "first"],
+      ["e-gone", "gone", 'no handler for timers of the purpose "gone"'],
+      ["e-two", "two", "second"],
+    ]);
     expect(await run("never", "gone")).toBeInstanceOf(PermanentError);
   });
 
@@ -150,11 +230,17 @@ describe("timers", () => {
     const s = setup();
     await s.due(1000);
     const error = vi.fn();
-    const fails: TimerHandler = async () => () => { throw new Error("no"); };
+    const fails: TimerHandler = async () => () => {
+      throw new Error("no");
+    };
     await fireDueTimers({ ...s.o, log: { ...log, error }, handlers: { recheck: fails } });
     expect(await s.db.transaction((tx) => s.timers.pending(tx))).toEqual([]);
     const event = { id: "e", sessionId: "a", payload: { timerId: "t", key: "k", purpose: "recheck", data: {}, dueAt: new Date(0).toISOString() } };
-    await firedElsewhere({ recheck: fails }, { ...log, error }).run({ events: [event], complete: (_: unknown, fn: (tx: Tx) => Promise<void>) => fn({} as Tx), signal: new AbortController().signal } as never);
+    await firedElsewhere({ recheck: fails }, { ...log, error }).run({
+      events: [event],
+      complete: (_: unknown, fn: (tx: Tx) => Promise<void>) => fn({} as Tx),
+      signal: new AbortController().signal,
+    } as never);
     expect(error.mock.calls.map(([, msg]) => msg)).toEqual(Array(2).fill("timer handled, but what follows its commit failed"));
   });
 
@@ -162,7 +248,17 @@ describe("timers", () => {
     const s = setup();
     await s.due(TIMER_EXPIRY_MS + 60_000);
     let fails = true;
-    const db = { transaction: <T>(fn: (tx: Tx) => Promise<T>) => s.db.transaction(async (tx) => { const r = await fn(tx); if (fails) { fails = false; throw new Error("not committed"); } return r; }) };
+    const db = {
+      transaction: <T>(fn: (tx: Tx) => Promise<T>) =>
+        s.db.transaction(async (tx) => {
+          const r = await fn(tx);
+          if (fails) {
+            fails = false;
+            throw new Error("not committed");
+          }
+          return r;
+        }),
+    };
     await fireDueTimers({ ...s.o, db });
     expect(await s.db.transaction((tx) => s.timers.pending(tx))).toHaveLength(1);
     await fireDueTimers(s.o);
@@ -174,7 +270,15 @@ describe("timers", () => {
     await s.due(1000);
     let after = 0;
     let fails = true;
-    const db = { transaction: <T>(fn: (tx: Tx) => Promise<T>) => s.db.transaction(async (tx) => { const r = await fn(tx); if (after) throw new Error("called before the commit"); if (fails) throw new Error("not committed"); return r; }) };
+    const db = {
+      transaction: <T>(fn: (tx: Tx) => Promise<T>) =>
+        s.db.transaction(async (tx) => {
+          const r = await fn(tx);
+          if (after) throw new Error("called before the commit");
+          if (fails) throw new Error("not committed");
+          return r;
+        }),
+    };
     const o = { ...s.o, db, handlers: { recheck: async () => () => void after++ } };
     await expect(fireDueTimers(o)).rejects.toThrow("not committed");
     expect(after).toBe(0);
@@ -186,7 +290,15 @@ describe("timers", () => {
   it("are tried again until they expire, and then given up, but for a database that is away", async () => {
     const s = setup();
     const pending = async () => (await s.db.transaction((tx) => s.timers.pending(tx))).length;
-    const fails = (err: Error) => fireDueTimers({ ...s.o, handlers: { recheck: async () => { throw err; } } });
+    const fails = (err: Error) =>
+      fireDueTimers({
+        ...s.o,
+        handlers: {
+          recheck: async () => {
+            throw err;
+          },
+        },
+      });
     await s.due(1000);
     await fails(new Error("no"));
     expect(await pending()).toBe(1);
@@ -220,8 +332,7 @@ describe("timers", () => {
 
   it("takes delays from 5 minutes to 14 days", async () => {
     const s = setup();
-    const at = (ms: number) =>
-      s.db.transaction((tx) => scheduleTimer(s.timers, tx, { sessionId: "s", key: randomUUID(), dueAt: new Date(Date.now() + ms), purpose: "recheck", data: {} }));
+    const at = (ms: number) => s.db.transaction((tx) => scheduleTimer(s.timers, tx, { sessionId: "s", key: randomUUID(), dueAt: new Date(Date.now() + ms), purpose: "recheck", data: {} }));
     await at(MIN_TIMER_MS);
     await at(MAX_TIMER_MS);
     for (const ms of [MIN_TIMER_MS - 5000, MAX_TIMER_MS + 5000, -1, NaN]) await expect(at(ms)).rejects.toBeInstanceOf(TimerOutOfRange);

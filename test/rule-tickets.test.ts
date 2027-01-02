@@ -13,7 +13,9 @@ import { FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT } from "../src/triage/output.js";
 describe("ruleTickets configuration", () => {
   const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", MOOSE_CONFIG: "f", DATABASE_URL: "postgres://x" };
   const load = (ruleTickets: string, o: { database?: string; triage?: string; tools?: string } = {}) =>
-    loadConfig(env, () => `
+    loadConfig(
+      env,
+      () => `
 mcp: { servers: [ { name: o2, url: http://o2.test/mcp, ${o.tools ?? "allowTools: [PrometheusRangeQuery, tools_call], innerAllow: [GetAlert]"} } ] }
 skillPacks: { packs: [p] }
 o2Gateway: { enabled: true }
@@ -22,7 +24,8 @@ jira: { projects: [OPS] }
 ${o.database ?? "database: { urlFromEnv: DATABASE_URL }"}
 triage: { ${o.triage ?? "enabled: true"}, channels: [C1], platforms: [ { baseUrl: https://o2.example.com, orgs: { default: o2 } } ] }
 ${ruleTickets && `ruleTickets: ${ruleTickets}`}
-`);
+`,
+    );
   const rule = (over = "") => `{ mode: shadow, project: OPS, channels: [C1], rules: [ { id: r, orgs: [default], names: ["[*]_{rule}"] } ${over} ] }`;
 
   it("is off by default, and off checks nothing else", () => {
@@ -121,7 +124,19 @@ describe("the full run's schema", () => {
     expect(JSON.stringify(without)).toBe(JSON.stringify(FULL_SCHEMA));
     expect(JSON.stringify(FULL_SCHEMA)).not.toContain("rule_fault");
 
-    const out = { verdict: "false_positive", confidence: "high", urgency: "no_action", state: "s", summary: "s", problem: "p", cause: "c", impact: "i", actions: [], evidence: [{ id: "E1", label: "l" }], revision: "kept" };
+    const out = {
+      verdict: "false_positive",
+      confidence: "high",
+      urgency: "no_action",
+      state: "s",
+      summary: "s",
+      problem: "p",
+      cause: "c",
+      impact: "i",
+      actions: [],
+      evidence: [{ id: "E1", label: "l" }],
+      revision: "kept",
+    };
     expect(outputValidator(FULL_SCHEMA)(out)).toBe(true);
     expect(outputValidator(FULL_SCHEMA)({ ...out, rule_fault: "defect" })).toBe(false);
     expect(outputValidator(FULL_SCHEMA_RULE_FAULT)(out)).toBe(false);
@@ -173,12 +188,13 @@ const RULE = {
   folder_name: "default",
 };
 type Rule = typeof RULE & Record<string, unknown>;
-const rule = (over: object = {}, query: object = {}, trigger: object = {}, condition: object = {}): Rule => ({
-  ...RULE,
-  ...over,
-  query_condition: { ...RULE.query_condition, ...query, promql_condition: { ...RULE.query_condition.promql_condition, ...condition } },
-  trigger_condition: { ...RULE.trigger_condition, ...trigger },
-}) as Rule;
+const rule = (over: object = {}, query: object = {}, trigger: object = {}, condition: object = {}): Rule =>
+  ({
+    ...RULE,
+    ...over,
+    query_condition: { ...RULE.query_condition, ...query, promql_condition: { ...RULE.query_condition.promql_condition, ...condition } },
+    trigger_condition: { ...RULE.trigger_condition, ...trigger },
+  }) as Rule;
 
 describe("reading a rule", () => {
   it("covers a PromQL rule on a fixed frequency, whatever its other known settings", () => {
@@ -349,10 +365,11 @@ describe("the replay of a firing", () => {
     const last = (...values: string[]) => replay(o2({ rule: rule({}, { promql_multi_alert: true }), data: () => series(...values) }), { labels: { pod: "a" } }).then((r) => r.outcome);
     expect(await last("0", "1")).toBe("fires");
     // Neither does O2 compare these.
-    for (const v of ["+Inf", "-Inf", "NaN"]) for (const operator of [">", "<", "!="]) {
-      const r = rule({}, { promql_multi_alert: true }, {}, { operator });
-      expect(await replay(o2({ rule: r, data: () => series("0", v) }), { labels: { pod: "a" } })).toMatchObject({ outcome: "does_not_fire" });
-    }
+    for (const v of ["+Inf", "-Inf", "NaN"])
+      for (const operator of [">", "<", "!="]) {
+        const r = rule({}, { promql_multi_alert: true }, {}, { operator });
+        expect(await replay(o2({ rule: r, data: () => series("0", v) }), { labels: { pod: "a" } })).toMatchObject({ outcome: "does_not_fire" });
+      }
     expect(await last("1", "NaN")).toBe("does_not_fire");
   });
 
@@ -456,7 +473,10 @@ describe("the replay of a firing", () => {
   });
 
   it("refuses a rule that O2 no longer has, and tries again when its read fails", async () => {
-    expect(await replay(o2({ rule: new ToolError('Error 404: {"code":404,"message":"alert a1 not found"}') }))).toMatchObject({ outcome: "refused", refusals: [{ code: "o2_rejected", detail: expect.stringContaining("the rule: Error 404") }] });
+    expect(await replay(o2({ rule: new ToolError('Error 404: {"code":404,"message":"alert a1 not found"}') }))).toMatchObject({
+      outcome: "refused",
+      refusals: [{ code: "o2_rejected", detail: expect.stringContaining("the rule: Error 404") }],
+    });
     expect(await replay(o2({ rule: new ToolError("Error 500: db") }))).toEqual({ outcome: "down", error: "the rule was not read: Error 500: db" });
     // The status of the MCP endpoint itself, as src/mcp/hub.ts words it.
     expect(await replay(o2({ rule: new Error("Data source o2 answered HTTP 413: too large. Do not send the same call again") }))).toMatchObject({ outcome: "refused" });

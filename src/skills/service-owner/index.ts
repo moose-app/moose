@@ -13,7 +13,12 @@ const MAX_REPLY = 3500;
 
 const TEXT = {
   en: {
-    team: "Team", oncall: "On-call", channels: "Channels", repos: "Repositories", runtime: "Runs in", owners: "Owners",
+    team: "Team",
+    oncall: "On-call",
+    channels: "Channels",
+    repos: "Repositories",
+    runtime: "Runs in",
+    owners: "Owners",
     unknown: (name: string) => `\`${name}\` is not in the service catalog. Until it is, the default owner answers for it:`,
     matched: (names: string) => `I matched ${names} in your question; any other name in it is not in the service catalog. To check one, ask \`who owns <name>\`.`,
     cut: (answered: string, left: string) => `I answered for ${answered}. Your question also names ${left}: ask about those separately. Any other name in it is not in the service catalog.`,
@@ -22,7 +27,12 @@ const TEXT = {
     more: (n: number) => `and ${n} more`,
   },
   zh: {
-    team: "团队", oncall: "On-call", channels: "频道", repos: "仓库", runtime: "运行位置", owners: "负责人",
+    team: "团队",
+    oncall: "On-call",
+    channels: "频道",
+    repos: "仓库",
+    runtime: "运行位置",
+    owners: "负责人",
     unknown: (name: string) => `服务目录里没有 \`${name}\`。登记之前由默认负责人处理：`,
     matched: (names: string) => `我从问题中匹配到 ${names}；其中的其他名称不在服务目录里。要查某一个，请问 \`<服务名> 归谁\`。`,
     cut: (answered: string, left: string) => `这里回答了 ${answered}。问题里还提到 ${left}，请分开询问；其他名称不在服务目录里。`,
@@ -67,21 +77,42 @@ function ownerLines(o: Ownership, lang: AnswerLang): string[] {
   return [
     `• ${t.team}: ${esc(o.team)}`,
     `• ${t.oncall}: ${o.oncall.url ? `<${o.oncall.url.replace(/&/g, "&amp;")}|${linkText(o.oncall.name)}>` : esc(o.oncall.name)}`,
-    `• ${t.channels}: ${list(o.channels.map((c) => `<#${c}>`), lang)}`,
-    ...(o.owners.length ? [`• ${t.owners}: ${list(o.owners.map((w) => esc(w.name)), lang)}`] : []),
+    `• ${t.channels}: ${list(
+      o.channels.map((c) => `<#${c}>`),
+      lang,
+    )}`,
+    ...(o.owners.length
+      ? [
+          `• ${t.owners}: ${list(
+            o.owners.map((w) => esc(w.name)),
+            lang,
+          )}`,
+        ]
+      : []),
   ];
 }
 
 function serviceLines(s: Service, lang: AnswerLang): string[] {
   const t = TEXT[lang];
-  const repos = s.repos.map((r) => `\`${esc(r.project)}\`${r.paths.includes("**") ? "" : ` (${list(r.paths.map((p) => `\`${esc(p)}\``), lang)})`}`);
-  const runtime = s.runtime.map((r) => `\`${esc(r.cluster)}\` / ${list(r.namespaces.map((n) => `\`${esc(n)}\``), lang)}`);
-  return [
-    `*${s.name}*`,
-    ...ownerLines(s, lang),
-    ...(repos.length ? [`• ${t.repos}: ${list(repos, lang)}`] : []),
-    ...(runtime.length ? [`• ${t.runtime}: ${list(runtime, lang)}`] : []),
-  ];
+  const repos = s.repos.map(
+    (r) =>
+      `\`${esc(r.project)}\`${
+        r.paths.includes("**")
+          ? ""
+          : ` (${list(
+              r.paths.map((p) => `\`${esc(p)}\``),
+              lang,
+            )})`
+      }`,
+  );
+  const runtime = s.runtime.map(
+    (r) =>
+      `\`${esc(r.cluster)}\` / ${list(
+        r.namespaces.map((n) => `\`${esc(n)}\``),
+        lang,
+      )}`,
+  );
+  return [`*${s.name}*`, ...ownerLines(s, lang), ...(repos.length ? [`• ${t.repos}: ${list(repos, lang)}`] : []), ...(runtime.length ? [`• ${t.runtime}: ${list(runtime, lang)}`] : [])];
 }
 
 /** "who owns payment-api": answered from the service catalog by code alone, so an owner is never made up. */
@@ -99,9 +130,7 @@ export function createServiceOwner(): CodeSkill {
       const lang = answerLang(task.text);
       const subject = askedService(task.text, (n) => catalog.has(n));
       // Not one of the fixed questions: the catalog's service names that the text has as whole words.
-      const found = subject
-        ? [subject]
-        : [...new Set((task.text.toLowerCase().match(/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?/g) ?? []).filter((w) => catalog.has(w)))];
+      const found = subject ? [subject] : [...new Set((task.text.toLowerCase().match(/[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?/g) ?? []).filter((w) => catalog.has(w)))];
       const names = found.slice(0, MAX_SERVICES);
       if (!names.length) return ctx.notifier.reply(task.reply, [TEXT[lang].which, ...ownerLines(catalog.unnamed(), lang)].join("\n"));
       const parts = names.map((name) => {

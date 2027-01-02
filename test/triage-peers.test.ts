@@ -125,7 +125,18 @@ function fakeRuns(plans: ({ output?: TriageOutput; answer?: string; peer?: boole
       if (plan === "refuse") return { ok: false, code: "shutting_down", message: "draining" };
       const id = `run${inputs.length}`;
       // A peer answer the run's ask_peer tool recorded into the run's ledger; the run's own query becomes E2.
-      if (plan.peer) expect(input.peers!.ledger!.addPeer({ peer: "payments", displayName: "Payments", skill: "qa", taskId: "t1", question: "why restarts", output: "release 2.4 changed the restart policy", durationMs: 1200 })).toBe("E1");
+      if (plan.peer)
+        expect(
+          input.peers!.ledger!.addPeer({
+            peer: "payments",
+            displayName: "Payments",
+            skill: "qa",
+            taskId: "t1",
+            question: "why restarts",
+            output: "release 2.4 changed the restart policy",
+            durationMs: 1200,
+          }),
+        ).toBe("E1");
       const tool = `${input.mcp?.only?.[0] ?? "o2"}__SearchSQL`;
       input.annotateTool?.({ id: "q1", name: tool, args: sqlArgs('SELECT * FROM "triggers" LIMIT 10'), isError: false });
       observer.toolEnd?.({ id: "q1", name: tool, isError: false, output: "10 rows" });

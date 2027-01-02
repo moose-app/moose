@@ -59,17 +59,17 @@ export interface ActionType<P = any> {
     | { from: "fixed"; user(p: P, requester: string): string };
   card(p: P): ActionCard;
   run:
-    /** The cluster's action executor; only restarts have one. */
-    | { by: "executor" }
-    /** Moose itself, once. `do` checks the facts again before it writes, and ends before `deadline`. */
-    | { by: "bot"; do(p: P, o: { actionId: string; deadline: Date }): Promise<Result> }
-    /**
-     * Moose itself, handing the write to a worker. `prepare` only reads; what it returns runs in the transaction that
-     * records the step, so a lost Pod leaves both or neither. It takes no lock on an action's row.
-     */
-    | { by: "queue"; prepare(p: P, actionId: string): Promise<(tx: Tx) => Promise<Queued>> }
-    /** Only the answer matters. Up to five options. */
-    | { by: "nobody"; options(p: P): Option[] };
+      /** The cluster's action executor; only restarts have one. */
+      | { by: "executor" }
+      /** Moose itself, once. `do` checks the facts again before it writes, and ends before `deadline`. */
+      | { by: "bot"; do(p: P, o: { actionId: string; deadline: Date }): Promise<Result> }
+      /**
+       * Moose itself, handing the write to a worker. `prepare` only reads; what it returns runs in the transaction that
+       * records the step, so a lost Pod leaves both or neither. It takes no lock on an action's row.
+       */
+      | { by: "queue"; prepare(p: P, actionId: string): Promise<(tx: Tx) => Promise<Queued>> }
+      /** Only the answer matters. Up to five options. */
+      | { by: "nobody"; options(p: P): Option[] };
   /** A thumbs-up or check-mark on the card counts as Approve. */
   reactions?: boolean;
   /** May be `shadow` or `auto`, and is `shadow` without a mode. Only for a `queue` run. Never for production. */

@@ -108,7 +108,12 @@ export function createHistory(o: HistoryOptions): History {
       for (const h of hits as { group_label?: unknown; gaps?: unknown }[]) {
         const n = Number(h.gaps);
         if (!Number.isFinite(n)) continue;
-        const labels = Object.fromEntries(String(h.group_label ?? "").split(",").filter(Boolean).map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]));
+        const labels = Object.fromEntries(
+          String(h.group_label ?? "")
+            .split(",")
+            .filter(Boolean)
+            .map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]),
+        );
         out.set(labelsSig(labels), 2 * n);
       }
       return out;
@@ -117,9 +122,7 @@ export function createHistory(o: HistoryOptions): History {
     async firingOnCluster(org, cluster, globs, excludeId) {
       if (!SAFE_VALUE.test(cluster) || !globs.length) return undefined;
       const keys = globs.map((g) => `key LIKE '${keyLike(g)}'`).join(" OR ");
-      const sql =
-        `SELECT DISTINCT key, group_label FROM triggers WHERE module='alert' AND status='firing' AND (${keys}) ` +
-        `AND group_label LIKE '%cluster=${cluster}%' LIMIT 20`;
+      const sql = `SELECT DISTINCT key, group_label FROM triggers WHERE module='alert' AND status='firing' AND (${keys}) ` + `AND group_label LIKE '%cluster=${cluster}%' LIMIT 20`;
       const hits = await cached(`cluster:${org}:${cluster}:${globs.join("|")}`, org, sql, FIRING_RECENT_SEC);
       if (!hits) return undefined;
       // The LIKE is a prefilter: the label is read exactly.

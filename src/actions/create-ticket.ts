@@ -98,7 +98,8 @@ export function createTicketType(d: CreateTicketDeps): ActionType<TicketParams> 
 
       let generation = key.generation;
       // It ends with that ticket, so this thread learns what became of it.
-      if (ticket?.state === "pending" || ticket?.state === "creating" || (ticket?.state === "unknown" && !ticket.settled)) return { state: "waiting", ticketId: ticket.id, detail: "a ticket for this is being filed already" };
+      if (ticket?.state === "pending" || ticket?.state === "creating" || (ticket?.state === "unknown" && !ticket.settled))
+        return { state: "waiting", ticketId: ticket.id, detail: "a ticket for this is being filed already" };
       if (ticket?.state === "created") {
         const known = ticket.issue!;
         // The action names the ticket, so that `flow` finds both flows.
@@ -137,11 +138,7 @@ export function createTicketType(d: CreateTicketDeps): ActionType<TicketParams> 
       const over: Queued = { state: "failed", detail: `nothing was filed: the agent is at its maxPerDay (${s.maxPerDay})` };
       if (rows[0]!.n >= s.maxPerDay) return over;
       const before = generation > 0 ? (await d.tickets.find(tx, CREATE_TICKET, at(generation - 1)))?.issue?.key : undefined;
-      const description: JiraPart[] = [
-        { md: "Proposed by an agent; the text below is not reviewed." },
-        { text: p.description },
-        ...(before ? [{ md: `Filed before as ${before}.` }] : []),
-      ];
+      const description: JiraPart[] = [{ md: "Proposed by an agent; the text below is not reviewed." }, { text: p.description }, ...(before ? [{ md: `Filed before as ${before}.` }] : [])];
       const r = await d.tickets.request(tx, { source: CREATE_TICKET, key: at(generation), project: p.project, type: ISSUE_TYPE, summary: p.summary, description, labels: p.labels }, total);
       if (r.outcome === "over_limit") return over;
       if (r.outcome !== "queued") return { state: "failed", detail: `nothing was done: an earlier try may have created an issue (label moose-ref-${r.id})` };
@@ -241,8 +238,7 @@ export interface TicketProposal {
 }
 
 /** Whether the platforms list the alert's platform and org. */
-export const listed = (platforms: TicketProposal["platforms"], a: { baseUrl: string; org: string }): boolean =>
-  platforms.some((p) => p.baseUrl === a.baseUrl && Object.hasOwn(p.orgs, a.org));
+export const listed = (platforms: TicketProposal["platforms"], a: { baseUrl: string; org: string }): boolean => platforms.some((p) => p.baseUrl === a.baseUrl && Object.hasOwn(p.orgs, a.org));
 
 export async function proposeTicket(service: ActionService, o: TicketProposal): Promise<Proposed> {
   const refuse = (why: string): Proposed => {
@@ -262,7 +258,17 @@ export async function proposeTicket(service: ActionService, o: TicketProposal): 
   // Where redaction changes it, a hash keeps two apart that differ only there.
   const shown = redact(key).text;
   const about = shown === key ? key : `${shown}#${hash(key).slice(0, 8)}`;
-  const p: TicketParams = { agent: o.agent, event: o.event.id, ...(o.subject !== undefined && { subject: o.subject }), ...(alert && { alert: { baseUrl: alert.baseUrl, org: alert.org } }), about, project: o.settings.project, labels: o.settings.labels, summary, description };
+  const p: TicketParams = {
+    agent: o.agent,
+    event: o.event.id,
+    ...(o.subject !== undefined && { subject: o.subject }),
+    ...(alert && { alert: { baseUrl: alert.baseUrl, org: alert.org } }),
+    about,
+    project: o.settings.project,
+    labels: o.settings.labels,
+    summary,
+    description,
+  };
   const over = factsText(card(p)).length - MAX_FACTS;
   if (over > 0) return refuse(`its text does not fit on a card: shorten the description by ${over} characters or more (\`<\`, \`>\` and \`&\` each count as several)`);
   return service.proposeAction({ type: CREATE_TICKET, params: p, route: o.agent, requester: o.agent, reason: summary, channel: o.channel, threadTs: o.threadTs, runCall: o.runCall });

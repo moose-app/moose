@@ -41,9 +41,7 @@ function resultBlocks(s: Summary, ids: string[], redactions: number, permalink: 
     },
     {
       type: "actions",
-      elements: [
-        { type: "button", action_id: `${NAME}:undo`, value: undoValue(ids), text: { type: "plain_text", text: "Undo" }, style: "danger" },
-      ],
+      elements: [{ type: "button", action_id: `${NAME}:undo`, value: undoValue(ids), text: { type: "plain_text", text: "Undo" }, style: "danger" }],
     },
   ];
 }
@@ -93,10 +91,7 @@ export function createKbCollect(): CodeSkill {
         };
       });
 
-      const [permalink, recordedBy] = await Promise.all([
-        ctx.slack.permalink(channel, task.thread.ts),
-        ctx.slack.userName(task.actor.id),
-      ]);
+      const [permalink, recordedBy] = await Promise.all([ctx.slack.permalink(channel, task.thread.ts), ctx.slack.userName(task.actor.id)]);
       const participants = [...new Set(prepared.msgs.filter((m) => !m.bot).map((m) => m.who))];
       const id = docId(channel, task.thread.ts);
 
@@ -140,7 +135,12 @@ export function createKbCollect(): CodeSkill {
           { text: markdown, link: permalink },
           ...(verbatim ? [{ text: `Key excerpts from the thread (verbatim, redacted)\n\n${verbatim}`, link: permalink }] : []),
           ...(files?.indexed.length
-            ? [{ text: `Files shared in this thread, indexed as separate entries:\n${files.indexed.map((f) => `- ${f.name}${f.description ? `: ${f.description}` : ""}`).join("\n")}`, link: permalink }]
+            ? [
+                {
+                  text: `Files shared in this thread, indexed as separate entries:\n${files.indexed.map((f) => `- ${f.name}${f.description ? `: ${f.description}` : ""}`).join("\n")}`,
+                  link: permalink,
+                },
+              ]
             : []),
         ],
         metadata: {
@@ -181,15 +181,9 @@ export function createKbCollect(): CodeSkill {
           { type: "actions", elements: [{ type: "button", action_id: `${NAME}:undo`, value: undoValue(files.indexed.map((f) => f.id)), text: { type: "plain_text", text: "Undo" }, style: "danger" }] },
         ]);
       }
-      ctx.log.info(
-        { taskId: task.id, docId: id, messages: prepared.msgs.length, filtered: prepared.filtered, parts, redactions: prepared.redactions },
-        "knowledge recorded",
-      );
+      ctx.log.info({ taskId: task.id, docId: id, messages: prepared.msgs.length, filtered: prepared.filtered, parts, redactions: prepared.redactions }, "knowledge recorded");
 
-      await reply(
-        `Saved to the knowledge base: ${summary.title}`,
-        resultBlocks(summary, [id, ...(files?.indexed.map((f) => f.id) ?? [])], prepared.redactions, permalink, isPrivate, files),
-      );
+      await reply(`Saved to the knowledge base: ${summary.title}`, resultBlocks(summary, [id, ...(files?.indexed.map((f) => f.id) ?? [])], prepared.redactions, permalink, isPrivate, files));
     },
 
     async onAction(action: SkillAction, ctx: SkillContext) {

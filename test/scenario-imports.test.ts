@@ -5,9 +5,43 @@ import { expect, it } from "vitest";
 
 // docs/design/034 §8: the core imports no scenario.
 const CORE = [
-  "a2a", "action-executor", "actions", "agent", "agents", "app", "artifacts", "catalog", "cluster-reader", "config", "connector", "db", "entries",
-  "guardrails", "identity", "inbox", "integrations", "investigate", "job-queue", "llm", "mcp", "outbox", "peers", "replies", "router", "routines", "runs",
-  "sandbox", "sessions", "skillpacks", "state", "store", "tasks", "telemetry", "tickets", "timers", "write-controls",
+  "a2a",
+  "action-executor",
+  "actions",
+  "agent",
+  "agents",
+  "app",
+  "artifacts",
+  "catalog",
+  "cluster-reader",
+  "config",
+  "connector",
+  "db",
+  "entries",
+  "guardrails",
+  "identity",
+  "inbox",
+  "integrations",
+  "investigate",
+  "job-queue",
+  "llm",
+  "mcp",
+  "outbox",
+  "peers",
+  "replies",
+  "router",
+  "routines",
+  "runs",
+  "sandbox",
+  "sessions",
+  "skillpacks",
+  "state",
+  "store",
+  "tasks",
+  "telemetry",
+  "tickets",
+  "timers",
+  "write-controls",
 ];
 const SCENARIOS = ["admission", "code-changes", "handover", "incident-record", "review", "rule-tickets", "skills", "triage"];
 /** A command of its own: it may import scenarios, and only `index.ts` starts it. */
@@ -65,18 +99,29 @@ function scenarioImports(): string[] {
 }
 
 it("has no directory in src/ that is neither core nor a known scenario", () => {
-  const dirs = readdirSync(SRC, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  const dirs = readdirSync(SRC, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
+    .map((e) => e.name);
   const known = [...CORE, ...SCENARIOS, COMMAND];
   expect(
     dirs.filter((d) => !known.includes(d)),
     "A scenario belongs outside src/, as a skill pack or an agent definition. A new core directory needs a change of docs/design/034 and of CORE",
   ).toEqual([]);
-  expect(known.filter((d) => !dirs.includes(d)), "These directories are gone: remove them from the lists").toEqual([]);
+  expect(
+    known.filter((d) => !dirs.includes(d)),
+    "These directories are gone: remove them from the lists",
+  ).toEqual([]);
 });
 
 it("imports no scenario from the core, but for today's violations", () => {
   const found = scenarioImports();
   const listed = Object.entries(VIOLATIONS).flatMap(([file, dirs]) => dirs.map((d) => `${file} -> ${d}`));
-  expect(found.filter((i) => !listed.includes(i)), "The core must not import a scenario (docs/design/034 §8)").toEqual([]);
-  expect(listed.filter((i) => !found.includes(i)), "These imports are gone: remove them from VIOLATIONS").toEqual([]);
+  expect(
+    found.filter((i) => !listed.includes(i)),
+    "The core must not import a scenario (docs/design/034 §8)",
+  ).toEqual([]);
+  expect(
+    listed.filter((i) => !found.includes(i)),
+    "These imports are gone: remove them from VIOLATIONS",
+  ).toEqual([]);
 });

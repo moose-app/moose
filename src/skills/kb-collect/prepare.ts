@@ -32,7 +32,8 @@ const MAX_MESSAGE_CHARS = 4000;
 const ACK = /^(?:\+1|ok(?:ay)?|k|thanks?|thank you|thx|ty|tysm|got it|np|no problem|roger|ack|noted|cool|nice|great|sure|yep|yes|lol|haha|👍|🙏|👀|🙌|:[a-z0-9_+-]+:|[\s!.,~-])+$/i;
 
 const CODE = /```|`[^`\n]+`/;
-const ERROR = /\b(error|exception|fail(?:ed|ure|ing|s)?|timeout|timed out|panic|oom(?:killed)?|crash(?:ed|ing)?|refused|denied|unavailable|traceback|stack ?trace|segfault|exit code|too many|exhausted|[45]\d\d)\b/i;
+const ERROR =
+  /\b(error|exception|fail(?:ed|ure|ing|s)?|timeout|timed out|panic|oom(?:killed)?|crash(?:ed|ing)?|refused|denied|unavailable|traceback|stack ?trace|segfault|exit code|too many|exhausted|[45]\d\d)\b/i;
 const URL = /https?:\/\//;
 const CONCLUSION = /\b(root cause|caused by|because|fixed|resolved|workaround|rolled? ?back|reverted|restart(?:ed)?|redeploy(?:ed)?|mitigat\w+|works now|back to normal|the fix|solution)\b/i;
 const LONG = 120;

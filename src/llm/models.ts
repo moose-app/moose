@@ -1,9 +1,4 @@
-import {
-  createModels,
-  createProvider,
-  type Model,
-  type Models,
-} from "@earendil-works/pi-ai";
+import { createModels, createProvider, type Model, type Models } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { type ChainName, type Config, type Effort } from "../config/index.js";
 import { CircuitBreaker, type BreakerState, type Lease } from "./breaker.js";
@@ -132,7 +127,16 @@ function resolve(llm: Config["llm"]): { specs: Map<string, ModelSpec>; chains: C
     throw new Error("llm.model is not set (config file `llm.model` or env LLM_MODEL), and neither is llm.chains");
   }
   const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-  const defaults = { reasoning: llm.reasoning, vision: llm.vision, compat, gateway: "default", cost: zeroCost, maxTokens: llm.maxTokens, contextWindow: llm.contextWindow, temperature: llm.temperature };
+  const defaults = {
+    reasoning: llm.reasoning,
+    vision: llm.vision,
+    compat,
+    gateway: "default",
+    cost: zeroCost,
+    maxTokens: llm.maxTokens,
+    contextWindow: llm.contextWindow,
+    temperature: llm.temperature,
+  };
   const specs = new Map<string, ModelSpec>([["default", { id: llm.model, ...defaults }]]);
   const gate = llm.routerModel && llm.routerModel !== llm.model ? "router" : "default";
   if (llm.routerModel && gate === "router") {

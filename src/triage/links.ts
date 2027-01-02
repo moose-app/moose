@@ -55,11 +55,7 @@ const SHORTEN_TIMEOUT_MS = 5000;
  * the server's configured headers (the service account), and returns O2's `/web/short/<id>` link. A server whose URL
  * is not an O2 MCP endpoint is not shortened.
  */
-export function o2Shortener(
-  servers: readonly { name: string; url: string; headersFromEnv: Record<string, string> }[],
-  env: NodeJS.ProcessEnv,
-  fetchFn: typeof fetch = fetch,
-): Shortener {
+export function o2Shortener(servers: readonly { name: string; url: string; headersFromEnv: Record<string, string> }[], env: NodeJS.ProcessEnv, fetchFn: typeof fetch = fetch): Shortener {
   const endpoints = new Map<string, { url: string; headers: Record<string, string> }>();
   for (const s of servers) {
     const m = /^(.*\/api\/[^/]+)\/mcp\/?$/.exec(s.url);

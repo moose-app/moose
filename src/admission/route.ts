@@ -41,7 +41,14 @@ export function createRouter({ catalog, log, now = Date.now }: RouterOptions): R
         const route: Route = { team: lookup.owner.team, channel: lookup.owner.channels[0]!, basis: lookup.matched ? by : lookup.reason };
         results[i]!.route = route;
         // Once a day per distinct answer, not per evaluation: what the weekly list and the spot check read.
-        const line = { org: req.org, alertId: req.alert.id, alert: redact(req.alert.name).text.slice(0, 200), labels: loggedLabels(group.labels), ...(lookup.matched && { service: lookup.service.name }), ...route };
+        const line = {
+          org: req.org,
+          alertId: req.alert.id,
+          alert: redact(req.alert.name).text.slice(0, 200),
+          labels: loggedLabels(group.labels),
+          ...(lookup.matched && { service: lookup.service.name }),
+          ...route,
+        };
         const key = JSON.stringify(line);
         if (seen.has(key)) continue;
         if (seen.size >= MAX_SEEN) seen.clear();

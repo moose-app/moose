@@ -26,10 +26,14 @@ export const callsOf = (m: AssistantMessage): ToolCall[] => m.content.filter((c)
 /** One that failed or was cut off is not part of what is sent later. */
 export const stands = (m: AgentMessage): boolean => !isAnswer(m) || (m.stopReason !== "error" && m.stopReason !== "aborted");
 
-const detail = (m: AgentMessage, key: string): Json | undefined => (isResult(m) ? ((m.details as Record<string, Json> | undefined)?.[key]) : undefined);
+const detail = (m: AgentMessage, key: string): Json | undefined => (isResult(m) ? (m.details as Record<string, Json> | undefined)?.[key] : undefined);
 
 /** A call's result as pi sends it. Of `details`, which no model sees and which may hold a whole query result, only what going on needs. */
-export function resultMessage(call: Pick<ToolCall, "id" | "name">, o: { result: { content?: ToolResultMessage["content"]; details?: unknown }; isError: boolean; durationMs?: number }, noted: Json | undefined): ToolResultMessage {
+export function resultMessage(
+  call: Pick<ToolCall, "id" | "name">,
+  o: { result: { content?: ToolResultMessage["content"]; details?: unknown }; isError: boolean; durationMs?: number },
+  noted: Json | undefined,
+): ToolResultMessage {
   const args = executedArgs(o.result);
   const kept = (o.result.details as Record<string, unknown> | undefined)?.[KEPT];
   const details = {

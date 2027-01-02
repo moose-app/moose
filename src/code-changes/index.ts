@@ -71,15 +71,18 @@ export function createCodeChanges(o: CodeChangesOptions) {
   const { cfg, api, db, jobs, log } = o;
   const host = new URL(o.gitlabUrl).host;
   const publisher = createPublisher({ cfg, api, commentBot: o.commentBot });
-  const slug = o.botName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "moose";
+  const slug =
+    o.botName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "") || "moose";
 
   const say = (tx: Tx, key: string, sessionId: string, target: CodeChange["replyTo"], text: string) =>
     o.outbox.add(tx, { idempotencyKey: key, sessionId, target, body: { text, ...(target.kind === "slack" && { keepLinks: true }) } });
 
   const busy = async (tx: Tx, c: CodeChange) => c.state === "working" && !!c.jobId && (await jobs.get(tx, c.jobId))?.state !== "cancelled";
 
-  const enqueue = (tx: Tx, key: string, sessionId: string, spec: Omit<CodeJobSpec, "sessionId">) =>
-    jobs.enqueue(tx, { idempotencyKey: key, sessionId, kind: "code", spec: { ...spec, sessionId } });
+  const enqueue = (tx: Tx, key: string, sessionId: string, spec: Omit<CodeJobSpec, "sessionId">) => jobs.enqueue(tx, { idempotencyKey: key, sessionId, kind: "code", spec: { ...spec, sessionId } });
 
   const rules = "Make the change requested below in this repository, and keep it small. Do not change CI configuration, CODEOWNERS or submodules, and do not add secrets.";
 
@@ -123,7 +126,9 @@ export function createCodeChanges(o: CodeChangesOptions) {
     }
     const repo = repoOf(task.text);
     if (!repo) {
-      const names = Object.keys(cfg.repos).map((n) => `\`${n}\``).join(", ");
+      const names = Object.keys(cfg.repos)
+        .map((n) => `\`${n}\``)
+        .join(", ");
       return zh ? `请在请求里写明一个仓库：${names}。` : `Name one repository in your request: ${names}.`;
     }
     const team = (await slack?.botWorkspace?.())?.teamId;
@@ -168,7 +173,12 @@ export function createCodeChanges(o: CodeChangesOptions) {
     const quotable = !task.dm && (await slack.channel(channel)).kind === "public";
     const context = quotable
       ? // Already decoded by the reader.
-        tail(messages.filter((m) => m.ts !== task.triggerTs).map((m) => `${m.bot ? "[bot] " : ""}${m.userName}: ${m.text}`).join("\n"))
+        tail(
+          messages
+            .filter((m) => m.ts !== task.triggerTs)
+            .map((m) => `${m.bot ? "[bot] " : ""}${m.userName}: ${m.text}`)
+            .join("\n"),
+        )
       : "";
     const instruction = clip(slackText(task.text), MAX_INSTRUCTION);
     const requester = `${(await slack.userName(user)).replace(/[^\p{L}\p{N} ._-]/gu, "")} (Slack ${user})`;
@@ -360,10 +370,16 @@ export function createCodeChanges(o: CodeChangesOptions) {
         const [, status, reason] = HTTP_ERROR.exec(error) ?? [];
         const code = status ? ` (HTTP ${status}${reason ? `: ${escaped(reason)}` : ""})` : "";
         const why = new GitlabError("", Number(status)).permanent
-          ? zh ? `GitLab 拒绝了发布${code}，修复原因之前再试也没有用` : `GitLab refused it${code}; asking again will not help until the cause is fixed`
+          ? zh
+            ? `GitLab 拒绝了发布${code}，修复原因之前再试也没有用`
+            : `GitLab refused it${code}; asking again will not help until the cause is fixed`
           : error.startsWith("GitLab")
-            ? zh ? `GitLab 持续失败${code}，请稍后再试` : `GitLab kept failing${code}; ask again later`
-            : zh ? "Moose 内部出错，请运维查看日志" : "something failed inside Moose; an operator can check its logs";
+            ? zh
+              ? `GitLab 持续失败${code}，请稍后再试`
+              : `GitLab kept failing${code}; ask again later`
+            : zh
+              ? "Moose 内部出错，请运维查看日志"
+              : "something failed inside Moose; an operator can check its logs";
         await end(tx, job, change, zh ? `无法发布这次修改：${why}。` : `I couldn't publish the change: ${why}.`);
       }
     },
@@ -408,8 +424,7 @@ export function createCodeChanges(o: CodeChangesOptions) {
     const at = { kind: "gitlab", project: change.project, iid: change.mrIid!, channel: `${change.project}!${change.mrIid}`, lang: change.origin.lang! };
     const key = `ci:${change.id}:${p.id}`;
     // A key of its own: a task reopened later may still post under `key`.
-    const unsent = (skip: string) =>
-      db.transaction((tx) => o.outbox.add(tx, { idempotencyKey: `skip:${key}`, sessionId: change.sessionId, target: at, body: {}, skip }));
+    const unsent = (skip: string) => db.transaction((tx) => o.outbox.add(tx, { idempotencyKey: `skip:${key}`, sessionId: change.sessionId, target: at, body: {}, skip }));
     // A task cancelled, or its session's content deleted, since the last run that was asked for gets no automatic one.
     const last = await db.transaction(async (tx) => (await jobs.get(tx, change.jobId!))?.createdAt);
     const asked: Cause = { keys: keysOf(change), at: (last ?? new Date()).toISOString() };

@@ -1,19 +1,90 @@
-:root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 18%, transparent); }
-body { margin: 0; font: 14px/1.5 system-ui, sans-serif; }
-header { display: flex; gap: 16px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); }
-header .who { margin-left: auto; }
-nav a.current { font-weight: 600; }
-main { padding: 16px; }
-table { border-collapse: collapse; width: 100%; }
-th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
-form.filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 12px; }
-fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 8px; }
-.alert { border: 1px solid #c33; border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; }
-.state { white-space: nowrap; }
-.state.waiting_human { font-weight: 600; color: #c60; }
-.state.failed { font-weight: 600; color: #c33; }
-.muted { opacity: 0.65; }
-pre { margin: 4px 0 0; white-space: pre-wrap; word-break: break-word; font-size: 12px; }
-textarea { width: 100%; max-width: 640px; }
-form.filters input[name="about"] { flex: 1; max-width: 640px; }
-.long { white-space: normal; overflow-wrap: anywhere; }
+:root {
+  color-scheme: light dark;
+  --line: color-mix(in srgb, currentColor 18%, transparent);
+}
+body {
+  margin: 0;
+  font:
+    14px/1.5 system-ui,
+    sans-serif;
+}
+header {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line);
+}
+header .who {
+  margin-left: auto;
+}
+nav a.current {
+  font-weight: 600;
+}
+main {
+  padding: 16px;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+th,
+td {
+  text-align: left;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+form.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.alert {
+  border: 1px solid #c33;
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+}
+.state {
+  white-space: nowrap;
+}
+.state.waiting_human {
+  font-weight: 600;
+  color: #c60;
+}
+.state.failed {
+  font-weight: 600;
+  color: #c33;
+}
+.muted {
+  opacity: 0.65;
+}
+pre {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+}
+textarea {
+  width: 100%;
+  max-width: 640px;
+}
+form.filters input[name="about"] {
+  flex: 1;
+  max-width: 640px;
+}
+.long {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

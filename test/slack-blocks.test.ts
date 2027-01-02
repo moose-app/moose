@@ -13,14 +13,23 @@ describe("answerBlocks", () => {
     expect(blocks[0]).toEqual({ type: "section", text: { type: "mrkdwn", text: "Here it is:" } });
     expect(blocks[1]).toMatchObject({
       type: "table",
-      rows: table([["Service", "State"], ["checkout", "healthy"], ["payments", "down"]]),
+      rows: table([
+        ["Service", "State"],
+        ["checkout", "healthy"],
+        ["payments", "down"],
+      ]),
       column_settings: [{ is_wrapped: true }, { is_wrapped: true }],
     });
   });
 
   it("keeps mentions and URLs inside table cells as plain raw_text (no escaping, no link or mention parsing)", () => {
     const blocks = answerBlocks("| who | link |\n| --- | --- |\n| <!channel> <@U1> | https://evil.test/x |") as Block[];
-    expect(blocks[0]!.rows).toEqual(table([["who", "link"], ["<!channel> <@U1>", "https://evil.test/x"]]));
+    expect(blocks[0]!.rows).toEqual(
+      table([
+        ["who", "link"],
+        ["<!channel> <@U1>", "https://evil.test/x"],
+      ]),
+    );
     // Text outside the table still takes the escaped mrkdwn path.
     const mixed = answerBlocks("Ping <!channel> <@U1>\n\n| a |\n| - |\n| <!here> |") as Block[];
     expect(mixed[0]).toEqual({ type: "section", text: { type: "mrkdwn", text: "Ping &lt;!channel&gt; &lt;@U1&gt;" } });
@@ -42,21 +51,20 @@ describe("answerBlocks", () => {
 
   it("pads and clips body rows to the header's column count and unescapes \\| inside cells", () => {
     const blocks = answerBlocks("| a | b |\n| --- | --- |\n| x \\| y | too | many |\n| only |") as Block[];
-    expect(blocks[0]!.rows).toEqual(table([["a", "b"], ["x | y", "too"], ["only", "-"]]));
+    expect(blocks[0]!.rows).toEqual(
+      table([
+        ["a", "b"],
+        ["x | y", "too"],
+        ["only", "-"],
+      ]),
+    );
   });
 
   it("keeps code spans and __ intact, strips only paired ** markers, and renders Markdown links as label (url)", () => {
     const cells = ["**bold**", "__name__", "`__init__`", "a__b", "src/**/*.ts", "[label](https://example.test/x)"];
     const answer = "| v |\n| --- |\n" + cells.map((c) => `| ${c} |`).join("\n");
     const blocks = answerBlocks(answer) as Block[];
-    expect(blocks[0]!.rows!.slice(1).map((r) => r[0]!.text)).toEqual([
-      "bold",
-      "__name__",
-      "__init__",
-      "a__b",
-      "src/**/*.ts",
-      "label (https://example.test/x)",
-    ]);
+    expect(blocks[0]!.rows!.slice(1).map((r) => r[0]!.text)).toEqual(["bold", "__name__", "__init__", "a__b", "src/**/*.ts", "label (https://example.test/x)"]);
   });
 
   it("keeps the header and first 99 rows of a >100-row table, with a note", () => {
@@ -116,11 +124,9 @@ describe("answerBlocks", () => {
     // Code-table fallback path too.
     const wrap = (cells: string[]) => "| " + cells.join(" | ") + " |";
     const cols = 21;
-    const wide = [
-      wrap(Array.from({ length: cols }, (_, i) => `c${i}`)),
-      wrap(Array.from({ length: cols }, () => "---")),
-      wrap(Array.from({ length: cols }, (_, i) => (i === 0 ? "@here" : "v"))),
-    ].join("\n");
+    const wide = [wrap(Array.from({ length: cols }, (_, i) => `c${i}`)), wrap(Array.from({ length: cols }, () => "---")), wrap(Array.from({ length: cols }, (_, i) => (i === 0 ? "@here" : "v")))].join(
+      "\n",
+    );
     const code = answerBlocks(wide) as Block[];
     expect(code.map((b) => b.text!.text).join("")).toContain("@\u2060here");
   });

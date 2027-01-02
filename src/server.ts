@@ -182,9 +182,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     llmModels = g;
     llm = createLlm(cfg, { llmModels: g });
     routerLlm = createLlm(cfg, { role: "router", llmModels: g });
-    const chains = Object.fromEntries(
-      g.policy.names().map((c) => [c, g.policy.steps(c).map((s) => (s.effort ? `${s.model.id}@${s.effort}` : s.model.id))]),
-    );
+    const chains = Object.fromEntries(g.policy.names().map((c) => [c, g.policy.steps(c).map((s) => (s.effort ? `${s.model.id}@${s.effort}` : s.model.id))]));
     log.info({ chains }, "llm configured");
     if (cfg.llm.chains && (cfg.llm.model || cfg.llm.routerModel)) {
       log.warn("llm.model / llm.routerModel (or LLM_MODEL / LLM_ROUTER_MODEL) are ignored because llm.chains is set");
@@ -227,13 +225,29 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
   opened.push(() => catalog?.stop());
   // Stops and change freezes (docs/write-controls.md): with a database, every write below asks first.
-  const writeControls = createWriteControls({ cfg, db: database, post: (channel, text) => slackEntry.notifier.reply({ kind: "slack", channel }, text), log, catalog, withdrawn: async () => sessionLog?.noLongerAsked() });
+  const writeControls = createWriteControls({
+    cfg,
+    db: database,
+    post: (channel, text) => slackEntry.notifier.reply({ kind: "slack", channel }, text),
+    log,
+    catalog,
+    withdrawn: async () => sessionLog?.noLongerAsked(),
+  });
   if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
   /** The kinds of inbox event that this process handles, for all of its workers. */
   const known = new Set<string>();
   const inbox = database && createInbox({ db: database, cfg: cfg.inbox, holder: pod, known, log });
   const identity = database && new IdentityCommands({ db: database, cfg: cfg.identity, log });
-  const retention = database && [startRetention(database, log), startRetention(database, log, new PgIncidentRecords()), startRetention(database, log, reviewRecords), startRetention(database, log, commandRecords), startRetention(database, log, ruleTicketRecords), startRetention(database, log, runRecords), startRetention(database, log, triageRecords), startRetention(database, log, subjectRecords)];
+  const retention = database && [
+    startRetention(database, log),
+    startRetention(database, log, new PgIncidentRecords()),
+    startRetention(database, log, reviewRecords),
+    startRetention(database, log, commandRecords),
+    startRetention(database, log, ruleTicketRecords),
+    startRetention(database, log, runRecords),
+    startRetention(database, log, triageRecords),
+    startRetention(database, log, subjectRecords),
+  ];
   opened.push(() => retention?.forEach((r) => r.stop()));
   // Private network connectors (docs/design/027): a GitLab behind one is called through it, with its token.
   const connectors =
@@ -308,7 +322,20 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   const proposing = filing && { agents: ticketAgents, platforms: cfg.triage.platforms, log };
   const deliveries: AgentDeliveries | undefined =
     database &&
-    new AgentDeliveries({ cfg, db: database, inbox: inbox!.inbox, runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slackReader, sessions: new PgSessions(), sessionLog, team: () => workspace(), current: withPrimary, ...(proposing && { actions: (run) => ticketRun(() => actions, proposing, run) }), log });
+    new AgentDeliveries({
+      cfg,
+      db: database,
+      inbox: inbox!.inbox,
+      runs: () => runs,
+      notifier: () => slackEntry.notifier,
+      slack: () => slackReader,
+      sessions: new PgSessions(),
+      sessionLog,
+      team: () => workspace(),
+      current: withPrimary,
+      ...(proposing && { actions: (run) => ticketRun(() => actions, proposing, run) }),
+      log,
+    });
   if (deliveries) timerHandlers[AGENT_TIMER] = deliveries.delayed;
   let agentWorker: InboxWorker | undefined;
   let agentSweep: Poller | undefined;
@@ -331,7 +358,9 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       ...(agentNames.length && { agents: { deliveries: deliveries!, triage: cfg.triage } }),
       log,
     });
-  const forgeMetrics = () => ({ render: () => [...(gitlab?.render() ?? []), ...(github?.render() ?? []), ...(review?.render() ?? []), ...(connectors?.render() ?? []), ...(codeCalls?.render() ?? [])] });
+  const forgeMetrics = () => ({
+    render: () => [...(gitlab?.render() ?? []), ...(github?.render() ?? []), ...(review?.render() ?? []), ...(connectors?.render() ?? []), ...(codeCalls?.render() ?? [])],
+  });
   const hasForgeMetrics = gitlab || github || connectors || codeCalls;
   const inboxMetrics = { render: () => [...inbox!.worker.render([...(durable ? [durable.worker] : []), ...(agentWorker ? [agentWorker] : [])]), ...(agentNames.length ? deliveries!.render() : [])] };
 
@@ -406,7 +435,15 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         })
       : undefined;
   let reminders: Poller | undefined;
-  const incidentRecords = createIncidentRecords({ cfg, db: database, llm, onyx: () => onyx, gate: writeControls?.gate, memory: async (messages, botUserId) => triage?.threadMemory(messages, botUserId), log });
+  const incidentRecords = createIncidentRecords({
+    cfg,
+    db: database,
+    llm,
+    onyx: () => onyx,
+    gate: writeControls?.gate,
+    memory: async (messages, botUserId) => triage?.threadMemory(messages, botUserId),
+    log,
+  });
 
   // Cards are posted once, within the minute a card is claimed for: no retries, no waiting out a rate limit.
   const cardPoster = new webApi.WebClient(cfg.secrets.slackBotToken, { retryConfig: { retries: 0 }, rejectRateLimitedCalls: true, timeout: 10_000 }) as unknown as ActionSlack;
@@ -559,8 +596,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   let jobQueue: ReturnType<typeof createJobQueue> | undefined;
 
   // Config validation has made sure callers come with the database.
-  const tasksApi =
-    Object.keys(cfg.tasksApi.callers).length > 0 ? createTasksApi({ keys: cfg.secrets.tasksApiKeys!, cfg, db: database!, tasks: tasks!, flows: flows!, log }) : undefined;
+  const tasksApi = Object.keys(cfg.tasksApi.callers).length > 0 ? createTasksApi({ keys: cfg.secrets.tasksApiKeys!, cfg, db: database!, tasks: tasks!, flows: flows!, log }) : undefined;
   // The in-cluster port's APIs that need no agent run.
   const apiRoutes: Record<string, Route> = {
     ...(writeControls?.api && { [API_PREFIX]: writeControls.api }),
@@ -704,9 +740,12 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   Object.assign(apiRoutes, extensions.routes);
   // Before Slack starts: nothing has been routed yet.
   addPeerRoutes(extensions.peerRoutes);
-  const portOwner = Object.entries({ "slack.port": cfg.slack.port, "o2Gateway.port": cfg.o2Gateway.port, "gitlab.port": cfg.gitlab?.port, "github.port": cfg.github?.port }).find(([, p]) => p === cfg.peerRelay.port)?.[0];
+  const portOwner = Object.entries({ "slack.port": cfg.slack.port, "o2Gateway.port": cfg.o2Gateway.port, "gitlab.port": cfg.gitlab?.port, "github.port": cfg.github?.port }).find(
+    ([, p]) => p === cfg.peerRelay.port,
+  )?.[0];
   // Config validation sees the bot's own users of the relay port, not an extension's.
-  if (portOwner && Object.keys(extensions.relayRoutes).length > 0) throw new Error(`peerRelay.port (${cfg.peerRelay.port}) must differ from ${portOwner}: ${Object.keys(extensions.relayRoutes).join(", ")} is served on it`);
+  if (portOwner && Object.keys(extensions.relayRoutes).length > 0)
+    throw new Error(`peerRelay.port (${cfg.peerRelay.port}) must differ from ${portOwner}: ${Object.keys(extensions.relayRoutes).join(", ")} is served on it`);
   // Before a port listens or the bot takes work: a start that is slow or fails has taken nothing on.
   await extensions.start();
   // A signal came while they were set up or started: open nothing more.
@@ -760,7 +799,16 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   const runnerNames = Object.keys(cfg.jobQueue.runners);
   // Config validation has made sure runners come with the database.
   if (runnerNames.length > 0) {
-    jobQueue = createJobQueue({ runners: cfg.secrets.runners!, db: database!, jobs: new PgWorkspaceJobs(sessionLog), inbox: inbox!.inbox, mayClaim: writeControls!.mayClaim, isDraining: () => shuttingDown, sessionLog, log });
+    jobQueue = createJobQueue({
+      runners: cfg.secrets.runners!,
+      db: database!,
+      jobs: new PgWorkspaceJobs(sessionLog),
+      inbox: inbox!.inbox,
+      mayClaim: writeControls!.mayClaim,
+      isDraining: () => shuttingDown,
+      sessionLog,
+      log,
+    });
   }
   const jobRoutes: Record<string, Route> = jobQueue ? { "/runners/v1/": jobQueue.route } : {};
   // The clusters' action executors (docs/actions.md) too.
@@ -810,19 +858,29 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       log.info({ versions }, "agent versions");
       mcp = await startMcp(cfg, log);
       const executor = createSkillExecutor(cfg, index, log);
-      runs = createRunManager(cfg, { llmModels, index, log, mcp, executor, ...(clusterReader && { tools: clusterReader.tools, guard: clusterReader.guard }), ...(sessionLock && { sessionLock }), ...(peerConsult && { peers: peerConsult }) });
+      runs = createRunManager(cfg, {
+        llmModels,
+        index,
+        log,
+        mcp,
+        executor,
+        ...(clusterReader && { tools: clusterReader.tools, guard: clusterReader.guard }),
+        ...(sessionLock && { sessionLock }),
+        ...(peerConsult && { peers: peerConsult }),
+      });
       if (agentNames.length) agentWorker = deliveries!.worker(index, durable!.handler, pod, { known });
       const routes: Record<string, Route> = { ...apiRoutes };
       let jobSlots: Slots | undefined;
       let admissionMetrics: AdmissionMetrics | undefined;
       let admission: { key: string; handle: ReturnType<typeof createAdmission> } | undefined;
-      if (cfg.o2Gateway.enabled) routes["/o2_agent/"] = createO2Entry({
-        cfg: cfg.o2Gateway,
-        key: cfg.secrets.o2AgentKey!,
-        runs,
-        log,
-        ...(cfg.agent.images.enabled && { images: { limits: cfg.agent.images, sees: (chain: string) => llmModels.policy.sees(chain) } }),
-      }).route;
+      if (cfg.o2Gateway.enabled)
+        routes["/o2_agent/"] = createO2Entry({
+          cfg: cfg.o2Gateway,
+          key: cfg.secrets.o2AgentKey!,
+          runs,
+          log,
+          ...(cfg.agent.images.enabled && { images: { limits: cfg.agent.images, sees: (chain: string) => llmModels.policy.sees(chain) } }),
+        }).route;
       // Triage's and admission's view of the firings: the duplicate check reads what triage has reported.
       const shared = cfg.triage.enabled ? (redis ? new RedisTriageState(redis, log) : new MemoryTriageState()) : undefined;
       // Config validation has made sure of the database.
@@ -835,8 +893,11 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         // The period records' store; config validation has made sure there is one when there are routines.
         const bucket = cfg.artifacts.s3?.bucket;
         if (bucket && Object.keys(cfg.routines).length > 0) {
-          const toConfluence = Object.entries(cfg.routines).filter(([, r]) => r.delivery.confluence).map(([n]) => n);
-          if (toConfluence.length && !cfg.secrets.confluence) log.warn({ routines: toConfluence }, "CONFLUENCE_EMAIL or CONFLUENCE_WRITE_TOKEN is not set: these routines' Confluence targets will fail");
+          const toConfluence = Object.entries(cfg.routines)
+            .filter(([, r]) => r.delivery.confluence)
+            .map(([n]) => n);
+          if (toConfluence.length && !cfg.secrets.confluence)
+            log.warn({ routines: toConfluence }, "CONFLUENCE_EMAIL or CONFLUENCE_WRITE_TOKEN is not set: these routines' Confluence targets will fail");
           const outbox = createOutbox({
             cfg,
             // Its own client: a bounded retry, since a post retried after Slack got it shows up twice.
@@ -876,11 +937,16 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
             ...(triageState && { triage: triageState }),
             ...(cfg.admission.model.enabled && llm && { llm }),
             outputTokens: cfg.llm.outputTokens.admission,
-            ...((cfg.admission.model.liveCheck.enabled || cfg.admission.checks.recovered.enabled) && { live: createLiveQueries({ hub: mcp, serverFor: (org) => cfg.o2Gateway.orgs[org], captureContent: cfg.telemetry.captureContent, log }) }),
+            ...((cfg.admission.model.liveCheck.enabled || cfg.admission.checks.recovered.enabled) && {
+              live: createLiveQueries({ hub: mcp, serverFor: (org) => cfg.o2Gateway.orgs[org], captureContent: cfg.telemetry.captureContent, log }),
+            }),
             onTripwire: () => m.tripwireOpened(),
             log,
           });
-          admission = { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics: m, log, decide, pod, cache, ...(redis && { redis }), ...(catalog && { route: createRouter({ catalog, log }) }) }) };
+          admission = {
+            key: cfg.secrets.admissionKey!,
+            handle: createAdmission({ cfg: cfg.admission, metrics: m, log, decide, pod, cache, ...(redis && { redis }), ...(catalog && { route: createRouter({ catalog, log }) }) }),
+          };
           admissionCommands = new AdmissionCommands({
             operators: cfg.admission.operators,
             cache,
@@ -959,7 +1025,15 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
 
   // Without agent runs the port has these APIs alone: stopping writes and reading tasks need no model.
   if (!port && Object.keys(apiRoutes).length > 0) {
-    const metrics = createMetrics({ ...(actions && { actions }), ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...(flows && { flows }), ...(hasForgeMetrics && { forge: forgeMetrics() }), extensions, draining: () => shuttingDown });
+    const metrics = createMetrics({
+      ...(actions && { actions }),
+      ...(database && { database }),
+      ...(inbox && { inbox: inboxMetrics }),
+      ...(flows && { flows }),
+      ...(hasForgeMetrics && { forge: forgeMetrics() }),
+      extensions,
+      draining: () => shuttingDown,
+    });
     port = createPortServer({ routes: apiRoutes, log, name: "api", metrics });
     await port.listen(cfg.o2Gateway.port);
     log.info({ port: cfg.o2Gateway.port, paths: Object.keys(apiRoutes) }, "api listening");

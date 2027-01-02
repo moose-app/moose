@@ -4,13 +4,9 @@ import { plain, Refused, type WriteControlService } from "./service.js";
 
 // `stop` and `resume` in Slack: read by this grammar and answered by code, before routing and any model.
 
-export type Command =
-  | { do: "stop"; level: StopLevel; scope: Scope; reason: string }
-  | { do: "resume"; stopId: string; reason: string }
-  | { do: "status" };
+export type Command = { do: "stop"; level: StopLevel; scope: Scope; reason: string } | { do: "resume"; stopId: string; reason: string } | { do: "status" };
 
-export const USAGE =
-  "Usage: `stop [actions|writes] [cluster=<name>] [service=<name>] [action=<type>] [reason=<text>]`, `stop status`, `resume <stop id> reason=<text>`.";
+export const USAGE = "Usage: `stop [actions|writes] [cluster=<name>] [service=<name>] [action=<type>] [reason=<text>]`, `stop status`, `resume <stop id> reason=<text>`.";
 
 const SCOPE_KEYS = { cluster: "cluster", service: "service", action: "actionType" } as const;
 

@@ -4,17 +4,7 @@ import { BaseTree } from "./patch.js";
 import { sameUser, type Executor, type Exit, type Running } from "./process.js";
 import { envSecrets, Scrubber, SECRET_NAME } from "./scrub.js";
 import { HarnessTrace } from "./trace.js";
-import {
-  HarnessError,
-  type CheckResult,
-  type HarnessAdapter,
-  type HarnessEvent,
-  type HarnessJob,
-  type HarnessLaunch,
-  type HarnessReason,
-  type HarnessResult,
-  type HarnessStatus,
-} from "./types.js";
+import { HarnessError, type CheckResult, type HarnessAdapter, type HarnessEvent, type HarnessJob, type HarnessLaunch, type HarnessReason, type HarnessResult, type HarnessStatus } from "./types.js";
 
 const DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin";
 const VERSION_TIMEOUT_MS = 30_000;
@@ -306,7 +296,10 @@ class Run {
         r.toolCalls++;
         // The harness ends the command at the limit; this backstop waits a grace period more.
         const after = limits.commandTimeoutMs + limits.killGraceMs;
-        this.calls.set(e.id, setTimeout(() => void this.overdue(e.id, e.name, after), after));
+        this.calls.set(
+          e.id,
+          setTimeout(() => void this.overdue(e.id, e.name, after), after),
+        );
       }
     } else if (e.type === "end") {
       this.end = e;
@@ -324,7 +317,10 @@ class Run {
     const proc = this.proc!;
     if (proc.ending) return;
     const message = `${name} did not end within ${commandTimeoutMs} ms`;
-    this.calls.set(id, setTimeout(() => this.halt("command_timeout", message), 2 * killGraceMs + 1_000));
+    this.calls.set(
+      id,
+      setTimeout(() => this.halt("command_timeout", message), 2 * killGraceMs + 1_000),
+    );
     try {
       const killed = await proc.killCommands(ageMs);
       this.result.commandsKilled += killed;

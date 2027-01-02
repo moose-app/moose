@@ -46,11 +46,13 @@ function base(): Record<string, any> {
 }
 
 /** Load `base()` changed by `edit`. */
-const load = (edit: (c: Record<string, any>) => void = () => {}) => () => {
-  const c = base();
-  edit(c);
-  return loadConfig({ ...env, MOOSE_CONFIG: "f" }, () => stringify(c));
-};
+const load =
+  (edit: (c: Record<string, any>) => void = () => {}) =>
+  () => {
+    const c = base();
+    edit(c);
+    return loadConfig({ ...env, MOOSE_CONFIG: "f" }, () => stringify(c));
+  };
 
 describe("routines config", () => {
   it("loads both kinds with their defaults", () => {

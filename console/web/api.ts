@@ -72,7 +72,10 @@ const TIMEOUT_MS = 6000;
 
 /** `status` is absent when no answer came. */
 export class ApiError extends Error {
-  constructor(message: string, readonly status?: number) {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
     super(message);
   }
   /** Asked and turned down: nothing was done, and asking again says the same. */
@@ -83,9 +86,7 @@ export class ApiError extends Error {
 
 /** What to tell the writer of a note that was not answered with success. Only a refusal says it was not saved. */
 export const noteFailure = (err: unknown) =>
-  err instanceof ApiError && err.refused
-    ? `Not saved: ${err.message}.`
-    : `The note may or may not have been saved (${(err as Error).message}). Check the record before adding it again.`;
+  err instanceof ApiError && err.refused ? `Not saved: ${err.message}.` : `The note may or may not have been saved (${(err as Error).message}). Check the record before adding it again.`;
 
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let res: Response;

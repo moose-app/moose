@@ -31,16 +31,18 @@ export function jobPlaceOf(cfg: Hosts): (job: Pick<Job, "spec">) => string | und
 }
 
 /** The session log (docs/design/033-session-log.md); undefined unless `sessionLog.enabled`. */
-export function createSessionLog(o: PlacesOptions & {
-  cfg: Pick<Config, "sessionLog" | "gitlab" | "github" | "codeChanges" | "review">;
-  /** Config validation has made sure of it. */
-  db: Transactor | undefined;
-  /** `secrets.sessionLogKey`. */
-  key?: string | undefined;
-  log: Pick<Logger, "info" | "warn">;
-  /** What else a deletion clears (SessionLog's `onErase`). */
-  onErase?: (tx: Tx, keys: string[]) => Promise<void>;
-}): SessionLog | undefined {
+export function createSessionLog(
+  o: PlacesOptions & {
+    cfg: Pick<Config, "sessionLog" | "gitlab" | "github" | "codeChanges" | "review">;
+    /** Config validation has made sure of it. */
+    db: Transactor | undefined;
+    /** `secrets.sessionLogKey`. */
+    key?: string | undefined;
+    log: Pick<Logger, "info" | "warn">;
+    /** What else a deletion clears (SessionLog's `onErase`). */
+    onErase?: (tx: Tx, keys: string[]) => Promise<void>;
+  },
+): SessionLog | undefined {
   const { cfg, db, log } = o;
   if (!cfg.sessionLog.enabled || !db) return undefined;
   const { gitlabHost, githubHost } = hostsOf(cfg);

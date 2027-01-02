@@ -103,12 +103,22 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
   }
   type Moose = ReturnType<typeof setup>;
 
-  const slack = (kind: "public" | "private") => ({
-    botWorkspace: async () => ({ teamId: "T1" }),
-    channel: async () => ({ kind, name: "c" }),
-    userName: async () => "Sam",
-  }) as never;
-  const task = (o: Partial<Task> = {}): Task => ({ id: "e1", source: "slack", actor: { id: "U1" }, text: "fix the limit", reply: { kind: "slack", channel: "C1", threadTs: "1.0" }, triggerTs: "2.0", thread: { ts: "1.0" }, ...o });
+  const slack = (kind: "public" | "private") =>
+    ({
+      botWorkspace: async () => ({ teamId: "T1" }),
+      channel: async () => ({ kind, name: "c" }),
+      userName: async () => "Sam",
+    }) as never;
+  const task = (o: Partial<Task> = {}): Task => ({
+    id: "e1",
+    source: "slack",
+    actor: { id: "U1" },
+    text: "fix the limit",
+    reply: { kind: "slack", channel: "C1", threadTs: "1.0" },
+    triggerTs: "2.0",
+    thread: { ts: "1.0" },
+    ...o,
+  });
   const messages = [{ ts: "1.0", userName: "Alex", text: "the Map<string, number> is wrong" }] as never;
 
   const jobSpecs = () => rows<{ spec: { prompt: string } }>("SELECT spec FROM workspace_jobs ORDER BY seq");
@@ -276,7 +286,10 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     const m = setup();
     await m.changes.request(task(), [], slack("public"));
     await run(m);
-    const notes = [{ id: 1, body: "old remark. ".repeat(2000), author: { id: 5 } }, { id: 2, body: "the newest remark", author: { id: 2 } }];
+    const notes = [
+      { id: 1, body: "old remark. ".repeat(2000), author: { id: 5 } },
+      { id: 2, body: "the newest remark", author: { id: 2 } },
+    ];
     await m.changes.fix({ project: "group/app", iid: 7, note: { id: 42, body: "@moose fix that", author: { id: 5 } }, discussion: { id: "d", notes } } as never);
     expect((await jobSpecs())[1]!.spec.prompt).toContain("the newest remark");
   });
@@ -324,11 +337,13 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
       expect(await rows("SELECT state, asked_by FROM workspace_jobs")).toEqual([{ state: "cancelled", asked_by: "U1" }]);
       return;
     }
-    await inFlow({ flowId }, () => m.changes.handler.run({
-      events: [{ flowId, payload: { jobId } }],
-      signal: new AbortController().signal,
-      complete: async (_e: unknown, write?: (t: Tx) => Promise<void>) => tx(async (t) => write?.(t)),
-    } as never));
+    await inFlow({ flowId }, () =>
+      m.changes.handler.run({
+        events: [{ flowId, payload: { jobId } }],
+        signal: new AbortController().signal,
+        complete: async (_e: unknown, write?: (t: Tx) => Promise<void>) => tx(async (t) => write?.(t)),
+      } as never),
+    );
     expect(m.gitlab.writes).toBe(0);
     expect((await replies()).at(-1)).toContain("it was cancelled");
   });
@@ -343,7 +358,10 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
 
   it.each([
     ["it was cancelled", (flowId: string) => `INSERT INTO run_stops (flow_id, event, session_id, stopped_by) SELECT '${flowId}', 'e', session_id, 'slack:U1' FROM session_keys LIMIT 1`],
-    ["the session's stored content was deleted", () => `INSERT INTO session_erasures (session_id, erased_by, entries, key, event, asked_at) SELECT session_id, 'slack:U1', 0, key, 'd', clock_timestamp() FROM session_keys`],
+    [
+      "the session's stored content was deleted",
+      () => `INSERT INTO session_erasures (session_id, erased_by, entries, key, event, asked_at) SELECT session_id, 'slack:U1', 0, key, 'd', clock_timestamp() FROM session_keys`,
+    ],
   ])("publishes nothing of a job that had finished when %s", async (why, happens) => {
     const m = setup();
     const flowId = randomUUID();
@@ -352,11 +370,13 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     const diff = "diff --git a/n.txt b/n.txt\nnew file mode 100644\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1 @@\n+x\n";
     await tx((t) => jobs.complete(t, lease, { state: "succeeded", result: { status: "finished", patch: { base, diff: Buffer.from(diff).toString("base64") } } }));
     await rows(happens(flowId));
-    await inFlow({ flowId }, () => m.changes.handler.run({
-      events: [{ flowId, payload: { jobId: job.id } }],
-      signal: new AbortController().signal,
-      complete: async (_e: unknown, write?: (t: Tx) => Promise<void>) => tx(async (t) => write?.(t)),
-    } as never));
+    await inFlow({ flowId }, () =>
+      m.changes.handler.run({
+        events: [{ flowId, payload: { jobId: job.id } }],
+        signal: new AbortController().signal,
+        complete: async (_e: unknown, write?: (t: Tx) => Promise<void>) => tx(async (t) => write?.(t)),
+      } as never),
+    );
     expect(m.gitlab.writes).toBe(0);
     expect((await replies()).at(-1)).toContain(why);
   });

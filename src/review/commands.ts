@@ -89,7 +89,8 @@ export function createCommands(o: ReviewOptions, h: Hosting) {
        FROM workspace_jobs WHERE kind = 'command'`,
       [String(user), github ? "github" : "gitlab"],
     );
-    if (rows[0]!.mine >= MAX_PER_USER_HOUR) return [`You have asked ${MAX_PER_USER_HOUR} questions in the last hour, the most I take. Ask again later.`, `你在过去一小时内已经提了 ${MAX_PER_USER_HOUR} 个问题，达到上限，请稍后再问。`];
+    if (rows[0]!.mine >= MAX_PER_USER_HOUR)
+      return [`You have asked ${MAX_PER_USER_HOUR} questions in the last hour, the most I take. Ask again later.`, `你在过去一小时内已经提了 ${MAX_PER_USER_HOUR} 个问题，达到上限，请稍后再问。`];
     if (rows[0]!.queued >= MAX_QUEUED) return ["Too many questions are waiting. Ask again later.", "排队的问题太多，请稍后再问。"];
     return undefined;
   }
@@ -150,7 +151,10 @@ export function createCommands(o: ReviewOptions, h: Hosting) {
 
   /** Why the run has no answer, for the asker; undefined when it has one. */
   function failure(job: Job, spec: CommandJobSpec, output: CommandOutput | undefined): { why: string; text: Text } | undefined {
-    const failed = (why: string): { why: string; text: Text } => ({ why, text: [`I could not answer: the run did not finish (${why}). Ask again.`, `没能回答：本次运行没有完成（${why}），请重新提问。`] });
+    const failed = (why: string): { why: string; text: Text } => ({
+      why,
+      text: [`I could not answer: the run did not finish (${why}). Ask again.`, `没能回答：本次运行没有完成（${why}），请重新提问。`],
+    });
     const moved: Text = ["New commits arrived before the question was read, so there is no answer. Ask again.", "问题被读取之前有了新的提交，没有给出回答，请重新提问。"];
     if (output?.error?.type === "commit_mismatch") return { why: "commit_mismatch", text: moved };
     if (job.state !== "succeeded" || !output || output.status === "error") return failed(reason(output?.error?.type ?? (output ? job.state : "no usable result")));
@@ -172,9 +176,10 @@ export function createCommands(o: ReviewOptions, h: Hosting) {
       zh ? `**回答**（提交 \`${sha}\`）` : `**Answer** about \`${sha}\``,
       answer.text,
       answer.cut && (zh ? "（回答过长，已截断。）" : "(The answer is too long and was cut here.)"),
-      output.exploration && output.exploration.outcome !== "ok" && (zh ? "（本回答仅基于本次改动，没有用到仓库中的其他代码。）" : "(Answered from the change alone: no other code of the repository was used.)"),
-      files.length &&
-        [zh ? `以下文件没有完整读取（共 ${files.length} 个）：` : `Files not read in full: ${files.length}.`, ...files.slice(0, MAX_FILES).map((f) => `- ${safeName(f)}`)].join("\n"),
+      output.exploration &&
+        output.exploration.outcome !== "ok" &&
+        (zh ? "（本回答仅基于本次改动，没有用到仓库中的其他代码。）" : "(Answered from the change alone: no other code of the repository was used.)"),
+      files.length && [zh ? `以下文件没有完整读取（共 ${files.length} 个）：` : `Files not read in full: ${files.length}.`, ...files.slice(0, MAX_FILES).map((f) => `- ${safeName(f)}`)].join("\n"),
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -202,14 +207,22 @@ export function createCommands(o: ReviewOptions, h: Hosting) {
     if (bad) return end("failed", bad.why, bad.text);
     const answer = safeAnswer(output!.answer!);
     if (!answer.text) return end("failed", "no answer", ["I could not answer: the run gave no answer. Ask again.", "没能回答：本次运行没有给出回答，请重新提问。"]);
-    if (!asks(spec.project)) return end("not_posted", "ask is off", ["The configuration changed and questions are no longer answered here, so I posted no answer.", "配置已变更，这里不再回答问题，回答没有发布。"]);
+    if (!asks(spec.project))
+      return end("not_posted", "ask is off", ["The configuration changed and questions are no longer answered here, so I posted no answer.", "配置已变更，这里不再回答问题，回答没有发布。"]);
     const mr = await api.mergeRequest(spec.project, spec.iid);
     if (mr?.user?.can_merge !== false) {
-      return end("not_posted", "Moose's account could merge", ["I did not post the answer: my GitLab account could merge this merge request, which it must not. An operator has to change that.", "回答没有发布：我的 GitLab 账号能合并这个 MR，这是不允许的。需要运维调整权限。"]);
+      return end("not_posted", "Moose's account could merge", [
+        "I did not post the answer: my GitLab account could merge this merge request, which it must not. An operator has to change that.",
+        "回答没有发布：我的 GitLab 账号能合并这个 MR，这是不允许的。需要运维调整权限。",
+      ]);
     }
     const text = comment(spec, output!, answer);
     return async (tx) => {
-      if (!(await o.mayWrite(tx))) return end("not_posted", "writes are stopped or frozen", ["Writes are stopped or frozen, so I posted no answer. Ask again afterwards.", "当前写操作已停止或冻结，回答没有发布。解除后请重新提问。"])(tx);
+      if (!(await o.mayWrite(tx)))
+        return end("not_posted", "writes are stopped or frozen", [
+          "Writes are stopped or frozen, so I posted no answer. Ask again afterwards.",
+          "当前写操作已停止或冻结，回答没有发布。解除后请重新提问。",
+        ])(tx);
       await say(tx, `command:${job.id}`, job.sessionId, spec, text);
       counts.posted++;
       log.info(run, "answer posted");
@@ -263,28 +276,29 @@ export function createCommands(o: ReviewOptions, h: Hosting) {
     if (now - lastPass > GRACE_MS) steadySince = now;
     const settled = now - steadySince >= GRACE_MS;
     /** Cancels one; false when there is none. */
-    const cancelOne = () => db.transaction(async (tx) => {
-      const { rows } = await pgTx(tx).query<{ id: string }>(
-        `SELECT id FROM workspace_jobs
+    const cancelOne = () =>
+      db.transaction(async (tx) => {
+        const { rows } = await pgTx(tx).query<{ id: string }>(
+          `SELECT id FROM workspace_jobs
          WHERE kind = 'command' AND (state = 'queued' AND created_at < $1 OR $3 AND state = 'running' AND attempts < $2 AND lease_expires_at < $1)
          ORDER BY seq LIMIT 1 FOR UPDATE SKIP LOCKED`,
-        [new Date(now - RUNNER_WAIT_MS), MAX_JOB_ATTEMPTS, settled],
-      );
-      if (!rows[0]) return false;
-      const { id } = rows[0];
-      const found = await jobOf(tx, { jobId: id });
-      await jobs.cancel(tx, id);
-      if (!found || !h.hosted(found.spec)) return true;
-      const text: Text = (await o.mayWrite(tx))
-        ? ["No runner took your question within 15 minutes, so I cancelled it. Ask again later.", "15 分钟内没有执行器接手这个问题，已取消，请稍后再问。"]
-        : ["Writes are stopped or frozen, so your question did not run and I cancelled it. Ask again afterwards.", "当前写操作已停止或冻结，问题没有执行，已取消。解除后请重新提问。"];
-      await inFlow(found.job, async () => {
-        await notice(tx, found.job, found.spec, text);
-        log.warn({ jobId: id }, "command cancelled: no runner took it");
+          [new Date(now - RUNNER_WAIT_MS), MAX_JOB_ATTEMPTS, settled],
+        );
+        if (!rows[0]) return false;
+        const { id } = rows[0];
+        const found = await jobOf(tx, { jobId: id });
+        await jobs.cancel(tx, id);
+        if (!found || !h.hosted(found.spec)) return true;
+        const text: Text = (await o.mayWrite(tx))
+          ? ["No runner took your question within 15 minutes, so I cancelled it. Ask again later.", "15 分钟内没有执行器接手这个问题，已取消，请稍后再问。"]
+          : ["Writes are stopped or frozen, so your question did not run and I cancelled it. Ask again afterwards.", "当前写操作已停止或冻结，问题没有执行，已取消。解除后请重新提问。"];
+        await inFlow(found.job, async () => {
+          await notice(tx, found.job, found.spec, text);
+          log.warn({ jobId: id }, "command cancelled: no runner took it");
+        });
+        counts.failed++;
+        return true;
       });
-      counts.failed++;
-      return true;
-    });
     // One in a transaction: cancelling locks the sessions that hear of it, and those of several could deadlock with a merge.
     for (let left = MAX_QUEUED; left > 0 && (await cancelOne()); left--);
     lastPass = now;

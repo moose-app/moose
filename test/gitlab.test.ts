@@ -378,7 +378,17 @@ describe.skipIf(!admin)("gitlab entry", () => {
   it("stores a webhook's comment in the flow of Moose's record of the merge request, else in its own", async () => {
     const id = randomUUID();
     let record: string | undefined = id;
-    entry = createGitlabEntry({ cfg, secret: SECRET, api: gitlab.api, db, inbox, sessions, outbox, log: quiet, recordFlow: async (_tx, project, iid) => (project === "group/project" && iid === 7 ? record : undefined) });
+    entry = createGitlabEntry({
+      cfg,
+      secret: SECRET,
+      api: gitlab.api,
+      db,
+      inbox,
+      sessions,
+      outbox,
+      log: quiet,
+      recordFlow: async (_tx, project, iid) => (project === "group/project" && iid === 7 ? record : undefined),
+    });
     await send(hook(gitlab.comment(DEV, "@moose review"), DEV));
     record = undefined;
     await send(hook(gitlab.comment(DEV, "@moose review"), DEV));
@@ -473,7 +483,9 @@ describe.skipIf(!admin)("gitlab entry", () => {
     await expect.poll(async () => (await events()).every((e) => e.state === "done")).toBe(true);
     await worker.drain(1000);
     const delivery = replyDelivery({ db, outbox, sessions, holder: "w", log: quiet, senders: { gitlab: gitlabReplySender(gitlab.api, BASE) }, laneGapMs: 0 });
-    await (await delivery.tick()).done;
+    await (
+      await delivery.tick()
+    ).done;
   }
 
   it("is wired up by the server, on its own port", async () => {
@@ -484,7 +496,10 @@ describe.skipIf(!admin)("gitlab entry", () => {
     const server = spawn(process.execPath, ["--import", "tsx", "--import", "./test/fixtures/slack-stub.mjs", "src/index.ts"], { env, stdio: "ignore" });
     try {
       const post = (token: string) =>
-        fetch(`http://127.0.0.1:${listen}${WEBHOOK_PATH}`, { method: "POST", headers: { "x-gitlab-token": token }, body: "{}" }).then((r) => r.status, () => 0);
+        fetch(`http://127.0.0.1:${listen}${WEBHOOK_PATH}`, { method: "POST", headers: { "x-gitlab-token": token }, body: "{}" }).then(
+          (r) => r.status,
+          () => 0,
+        );
       await expect.poll(() => post("x".repeat(32)), { timeout: 30_000, interval: 100 }).toBe(401);
       expect(await post(SECRET)).toBe(200);
     } finally {
@@ -611,7 +626,12 @@ describe.skipIf(!admin)("gitlab entry", () => {
     const receipt = await sender.send(reply);
     expect(gitlab.posted[0]).toMatchObject({ url: "/projects/group%2Fproject/merge_requests/7/notes", body: `\\/merge\n\n${marker("k")}` });
     expect(await sender.find(reply)).toEqual(receipt);
-    for (const [status, outcome] of [[429, "rate_limited"], [403, "rejected"], [401, "retry"], [502, "unsure"]] as const) {
+    for (const [status, outcome] of [
+      [429, "rate_limited"],
+      [403, "rejected"],
+      [401, "retry"],
+      [502, "unsure"],
+    ] as const) {
       gitlab.fail(status);
       await expect(sender.send(reply)).rejects.toSatisfy((e) => e instanceof SendError && e.outcome === outcome);
     }

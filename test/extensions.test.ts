@@ -44,7 +44,10 @@ describe("extension names and configuration", () => {
   it("says what is wrong with a section without its values", async () => {
     const secret = "hunter2-hunter2";
     const refused = async (configSchema: z.ZodType, a: unknown) => {
-      const err = (await checkExtensions([ext("a", { configSchema })], { a }).then(() => undefined, (e: unknown) => e)) as Error;
+      const err = (await checkExtensions([ext("a", { configSchema })], { a }).then(
+        () => undefined,
+        (e: unknown) => e,
+      )) as Error;
       expect(err).toBeInstanceOf(Error);
       expect(`${err.stack} ${String(err.cause)}`).not.toContain(secret);
       return err.message;
@@ -53,8 +56,20 @@ describe("extension names and configuration", () => {
     expect(await refused(z.object({ url: z.url() }), { url: secret })).toContain("extensions.a.url: invalid_format (expected url)");
     expect(await refused(z.strictObject({}), { typo: secret })).toContain("extensions.a: unrecognized_keys (typo)");
     // Messages of the schema's own, and one that throws.
-    expect(await refused(z.string().refine(() => false, { error: (i) => `bad: ${String(i.input)}` }), secret)).toContain("extensions.a: custom");
-    expect(await refused(z.string().transform((v) => { throw new Error(v); }), secret)).toContain("extensions.a: its schema failed");
+    expect(
+      await refused(
+        z.string().refine(() => false, { error: (i) => `bad: ${String(i.input)}` }),
+        secret,
+      ),
+    ).toContain("extensions.a: custom");
+    expect(
+      await refused(
+        z.string().transform((v) => {
+          throw new Error(v);
+        }),
+        secret,
+      ),
+    ).toContain("extensions.a: its schema failed");
   });
 
   it("reads the sections from the config file, none by default", () => {
@@ -67,7 +82,12 @@ describe("extension names and configuration", () => {
 describe("what an extension gets", () => {
   const contextOf = async (names: string[], o: Partial<ExtensionsOptions>) => {
     const got: Record<string, ExtensionContext> = {};
-    await (await host(names.map((name) => ext(name, { setup: (ctx) => ((got[name] = ctx), {}) })), o)).setup();
+    await (
+      await host(
+        names.map((name) => ext(name, { setup: (ctx) => ((got[name] = ctx), {}) })),
+        o,
+      )
+    ).setup();
     return got;
   };
 
@@ -113,7 +133,24 @@ describe("extension routes", () => {
       await h.setup();
       expect(Object.keys(h.routes)).toEqual([p]);
     }
-    for (const p of ["/", "/ext/", "/ext/a", "/ext/b/", "/ext/ab/", "/internal/", "/api/v1/", "/metrics", "/healthz", "ext/a/", "/ext/a/../b", "/ext/a/./x", "/ext/a//x", "/ext/a/%2e%2e/x", "/ext/a/x?y", "/EXT/a/x"]) {
+    for (const p of [
+      "/",
+      "/ext/",
+      "/ext/a",
+      "/ext/b/",
+      "/ext/ab/",
+      "/internal/",
+      "/api/v1/",
+      "/metrics",
+      "/healthz",
+      "ext/a/",
+      "/ext/a/../b",
+      "/ext/a/./x",
+      "/ext/a//x",
+      "/ext/a/%2e%2e/x",
+      "/ext/a/x?y",
+      "/EXT/a/x",
+    ]) {
       await expect((await host([withRoute(p)])).setup(), p).rejects.toMatchObject({ cause: { message: expect.stringContaining("is refused") } });
     }
     const from = performance.now();
@@ -122,7 +159,17 @@ describe("extension routes", () => {
   });
 
   it("answers 500 when a handler throws before it returns a promise", async () => {
-    const h = await host([ext("a", { setup: () => ({ routes: { "/ext/a/": () => { throw new Error("bug"); } } }) })]);
+    const h = await host([
+      ext("a", {
+        setup: () => ({
+          routes: {
+            "/ext/a/": () => {
+              throw new Error("bug");
+            },
+          },
+        }),
+      }),
+    ]);
     await h.setup();
     const server = createPortServer({ routes: h.routes, log: { error: () => {} }, name: "t" });
     servers.push(server);
@@ -138,11 +185,24 @@ describe("extension metrics", () => {
     let broken = true;
     const h = await host(
       [
-        ext("a", { setup: () => ({ metrics: () => { if (broken) throw new Error("no"); return ["a_up 1"]; } }) }),
+        ext("a", {
+          setup: () => ({
+            metrics: () => {
+              if (broken) throw new Error("no");
+              return ["a_up 1"];
+            },
+          }),
+        }),
         ext("b", { setup: () => ({ metrics: () => ["b_up 1"] }) }),
         ext("c", { setup: () => ({ metrics: (async () => ["c_up 1"]) as never }) }),
         ext("d"),
-        ext("e", { setup: () => ({ metrics: (async () => { throw new Error("no"); }) as never }) }),
+        ext("e", {
+          setup: () => ({
+            metrics: (async () => {
+              throw new Error("no");
+            }) as never,
+          }),
+        }),
         ext("f", { setup: () => ({ metrics: (() => [Promise.reject(new Error("no"))]) as never }) }),
       ],
       { log },
@@ -275,7 +335,22 @@ describe("what an extension plugs in besides the API port", () => {
       return Object.keys(h.relayRoutes);
     };
     expect(await on("/demo/v1/", "/demo/v2/", "/runner-pool/v1/")).toEqual(["/demo/v1/", "/demo/v2/", "/runner-pool/v1/"]);
-    for (const bad of ["/runners/v1/", "/runners/v9/", "/clusters/v1/", "/executors/v1/", "/connectors/v2/", "/ext/v1/", "/demo/", "/demo/v1", "/demo/v1/x/", "demo/v1/", "/", "/healthz", "/Demo/v1/", "/../v1/"]) {
+    for (const bad of [
+      "/runners/v1/",
+      "/runners/v9/",
+      "/clusters/v1/",
+      "/executors/v1/",
+      "/connectors/v2/",
+      "/ext/v1/",
+      "/demo/",
+      "/demo/v1",
+      "/demo/v1/x/",
+      "demo/v1/",
+      "/",
+      "/healthz",
+      "/Demo/v1/",
+      "/../v1/",
+    ]) {
       await expect(on(bad), bad).rejects.toMatchObject({ cause: { message: expect.stringContaining("is refused") } });
     }
     await expect(on("/demo/v1/", "/demo/v1/")).rejects.toMatchObject({ cause: { message: expect.stringContaining("is there already") } });
@@ -300,11 +375,30 @@ describe("what an extension plugs in besides the API port", () => {
     const pem = () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
     const [signing, own] = [pem(), pem()];
     const got: Record<string, ExtensionContext> = {};
-    const h = await host(["a", "b"].map((name) => ext(name, { setup: (ctx) => ((got[name] = ctx), {}) })), {
-      secrets: { slackBotToken: "x", gatewayKeys: {}, o2AgentKey: "o2", jobKeys: { job: "job" }, clusterKeys: { c: ["c1", "c2"] }, executorKeys: { c: ["executor"] }, connectorKeys: { n: ["connector"] }, investigateKeys: { workspace: ["workspace"] }, runners: { r: { keys: ["r1"] } } as never, requesterSigning: { key: signing }, gitlab: { webhookSecret: "hook" }, a2aTokens: { net: "theirs" }, writeControlKeys: ["sre"], sessionLogKey: "log" },
-    });
+    const h = await host(
+      ["a", "b"].map((name) => ext(name, { setup: (ctx) => ((got[name] = ctx), {}) })),
+      {
+        secrets: {
+          slackBotToken: "x",
+          gatewayKeys: {},
+          o2AgentKey: "o2",
+          jobKeys: { job: "job" },
+          clusterKeys: { c: ["c1", "c2"] },
+          executorKeys: { c: ["executor"] },
+          connectorKeys: { n: ["connector"] },
+          investigateKeys: { workspace: ["workspace"] },
+          runners: { r: { keys: ["r1"] } } as never,
+          requesterSigning: { key: signing },
+          gitlab: { webhookSecret: "hook" },
+          a2aTokens: { net: "theirs" },
+          writeControlKeys: ["sre"],
+          sessionLogKey: "log",
+        },
+      },
+    );
     await h.setup();
-    for (const key of ["o2", "job", "c2", "executor", "connector", "workspace", "r1", "hook", "theirs", "sre", "log", signing, signing.replace(/\n/g, "\r\n")]) expect(got.a!.keyInUse(key), key.slice(0, 5)).toBe(true);
+    for (const key of ["o2", "job", "c2", "executor", "connector", "workspace", "r1", "hook", "theirs", "sre", "log", signing, signing.replace(/\n/g, "\r\n")])
+      expect(got.a!.keyInUse(key), key.slice(0, 5)).toBe(true);
     for (const key of ["free", own]) {
       expect(got.a!.keyInUse(key)).toBe(false);
       // Asked again after a restart of the extension's own.

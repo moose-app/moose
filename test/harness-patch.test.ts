@@ -139,7 +139,7 @@ describe("what a patch cannot hold fails the run", () => {
 describe("checks", () => {
   it("run on a clean checkout of the base plus the patch", async () => {
     const { r, workspace } = await attack("mkdir ignored; echo x > ignored/x; echo more >> README.md; echo new > new.txt", {
-      check: 'pwd; test ! -e ignored && git status --porcelain && git log --format=%s',
+      check: "pwd; test ! -e ignored && git status --porcelain && git log --format=%s",
     });
     expect(r.checks[0]).toMatchObject({ status: "passed", output: expect.stringContaining("M  README.md\nA  new.txt\nbase\n") });
     expect(r.checks[0]!.output).not.toContain(workspace);

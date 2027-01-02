@@ -63,8 +63,7 @@ async function fakeMcp() {
   return { state, url: `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp` };
 }
 
-const config = (yaml: object) =>
-  loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", LLM_MODEL: "m", MOOSE_CONFIG: "moose.yaml" }, () => JSON.stringify(yaml));
+const config = (yaml: object) => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", LLM_MODEL: "m", MOOSE_CONFIG: "moose.yaml" }, () => JSON.stringify(yaml));
 
 /** A fake executor on a unix socket that records the files of every command. */
 async function fakeExecutor() {
@@ -135,11 +134,9 @@ async function setup(sandbox: Record<string, unknown> = { backend: "local", data
   return { mcp: mcp.state, files: exec.files, audit, run, runs, llmModels };
 }
 
-const search = (save_as?: string) =>
-  callTool("o2__SearchSQL", { request_body: { query: { sql: "SELECT * FROM a" } }, ...(save_as !== undefined && { save_as }) });
+const search = (save_as?: string) => callTool("o2__SearchSQL", { request_body: { query: { sql: "SELECT * FROM a" } }, ...(save_as !== undefined && { save_as }) });
 const command = (files?: string[]) => callTool(EXEC_TOOL, { pack: "checker", argv: ["check"], ...(files && { files }) });
-const properties = (context: TranscriptContext, tool: string) =>
-  Object.keys((getCurrentTools(context.messages).find((t) => t.name === tool)!.parameters as { properties: object }).properties);
+const properties = (context: TranscriptContext, tool: string) => Object.keys((getCurrentTools(context.messages).find((t) => t.name === tool)!.parameters as { properties: object }).properties);
 
 describe("the run of an agent that an event started", () => {
   const event = { source: "event" as const, packs: ["checker"] };

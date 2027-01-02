@@ -133,10 +133,13 @@ async function check(o: LateOptions, t: LateTask): Promise<void> {
   const about = { agent: t.agent, displayName: agent?.cfg.displayName ?? t.agent, lang: t.lang, files: 0 };
   const said = (text: string) => capText(redact(text.slice(0, MAX_RAW_CHARS)).text, MAX_TEXT_CHARS);
   const answer: LateAnswer =
-    s?.state === "completed" ? { ...about, state: "completed", text: said(s.text), files: s.files }
-    : s?.state === "input_required" ? { ...about, state: "input_required", text: said(s.question) }
-    : s?.state === "failed" ? { ...about, state: "failed", text: capText(said(s.reason), 500) }
-    : { ...about, state: "timeout", text: "" };
+    s?.state === "completed"
+      ? { ...about, state: "completed", text: said(s.text), files: s.files }
+      : s?.state === "input_required"
+        ? { ...about, state: "input_required", text: said(s.question) }
+        : s?.state === "failed"
+          ? { ...about, state: "failed", text: capText(said(s.reason), 500) }
+          : { ...about, state: "timeout", text: "" };
   const ended = await o.db.transaction(async (tx) => {
     if (!(await o.tasks.end(tx, t.id))) return false;
     await o.sessions.wake(tx, { key: t.id, thread: t.thread, data: { ...answer } });

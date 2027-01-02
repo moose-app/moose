@@ -40,8 +40,7 @@ export function resolveTarget(
   const configured = Object.keys(clusters);
   const known = o.catalog.runtimeClusters(t.namespace, t.name).flatMap((p) => (p.includes("*") ? configured.filter((c) => matchesGlob(p, c)) : [p]));
   const labelled = [...new Set(t.labelled?.filter(Boolean))];
-  const usable = (c: string): string | undefined =>
-    Object.hasOwn(clusters, c) && clusters[c]!.namespaces.includes(t.namespace) ? serviceOf(o.catalog, c, t.namespace, t.name) : undefined;
+  const usable = (c: string): string | undefined => (Object.hasOwn(clusters, c) && clusters[c]!.namespaces.includes(t.namespace) ? serviceOf(o.catalog, c, t.namespace, t.name) : undefined);
   const choices = [...new Set([...labelled, ...known])].filter((c) => usable(c) !== undefined);
   const refuse = (why: string): Target => ({ ok: false, why, clusters: choices });
 

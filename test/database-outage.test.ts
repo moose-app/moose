@@ -46,7 +46,12 @@ describe("without the database", () => {
     const internal = createInternalApi({
       keys: cfg.secrets.jobKeys!,
       // Stands for any internal route that needs the database once it has read the request.
-      jobs: { runJob: () => database.transaction(async () => { throw new Error("unreachable"); }) },
+      jobs: {
+        runJob: () =>
+          database.transaction(async () => {
+            throw new Error("unreachable");
+          }),
+      },
       log,
       admission: { key: cfg.secrets.admissionKey!, handle: createAdmission({ cfg: cfg.admission, metrics, log }) },
     });
@@ -73,7 +78,8 @@ describe("without the database", () => {
     await database.close();
   });
 
-  const post = (path: string, headers: Record<string, string>, body: string) => fetch(url + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body, signal: AbortSignal.timeout(3000) });
+  const post = (path: string, headers: Record<string, string>, body: string) =>
+    fetch(url + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body, signal: AbortSignal.timeout(3000) });
   const fixture = (path: string) => readFileSync(new URL(`./fixtures/${path}`, import.meta.url), "utf8");
 
   it("admits alerts", async () => {

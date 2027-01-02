@@ -22,8 +22,7 @@ function logger() {
   return { lines, log: pino({ level: "warn" }, { write: (line: string) => void lines.push(line) }) };
 }
 
-const notifierWith = (upload?: Notifier["upload"]) =>
-  ({ reply: async () => {}, react: async () => {}, ...(upload && { upload }) }) as Notifier;
+const notifierWith = (upload?: Notifier["upload"]) => ({ reply: async () => {}, react: async () => {}, ...(upload && { upload }) }) as Notifier;
 
 describe("postPeerImages", () => {
   it("reads, checks and uploads each image titled <displayName>: <name>", async () => {

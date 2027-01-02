@@ -161,18 +161,26 @@ export function createGithubEntry(o: GithubEntryOptions) {
     const zh = answerLang(note.body) === "zh";
     const text = await carryOut(o, { place: `github:${host}:${project}`, note }, async () => {
       const reviewed =
-        command === "review" ? await o.review?.request(at)
-        : command === "useful" || command === "false_positive" ? await o.review?.verdict({ ...at, verdict: command })
-        : command === "improve" ? await o.review?.improve(at)
-        : command === "ask" ? await o.review?.ask({ ...at, thread: githubThread(found.diff), bare: bareAsk(note.body, bot.username) })
-        : undefined;
+        command === "review"
+          ? await o.review?.request(at)
+          : command === "useful" || command === "false_positive"
+            ? await o.review?.verdict({ ...at, verdict: command })
+            : command === "improve"
+              ? await o.review?.improve(at)
+              : command === "ask"
+                ? await o.review?.ask({ ...at, thread: githubThread(found.diff), bare: bareAsk(note.body, bot.username) })
+                : undefined;
       return (
         reviewed ??
         (command === "review"
-          ? zh ? "代码评审功能尚未上线，本次没有启动任何评审。" : "Code review is not available yet, so nothing was started."
+          ? zh
+            ? "代码评审功能尚未上线，本次没有启动任何评审。"
+            : "Code review is not available yet, so nothing was started."
           : command === "fix"
-          ? zh ? "GitHub 上暂时还不能修改代码。" : "I can't change code on GitHub yet."
-          : (commandHint(zh, asks, improves) ?? (zh ? "暂时还不能回答代码相关的问题。" : "I can't answer questions about the code yet.")))
+            ? zh
+              ? "GitHub 上暂时还不能修改代码。"
+              : "I can't change code on GitHub yet."
+            : (commandHint(zh, asks, improves) ?? (zh ? "暂时还不能回答代码相关的问题。" : "I can't answer questions about the code yet.")))
       );
     });
     const target: GitlabTarget = { ...targetOf(ref), discussionId: discussion.id };

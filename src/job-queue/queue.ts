@@ -112,13 +112,20 @@ export function createJobQueue(o: JobQueueOptions) {
 
   function parse<T>(schema: z.ZodType<T>, body: unknown): T {
     const parsed = schema.safeParse(body);
-    if (!parsed.success) throw new HttpError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 300));
+    if (!parsed.success)
+      throw new HttpError(
+        400,
+        "bad_request",
+        parsed.error.issues
+          .map((i) => `${i.path.join(".")}: ${i.message}`)
+          .join("; ")
+          .slice(0, 300),
+      );
     return parsed.data;
   }
 
   /** For the task center; its own transaction, so that its row lock is never held with a job's. */
-  const seen = (runner: string) =>
-    transaction((tx) => jobs.seen(tx, runner)).catch((err: unknown) => log.warn({ runner, err: (err as Error).message }, "could not record that the runner is there"));
+  const seen = (runner: string) => transaction((tx) => jobs.seen(tx, runner)).catch((err: unknown) => log.warn({ runner, err: (err as Error).message }, "could not record that the runner is there"));
 
   async function claim(runner: string, kind: JobKind, closed: () => boolean): Promise<unknown> {
     if (!o.runners[runner]!.kinds.includes(kind)) throw new HttpError(403, "kind_not_allowed", `this key may not claim ${kind} jobs`);
@@ -216,10 +223,13 @@ export function createJobQueue(o: JobQueueOptions) {
     } catch (err) {
       if (res.destroyed) return;
       const e =
-        err instanceof HttpError ? err
-        : err instanceof LeaseLost ? new HttpError(409, "lease_lost", "the job is not this runner's any more")
-        : err instanceof DatabaseUnavailable ? new HttpError(503, "unavailable", "the database is unavailable; send again", 5)
-        : new HttpError(500, "internal_error", "internal error");
+        err instanceof HttpError
+          ? err
+          : err instanceof LeaseLost
+            ? new HttpError(409, "lease_lost", "the job is not this runner's any more")
+            : err instanceof DatabaseUnavailable
+              ? new HttpError(503, "unavailable", "the database is unavailable; send again", 5)
+              : new HttpError(500, "internal_error", "internal error");
       if (e.status === 500) log.error({ err, runner }, "job queue request failed");
       else if (runner && e.status < 500) log.warn({ runner, code: e.code, error: e.message }, "job queue request refused");
       if (e.retryAfterSec !== undefined) res.setHeader("retry-after", String(e.retryAfterSec));

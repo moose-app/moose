@@ -10,7 +10,14 @@ import { loadConfig } from "../src/config/index.js";
 
 // docs/design/034 §3 and §4.
 
-const ENV = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MCP_REQUESTER_SIGNING_KEY: generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }) as string, DATABASE_URL: "postgres://db.example.com/moose", JOB_KEY: "k".repeat(32), MOOSE_CONFIG: "f" };
+const ENV = {
+  SLACK_BOT_TOKEN: "x",
+  SLACK_SIGNING_SECRET: "y",
+  MCP_REQUESTER_SIGNING_KEY: generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }) as string,
+  DATABASE_URL: "postgres://db.example.com/moose",
+  JOB_KEY: "k".repeat(32),
+  MOOSE_CONFIG: "f",
+};
 const DB = { database: { urlFromEnv: "DATABASE_URL" }, inbox: { triage: true } };
 
 type Obj = Record<string, unknown>;
@@ -52,7 +59,12 @@ describe("agents in the configuration", () => {
     const lines = readFileSync("config/moose.example.yaml", "utf8").split("\n");
     const from = lines.findIndex((l) => l.startsWith("# agents:"));
     const length = lines.slice(from + 1).findIndex((l) => !l.startsWith("#  "));
-    const { agents } = parse(lines.slice(from, from + 1 + length).map((l) => l.slice(2)).join("\n")) as { agents: Obj };
+    const { agents } = parse(
+      lines
+        .slice(from, from + 1 + length)
+        .map((l) => l.slice(2))
+        .join("\n"),
+    ) as { agents: Obj };
     expect(Object.keys(agents)).toEqual(["disk-notes"]);
     expect(problems(stringify(config(agents, { skillPacks: { packs: ["pack-a", "disk-notes"] } })))).toEqual([]);
   });
@@ -224,7 +236,13 @@ describe("agents in the configuration", () => {
   it("refuses to follow an agent whose run.completed never comes", () => {
     const server = { url: "https://mcp.example.com", allowTools: ["q"] };
     const cfg = {
-      mcp: { servers: [{ name: "metrics", ...server }, { name: "mine", ...server, auth: "requester" }], requester: { emailDomains: ["example.com"] } },
+      mcp: {
+        servers: [
+          { name: "metrics", ...server },
+          { name: "mine", ...server, auth: "requester" },
+        ],
+        requester: { emailDomains: ["example.com"] },
+      },
       routes: {
         "ops-check": { description: "d", packs: ["pack-a"], mcp: ["metrics"] },
         whisper: { description: "d", packs: ["pack-a"], ephemeral: true, allowedChannels: ["C0000000A"] },
@@ -246,10 +264,15 @@ describe("agents in the configuration", () => {
   it("refuses to follow a built-in route, with extensions too", () => {
     const over = { routes: { "kb-ask": { triggers: ["how do.*"] } } };
     for (const extensions of [{}, { some: {} }])
-      expect(refused({ on: [{ event: "run.completed", where: { agent: "kb-ask" } }] }, { ...over, extensions })).toEqual(['agents.a.on.0.where.agent: "kb-ask" is a built-in route, which sends no run.completed']);
+      expect(refused({ on: [{ event: "run.completed", where: { agent: "kb-ask" } }] }, { ...over, extensions })).toEqual([
+        'agents.a.on.0.where.agent: "kb-ask" is a built-in route, which sends no run.completed',
+      ]);
   });
 
-  it.each([["complete", true], ["alert.primary", true]])("refuses %s of any but triage", (field, value) => {
+  it.each([
+    ["complete", true],
+    ["alert.primary", true],
+  ])("refuses %s of any but triage", (field, value) => {
     const on = (where: Obj) => refusedOn({ where: { ...where, [field]: value } });
     expect(on({ agent: "b" })).toContain(`agents.a.on.0.where.${field}: only triage's run.completed has it`);
     expect(on({})).toEqual([]);
@@ -266,7 +289,13 @@ describe("agents in the configuration", () => {
   });
 
   it("refuses two delays of one agent for one event", () => {
-    const two = (a: Obj, b: Obj) => refused({ on: [{ event: "alert.posted", ...a }, { event: "alert.posted", ...b }] });
+    const two = (a: Obj, b: Obj) =>
+      refused({
+        on: [
+          { event: "alert.posted", ...a },
+          { event: "alert.posted", ...b },
+        ],
+      });
     const conflict = "agents.a.on.1.delayMinutes: differs from on.0, and one event can match both: an agent gets an event once";
     expect(two({}, { where: { "alert.priority": 1 }, delayMinutes: 60 })).toEqual([conflict]);
     expect(two({ delayMinutes: 5 }, { delayMinutes: 60 })).toEqual([conflict]);
@@ -372,10 +401,18 @@ describe("the matcher", () => {
 describe("a `where` on another agent's output", () => {
   const schema = {
     type: "object",
-    properties: { verdict: { enum: ["real", "false_positive"] }, n: { type: "object", properties: { deep: { type: "integer" } } }, list: { type: "array" }, any: true, ref: { $ref: "#/$defs/x" }, either: { anyOf: [{ properties: { x: {} } }] } },
+    properties: {
+      verdict: { enum: ["real", "false_positive"] },
+      n: { type: "object", properties: { deep: { type: "integer" } } },
+      list: { type: "array" },
+      any: true,
+      ref: { $ref: "#/$defs/x" },
+      either: { anyOf: [{ properties: { x: {} } }] },
+    },
     $defs: { x: { type: "string" } },
   };
-  const issues = (where: Where, of: Record<string, unknown> | undefined = schema) => outputIssues({ b: { on: [{ event: "run.completed", where: { agent: "a", ...where } }] } }, (name) => (name === "a" ? of : undefined));
+  const issues = (where: Where, of: Record<string, unknown> | undefined = schema) =>
+    outputIssues({ b: { on: [{ event: "run.completed", where: { agent: "a", ...where } }] } }, (name) => (name === "a" ? of : undefined));
 
   it("accepts a field and value that the schema allows", () => {
     expect(issues({ "output.verdict": "real", "output.n.deep": 3, complete: true })).toEqual([]);
@@ -398,6 +435,8 @@ describe("a `where` on another agent's output", () => {
   });
 
   it("refuses one of an agent without an output schema", () => {
-    expect(outputIssues({ b: { on: [{ event: "run.completed", where: { agent: "c", "output.x": 1 } }] } }, () => undefined)).toEqual([expect.stringMatching(/the agent has no output schema \(agent c\)/)]);
+    expect(outputIssues({ b: { on: [{ event: "run.completed", where: { agent: "c", "output.x": 1 } }] } }, () => undefined)).toEqual([
+      expect.stringMatching(/the agent has no output schema \(agent c\)/),
+    ]);
   });
 });

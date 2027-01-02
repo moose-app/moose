@@ -42,7 +42,11 @@ export function createKube(o: KubeOptions): Kube {
     // Read for each request, so a rotated token or CA is used at once.
     const [token, ca] = await Promise.all([readFile(o.tokenFile, "utf8"), o.caFile ? readFile(o.caFile) : undefined]);
     return new Promise((resolve, reject) => {
-      const headers = { authorization: `Bearer ${token.trim()}`, accept: "application/json", ...(body && { "content-type": "application/merge-patch+json", "content-length": Buffer.byteLength(body) }) };
+      const headers = {
+        authorization: `Bearer ${token.trim()}`,
+        accept: "application/json",
+        ...(body && { "content-type": "application/merge-patch+json", "content-length": Buffer.byteLength(body) }),
+      };
       const fail = (err: Error) => reject(err instanceof KubeError ? err : new KubeError(undefined, (err as NodeJS.ErrnoException).code ?? err.name));
       const req = (url.protocol === "https:" ? httpsRequest : httpRequest)(url, { method, headers, signal: AbortSignal.timeout(TIMEOUT_MS), ...(ca && { ca }) }, (res) => {
         const chunks: Buffer[] = [];

@@ -52,7 +52,18 @@ describe("a diff", () => {
 });
 
 describe("findings", () => {
-  const old: StoredFinding = { id: "1", path: "app.py", line: 3, header: "Division by zero", content: "", code: "result = total / 0", sha: "a".repeat(40), confidence: 9, state: "posted", verdict: null };
+  const old: StoredFinding = {
+    id: "1",
+    path: "app.py",
+    line: 3,
+    header: "Division by zero",
+    content: "",
+    code: "result = total / 0",
+    sha: "a".repeat(40),
+    confidence: 9,
+    state: "posted",
+    verdict: null,
+  };
   it("are one opinion by their code and header, or by header once the lines are gone", () => {
     expect(sameOpinion({ path: "app.py", header: "division by zero", line: 8, code: "  result = total / 0" }, old)).toBe("repeat");
     expect(sameOpinion({ path: "app.py", header: "Crash", line: 3, code: "result = total / 0" }, old)).toBe("covered");
@@ -92,7 +103,14 @@ describe("findings", () => {
 });
 
 it("reads a rating only when it is all the line says", () => {
-  for (const [text, want] of [["@moose useful", "useful"], ["@moose: false positive.", "false_positive"], ["@moose 误报", "false_positive"], ["@moose 有用！", "useful"], ["@moose useful for what?", "question"], ["@moose review", "review"]] as const) {
+  for (const [text, want] of [
+    ["@moose useful", "useful"],
+    ["@moose: false positive.", "false_positive"],
+    ["@moose 误报", "false_positive"],
+    ["@moose 有用！", "useful"],
+    ["@moose useful for what?", "question"],
+    ["@moose review", "review"],
+  ] as const) {
     expect(parseMention(text, "moose"), text).toBe(want);
   }
 });
@@ -106,7 +124,14 @@ it("review is off by default, and on needs its parts", () => {
 
 it("review refuses a project whose host no review runner serves", () => {
   const issues = (runners: Record<string, { kinds: string[]; hosts?: string[] }>) =>
-    reviewIssues({ review: reviewSchema.parse({ mode: "auto", projects: ["a/lab", "a/hub"] }), database: {}, gitlab: { projects: ["a/lab"] }, github: { repos: ["a/hub"] }, jobQueue: { runners }, jira: {} }).map((i) => i.message);
+    reviewIssues({
+      review: reviewSchema.parse({ mode: "auto", projects: ["a/lab", "a/hub"] }),
+      database: {},
+      gitlab: { projects: ["a/lab"] },
+      github: { repos: ["a/hub"] },
+      jobQueue: { runners },
+      jira: {},
+    }).map((i) => i.message);
   const review = (...hosts: string[]) => ({ kinds: ["review"], hosts });
   expect(issues({ r: review("github") })).toEqual(["a/lab is on gitlab, which no jobQueue runner of kind review serves (hosts)"]);
   // A code runner does not count.
@@ -153,7 +178,10 @@ it("posts a diff comment, and keeps one summary comment up to date", async () =>
 it("hands each finished job to the handler of its kind", async () => {
   const seen: string[] = [];
   const written: string[] = [];
-  const handler = (name: string, backoffMs: number[]) => ({ backoffMs, run: async (b: { events: { payload: unknown }[] }) => async () => void written.push(`${name}:${(b.events[0]!.payload as { jobId: string }).jobId}`) });
+  const handler = (name: string, backoffMs: number[]) => ({
+    backoffMs,
+    run: async (b: { events: { payload: unknown }[] }) => async () => void written.push(`${name}:${(b.events[0]!.payload as { jobId: string }).jobId}`),
+  });
   const done = (byKind: object) =>
     jobDoneHandler({
       db: { transaction: async (fn) => fn({} as never) },
@@ -194,8 +222,17 @@ describe("the review runner", () => {
        fs.writeFileSync(out, JSON.stringify({ schema_version: "1.0", status: ${JSON.stringify(status)}, argv: process.argv.slice(2), env: process.env, context: fs.readFileSync(process.env.PR_AGENT_ARTIFACT_PATH, "utf8") }));`,
     );
     chmodSync(engine, 0o700);
-    const config = reviewHostSchema.parse({ moose: { url: "https://relay.example.com" }, gitlab: { url: "https://gitlab.example.com/" }, projects: ["group/app"], engine: { command: [process.execPath, engine] } });
-    return reviewHost({ config, env: { PATH: process.env.PATH, MOOSE_RUNNER_KEY: "key", GITLAB__URL: "https://elsewhere.example.com", PR_AGENT_ARTIFACT_PATH: "/etc/passwd" }, log: { info: () => {}, warn: () => {} } });
+    const config = reviewHostSchema.parse({
+      moose: { url: "https://relay.example.com" },
+      gitlab: { url: "https://gitlab.example.com/" },
+      projects: ["group/app"],
+      engine: { command: [process.execPath, engine] },
+    });
+    return reviewHost({
+      config,
+      env: { PATH: process.env.PATH, MOOSE_RUNNER_KEY: "key", GITLAB__URL: "https://elsewhere.example.com", PR_AGENT_ARTIFACT_PATH: "/etc/passwd" },
+      log: { info: () => {}, warn: () => {} },
+    });
   }
 
   it("runs the engine on the commit, with its own secrets kept from it", async () => {

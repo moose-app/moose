@@ -50,7 +50,9 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
   });
   beforeEach(async () => {
     lines = [];
-    await sql("TRUNCATE fake_slack, inbox_events, timers, agent_subjects, wrong_answers, session_entries, session_leases, session_erasures, actions, action_audit, reply_outbox, agents, agent_runs, runs, sessions, alert_incidents, alert_incident_members, triage_firings, triage_threads CASCADE");
+    await sql(
+      "TRUNCATE fake_slack, inbox_events, timers, agent_subjects, wrong_answers, session_entries, session_leases, session_erasures, actions, action_audit, reply_outbox, agents, agent_runs, runs, sessions, alert_incidents, alert_incident_members, triage_firings, triage_threads CASCADE",
+    );
   });
   afterEach(async () => void (await Promise.all(pods.splice(0).map((p) => p.stop()))));
   afterAll(() => sql(`DROP DATABASE ${name} WITH (FORCE)`, [], admin!));
@@ -64,8 +66,27 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
   const verdicts = (...of: string[]): Partial<PodOptions> => ({ says: (i) => ({ verdict: (isFull(i) && of.length > 1 ? of.shift() : of[0]) as "real" }) });
   const alert = (p: ReturnType<typeof pod>, ts = TS, channel = "C1", over: object = {}) =>
     p.send(`Ev-${channel}-${ts}`, {
-      type: "message_metadata_posted", channel_id: channel, message_ts: ts, user_id: "UO2",
-      metadata: { event_type: "o2_alert", event_payload: { v: 1, org: "default", alert_id: "a1", alert_name: "X", group_key: "g", group_labels: { host: "h1" }, firing_started_at: 1796549774980630, status: "firing", priority: 3, refire_count: 0, base_url: BASE, ...over } },
+      type: "message_metadata_posted",
+      channel_id: channel,
+      message_ts: ts,
+      user_id: "UO2",
+      metadata: {
+        event_type: "o2_alert",
+        event_payload: {
+          v: 1,
+          org: "default",
+          alert_id: "a1",
+          alert_name: "X",
+          group_key: "g",
+          group_labels: { host: "h1" },
+          firing_started_at: 1796549774980630,
+          status: "firing",
+          priority: 3,
+          refire_count: 0,
+          base_url: BASE,
+          ...over,
+        },
+      },
     });
   const idle = async () => {
     const open = async () => (await sql("SELECT 1 FROM inbox_events WHERE state IN ('queued', 'claimed')")).length;
@@ -85,8 +106,16 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
     await Promise.all(of.map((p) => fireDueTimers({ db: p.db, timers: new PgTimers(), handlers: { [AGENT_TIMER]: p.deliveries.delayed }, log })));
     await idle();
   };
-  const given = (...of: ReturnType<typeof pod>[]) => of.flatMap((p) => p.inputs).filter((i) => i.source === "event").map((i) => i.event as Record<string, any>);
-  const outcomes = (p: ReturnType<typeof pod>) => p.deliveries.render().slice(2).map((l) => /agent="([\w-]+)".*outcome="(\w+)"/.exec(l)!.slice(1).join(" "));
+  const given = (...of: ReturnType<typeof pod>[]) =>
+    of
+      .flatMap((p) => p.inputs)
+      .filter((i) => i.source === "event")
+      .map((i) => i.event as Record<string, any>);
+  const outcomes = (p: ReturnType<typeof pod>) =>
+    p.deliveries
+      .render()
+      .slice(2)
+      .map((l) => /agent="([\w-]+)".*outcome="(\w+)"/.exec(l)!.slice(1).join(" "));
   const answers = async () => (await sql("SELECT channel || '/' || thread_ts AS at FROM fake_slack WHERE text LIKE 'answer to An event%'")).map((r) => r.at);
   const stored = async () => JSON.stringify([await sql("SELECT * FROM inbox_events WHERE source = 'agent'"), await sql("SELECT * FROM agent_subjects"), await sql("SELECT * FROM timers")]);
 
@@ -100,12 +129,21 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       expect(given(a, b)).toEqual([]);
       await fire(a, b);
       await fire(a, b);
-      expect(given(a, b)).toEqual([{
-        id: expect.stringMatching(/^run\.completed:triage:run\d+$/), name: "run.completed", at: expect.any(String), channel: "C1", thread: TS,
-        agent: "triage", run: expect.stringMatching(/^run\d+$/), state: "done", complete: true,
-        output: expect.objectContaining({ verdict: "false_positive", summary: "summary from full" }),
-        alert: { identity: "o2", org: "default", name: "X", priority: 3, id: "a1", group: "g", labels: { host: "h1" }, firingStartedAt: "2026-12-06T09:36:14.980Z", url: BASE, primary: true },
-      }]);
+      expect(given(a, b)).toEqual([
+        {
+          id: expect.stringMatching(/^run\.completed:triage:run\d+$/),
+          name: "run.completed",
+          at: expect.any(String),
+          channel: "C1",
+          thread: TS,
+          agent: "triage",
+          run: expect.stringMatching(/^run\d+$/),
+          state: "done",
+          complete: true,
+          output: expect.objectContaining({ verdict: "false_positive", summary: "summary from full" }),
+          alert: { identity: "o2", org: "default", name: "X", priority: 3, id: "a1", group: "g", labels: { host: "h1" }, firingStartedAt: "2026-12-06T09:36:14.980Z", url: BASE, primary: true },
+        },
+      ]);
       expect(await answers()).toEqual([`C1/${TS}`]);
       const flows = await sql("SELECT DISTINCT flow_id FROM (SELECT flow_id FROM inbox_events UNION ALL SELECT flow_id FROM timers UNION ALL SELECT flow_id FROM runs) f");
       expect(flows).toEqual([{ flow_id: (await sql("SELECT id FROM inbox_events WHERE kind = 'triage.alert'"))[0]!.id }]);
@@ -119,7 +157,10 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       expect(await stored()).toBe("[[],[],[]]");
     });
 
-    it.each([["contradicts", "real", 0], ["confirms", "false_positive", 1]])("whose incident's update %s it: %s", async (_, verdict, runs) => {
+    it.each([
+      ["contradicts", "real", 0],
+      ["confirms", "false_positive", 1],
+    ])("whose incident's update %s it: %s", async (_, verdict, runs) => {
       const p = start({ agents: LATER, grouping: true, ...verdicts("false_positive", verdict) });
       await alert(p);
       await idle();
@@ -157,7 +198,10 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       expect(await stored()).toBe(before);
     });
 
-    it.each([["an alert", null], ["a person", "U7"]])("is %s's to stop, as what led to it, while it waits and while it runs", async (_, by) => {
+    it.each([
+      ["an alert", null],
+      ["a person", "U7"],
+    ])("is %s's to stop, as what led to it, while it waits and while it runs", async (_, by) => {
       const now = { later: agent({ where: FALSE, channels: ["C1"] }, { reply: "thread" }) };
       // The Pod has not loaded the agent's pack: the delivery waits.
       const p = start({ agents: now, grouping: true, remembers: true, loaded: [], ...(by ? verdicts("real", "false_positive") : verdicts("false_positive")) });
@@ -208,7 +252,8 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       const finish = p.sessionLog.finish.bind(p.sessionLog);
       p.sessionLog.finish = async (...a) => {
         const r = await finish(...a);
-        if (a[0]?.spec.route === "later") await sql("INSERT INTO run_stops (flow_id, event, session_id, stopped_by) SELECT flow_id, 'c', gen_random_uuid(), 'slack:U7' FROM runs WHERE route = 'later'");
+        if (a[0]?.spec.route === "later")
+          await sql("INSERT INTO run_stops (flow_id, event, session_id, stopped_by) SELECT flow_id, 'c', gen_random_uuid(), 'slack:U7' FROM runs WHERE route = 'later'");
         return r;
       };
       await alert(p);
@@ -263,8 +308,23 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
         },
       });
       const accept = acceptTicket(p.deliveries, [{ baseUrl: BASE, orgs: { default: "o2" } }]);
-      const type = createTicketType({ agents: { filing: ticket }, accept: async (tx: Tx, params: TicketParams) => (gone ? "the conclusion it rests on no longer holds" : accept(tx, params)) } as never);
-      service = new ActionService({ cfg: actionsSchema.parse({}), db: p.db, controls: new PgWriteControls([]), exemptions: undefined as never, catalog: undefined as never, cards: { post: async () => "1.0", update: async () => {}, notice: async () => {} }, groupMembers: async () => [], auditors: [], log, types: [type as ActionType], routes: { filing: { actions: { create_ticket: settings } } } });
+      const type = createTicketType({
+        agents: { filing: ticket },
+        accept: async (tx: Tx, params: TicketParams) => (gone ? "the conclusion it rests on no longer holds" : accept(tx, params)),
+      } as never);
+      service = new ActionService({
+        cfg: actionsSchema.parse({}),
+        db: p.db,
+        controls: new PgWriteControls([]),
+        exemptions: undefined as never,
+        catalog: undefined as never,
+        cards: { post: async () => "1.0", update: async () => {}, notice: async () => {} },
+        groupMembers: async () => [],
+        auditors: [],
+        log,
+        types: [type as ActionType],
+        routes: { filing: { actions: { create_ticket: settings } } },
+      });
       await alert(p);
       await idle();
       expect(results).toEqual([expect.stringContaining("no longer holds")]);
@@ -308,7 +368,11 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       expect(given(p)).toHaveLength(["up", "normal"].includes(rating) ? 1 : 0);
     });
 
-    it.each([["during", ["C9", "C1"]], ["after", ["C9", "C1"]], ["after", ["C1", "C9"]]])("replies in the listed channel when the other gets its post %s the triage", async (when, [first, second]) => {
+    it.each([
+      ["during", ["C9", "C1"]],
+      ["after", ["C9", "C1"]],
+      ["after", ["C1", "C9"]],
+    ])("replies in the listed channel when the other gets its post %s the triage", async (when, [first, second]) => {
       let go!: () => void;
       const held = new Promise<void>((r) => (go = r));
       const p = start({ agents: LATER, triageChannels: ["C1", "C9"], ...(when === "during" && { during: (i) => (isFull(i) ? held : Promise.resolve()) }), ...verdicts("false_positive") });
@@ -390,7 +454,22 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
     it("says that it is not complete when a cluster went unread, and hides secrets", async () => {
       const p = start({ agents: { any: agent({}) }, says: () => ({ cause: `token ghp_${"a1B2".repeat(9)}` }) });
       const { agentEvents } = await import("../src/triage/agent-events.js");
-      const event = { identity: "o2", channel: "C1", ts: TS, org: "default", alertId: "a", alertName: "N", groupKey: "g", groupLabels: {}, firingStartedAt: 1796549774980630, status: "firing", priority: null, refireCount: 0, baseUrl: BASE, edited: false } as const;
+      const event = {
+        identity: "o2",
+        channel: "C1",
+        ts: TS,
+        org: "default",
+        alertId: "a",
+        alertName: "N",
+        groupKey: "g",
+        groupLabels: {},
+        firingStartedAt: 1796549774980630,
+        status: "firing",
+        priority: null,
+        refireCount: 0,
+        baseUrl: BASE,
+        edited: false,
+      } as const;
       const out = { verdict: "real", cause: `ghp_${"a1B2".repeat(9)}` } as never;
       await agentEvents(p.deliveries).concluded({ event, record: "r", out, unread: true, run: { id: "x", state: "budget_exhausted", endedAt: 1 } });
       // What an older version kept names no run.
@@ -413,7 +492,19 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
     it.each([true, false])("follows a route's answer (session log: %s)", async (logged) => {
       const p = start({ agents: AFTER, logged });
       await ask(p);
-      expect(given(p)).toEqual([{ id: `run.completed:slack:Ev${TS}:answer`, name: "run.completed", at: expect.any(String), channel: "C1", thread: TS, agent: "kb", run: "run1", state: "done", event: { name: "slack.mention", id: `slack:Ev${TS}` } }]);
+      expect(given(p)).toEqual([
+        {
+          id: `run.completed:slack:Ev${TS}:answer`,
+          name: "run.completed",
+          at: expect.any(String),
+          channel: "C1",
+          thread: TS,
+          agent: "kb",
+          run: "run1",
+          state: "done",
+          event: { name: "slack.mention", id: `slack:Ev${TS}` },
+        },
+      ]);
       expect(await stored()).not.toContain("answer to");
       const flows = await sql("SELECT DISTINCT flow_id FROM inbox_events");
       expect(flows).toHaveLength(1);
@@ -469,11 +560,20 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
     });
 
     it("goes from agent to agent in one flow, to depth 3, and to none that the chain has passed", async () => {
-      const chain = { a: { ...agent({}), on: [{ event: "alert.posted" }, { event: "run.completed", where: { agent: "b" } }] }, b: agent({ where: { agent: "a", "alert.org": "default" } }), c: agent({ where: { agent: "b" } }), d: agent({ where: { agent: "c" } }), all: agent({}) };
+      const chain = {
+        a: { ...agent({}), on: [{ event: "alert.posted" }, { event: "run.completed", where: { agent: "b" } }] },
+        b: agent({ where: { agent: "a", "alert.org": "default" } }),
+        c: agent({ where: { agent: "b" } }),
+        d: agent({ where: { agent: "c" } }),
+        all: agent({}),
+      };
       const p = start({ agents: chain, noTriage: true, subscribed: 4 });
       await alert(p, TS, "C2");
       await idle();
-      const ran = p.inputs.filter((i) => i.source === "event").map((i) => `${i.userLabel} after ${(i.event as { agent?: string }).agent ?? "the alert"}`).sort();
+      const ran = p.inputs
+        .filter((i) => i.source === "event")
+        .map((i) => `${i.userLabel} after ${(i.event as { agent?: string }).agent ?? "the alert"}`)
+        .sort();
       expect(ran).toEqual(["a after the alert", "all after a", "all after b", "b after a", "c after b"]);
       const b = given(p).find((e) => e.agent === "a")!;
       expect(b).toMatchObject({ event: { name: "alert.posted", id: `alert.posted:C2:${TS}` }, alert: { name: "X" } });
@@ -491,7 +591,14 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
 
     it.each([true, false])("sends none for a run that was contradicted meanwhile (session log: %s)", async (logged) => {
       const agents = { one: agent({ where: FALSE }), two: agent({ where: { agent: "one" } }) };
-      const p = start({ agents, logged, during: async (i) => { if (i.userLabel === "one") await p.deliveries.ratedWrong((await sql("SELECT given->'event'->'about'->>'answer' AS a FROM agent_subjects"))[0]!.a); }, ...verdicts("false_positive") });
+      const p = start({
+        agents,
+        logged,
+        during: async (i) => {
+          if (i.userLabel === "one") await p.deliveries.ratedWrong((await sql("SELECT given->'event'->'about'->>'answer' AS a FROM agent_subjects"))[0]!.a);
+        },
+        ...verdicts("false_positive"),
+      });
       await alert(p);
       await idle();
       expect(p.inputs.filter((i) => i.source === "event").map((i) => i.userLabel)).toEqual(["one"]);
@@ -547,7 +654,15 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
 
     it("stops trying when the Pod stops", async () => {
       let asked = 0;
-      const p = start({ agents: AFTER, direct: true, sendRetryMs: Array(20).fill(300), channelKind: async () => { asked++; throw new Error("away"); } });
+      const p = start({
+        agents: AFTER,
+        direct: true,
+        sendRetryMs: Array(20).fill(300),
+        channelKind: async () => {
+          asked++;
+          throw new Error("away");
+        },
+      });
       const handled = p.mention("Ev1", TS, "ask about it");
       await expect.poll(() => asked).toBeGreaterThan(1);
       p.deliveries.unfinished();
@@ -568,7 +683,10 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       let back = false;
       let know: ((kind: "public") => void)[] = [];
       beforeEach(() => void ((back = false), (know = [])));
-      const away = { sendRetryMs: Array(200).fill(100), channelKind: () => back ? Promise.resolve("public" as const) : how === "fails" ? Promise.reject(new Error("away")) : new Promise<"public">((r) => void know.push(r)) };
+      const away = {
+        sendRetryMs: Array(200).fill(100),
+        channelKind: () => (back ? Promise.resolve("public" as const) : how === "fails" ? Promise.reject(new Error("away")) : new Promise<"public">((r) => void know.push(r))),
+      };
       const comesBack = () => void ((back = true), know.forEach((r) => r("public")));
 
       it.each([true, false])("answers a thread's next question soon, and sends the event once Slack is back (session log: %s)", async (logged) => {
@@ -578,7 +696,15 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
         await expect.poll(answered, { timeout: 9_000 }).toBe(2);
         expect(await stored()).toBe("[[],[],[]]");
         comesBack();
-        await expect.poll(() => given(p).map((e) => e.event.id).sort(), { timeout: 10_000 }).toEqual(["slack:Ev1", "slack:Ev2"]);
+        await expect
+          .poll(
+            () =>
+              given(p)
+                .map((e) => e.event.id)
+                .sort(),
+            { timeout: 10_000 },
+          )
+          .toEqual(["slack:Ev1", "slack:Ev2"]);
         // Each in the flow of what was asked, whose own event ended long before.
         const flows = async (source: string, id: string) => (await sql(`SELECT ${id} AS id FROM inbox_events WHERE source = $1 ORDER BY 1`, [source])).map((r) => r.id);
         expect(await flows("agent", "flow_id")).toEqual(await flows("slack", "id"));
@@ -586,7 +712,13 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
 
       it("frees an agent's slot", async () => {
         // With private channels too an alert's own event needs no lookup, so the run starts.
-        const p = start({ agents: { one: { ...agent({}), on: [{ event: "alert.posted" }] }, two: agent({ where: { agent: "one" } }) }, noTriage: true, subscribed: 1, allowPrivateChannels: true, ...away });
+        const p = start({
+          agents: { one: { ...agent({}), on: [{ event: "alert.posted" }] }, two: agent({ where: { agent: "one" } }) },
+          noTriage: true,
+          subscribed: 1,
+          allowPrivateChannels: true,
+          ...away,
+        });
         await alert(p, TS, "C2");
         await alert(p, TS2, "C2");
         await expect.poll(() => p.inputs.length, { timeout: 9_000 }).toBe(2);
@@ -598,7 +730,13 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
 
     it("waits for Slack to say what the channel is, and sends it then", async () => {
       let asked = 0;
-      const p = start({ agents: AFTER, channelKind: async () => { if (++asked < 4) throw new Error("slow"); return "public"; } });
+      const p = start({
+        agents: AFTER,
+        channelKind: async () => {
+          if (++asked < 4) throw new Error("slow");
+          return "public";
+        },
+      });
       await ask(p);
       expect(given(p)).toHaveLength(1);
     });

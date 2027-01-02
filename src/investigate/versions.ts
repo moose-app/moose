@@ -62,7 +62,10 @@ export async function ranVersions(
   const [firsts, lasts] = await Promise.all([ask("min"), ask("max")]);
 
   const timeOf = (s: Series): number => Math.round(Number(s.values.at(-1)?.[1]) * 1000);
-  for (const [edge, { series }] of [["from", firsts], ["to", lasts]] as const) {
+  for (const [edge, { series }] of [
+    ["from", firsts],
+    ["to", lasts],
+  ] as const) {
     for (const s of series) {
       const at = timeOf(s);
       const split = splitImage(s.metric[image] ?? "");

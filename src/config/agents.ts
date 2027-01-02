@@ -17,7 +17,12 @@ const subscriptionSchema = z.strictObject({
   where: noProto.pipe(z.record(z.string(), z.union([z.string(), z.number(), z.boolean()], { error: "a field is compared with one text, number or boolean" }))).prefault({}),
   // Absent: every channel the bot may read. Empty would read as "none" or as "all", so it is refused.
   channels: z.array(z.string().min(1)).min(1).optional(),
-  delayMinutes: z.number().int().min(MIN_TIMER_MS / 60_000, delay).max(MAX_TIMER_MS / 60_000, delay).optional(),
+  delayMinutes: z
+    .number()
+    .int()
+    .min(MIN_TIMER_MS / 60_000, delay)
+    .max(MAX_TIMER_MS / 60_000, delay)
+    .optional(),
 });
 
 const agentSchema = z.strictObject({
@@ -73,7 +78,10 @@ export function agentsIssues(
   const unheard = (name: string, agent: string): string | undefined => {
     const peer = Object.hasOwn(cfg.a2a.agents, agent) ? cfg.a2a.agents[agent] : undefined;
     if (peer && dmsOnly(peer)) return `"${agent}" is another team's agent that is open only in DMs (a2a.agents): runs in DMs send no run.completed`;
-    if (peer) return peer.mode.includes("delegate") && peer.entries.includes("slack") ? undefined : `"${agent}" is another team's agent that runs only ask (a2a.agents): only one in mode delegate, with the entry slack, has runs of its own`;
+    if (peer)
+      return peer.mode.includes("delegate") && peer.entries.includes("slack")
+        ? undefined
+        : `"${agent}" is another team's agent that runs only ask (a2a.agents): only one in mode delegate, with the entry slack, has runs of its own`;
     if (!known.has(agent) && routeNames.has(agent)) return `"${agent}" is a built-in route, which sends no run.completed`;
     // It may be an extension's, which are known once those are set up (src/agents/outputs.ts).
     if (!known.has(agent)) return Object.keys(cfg.extensions).length ? undefined : `no agent "${agent}"`;
@@ -82,7 +90,8 @@ export function agentsIssues(
     const route = Object.hasOwn(cfg.routes, agent) ? cfg.routes[agent] : undefined;
     const asAsker = route?.mcp.some((m) => cfg.mcp.servers.some((s) => s.name === m && s.auth === "requester"));
     const dmOnly = route && dmsOnly(route);
-    if (route?.ephemeral || asAsker || dmOnly) return `route "${agent}" answers for its asker alone (${asAsker ? 'a server with auth "requester"' : dmOnly ? "open only in DMs" : "ephemeral"}): private runs and those in DMs send no run.completed`;
+    if (route?.ephemeral || asAsker || dmOnly)
+      return `route "${agent}" answers for its asker alone (${asAsker ? 'a server with auth "requester"' : dmOnly ? "open only in DMs" : "ephemeral"}): private runs and those in DMs send no run.completed`;
     return undefined;
   };
   for (const [name, a] of agents) {
@@ -113,7 +122,8 @@ export function agentsIssues(
       for (const [field, value] of Object.entries(o.where)) {
         const why = fieldIssue(o.event, field, value) ?? (field === "agent" ? unheard(name, String(value)) : undefined);
         if (why) add(["on", i, "where", field], why);
-        else if ((field === "complete" || field === "alert.primary") && Object.hasOwn(o.where, "agent") && o.where.agent !== "triage") add(["on", i, "where", field], "only triage's run.completed has it");
+        else if ((field === "complete" || field === "alert.primary") && Object.hasOwn(o.where, "agent") && o.where.agent !== "triage")
+          add(["on", i, "where", field], "only triage's run.completed has it");
         else if (isOutputField(o.event, field) && !Object.hasOwn(o.where, "agent")) add(["on", i, "where", field], "needs `agent` beside it: each agent has an output of its own");
       }
       const first = a.on.slice(0, i).findIndex((x) => x.delayMinutes !== o.delayMinutes && canBothMatch(x, o));

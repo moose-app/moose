@@ -55,10 +55,7 @@ describe("port server drain", () => {
     const { body, socket } = await first;
     expect(body).toBe("data: start\n\ndata: done\n\n");
     // Wait for the server's FIN, so the second request does not race it onto the old socket.
-    const closed = await Promise.race([
-      new Promise<boolean>((r) => socket.once("close", () => r(true))),
-      new Promise<boolean>((r) => setTimeout(() => r(false), 1000)),
-    ]);
+    const closed = await Promise.race([new Promise<boolean>((r) => socket.once("close", () => r(true))), new Promise<boolean>((r) => setTimeout(() => r(false), 1000))]);
     expect(closed).toBe(true);
 
     const second = await get(agent, url);

@@ -64,10 +64,7 @@ export class ReportingExporter implements SpanExporter {
         this.droppedSpans += spans.length;
         if (this.now() - this.lastLogAt >= this.intervalMs) {
           this.lastLogAt = this.now();
-          this.log.warn(
-            { err: result.error, failedBatches: this.failedBatches, droppedSpans: this.droppedSpans },
-            "trace export failed; spans dropped",
-          );
+          this.log.warn({ err: result.error, failedBatches: this.failedBatches, droppedSpans: this.droppedSpans }, "trace export failed; spans dropped");
         }
       }
       // Reported above. Passing the failure on would make the SDK log it again through diag, once per batch.

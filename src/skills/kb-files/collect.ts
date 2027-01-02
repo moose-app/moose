@@ -183,11 +183,7 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 export function describeCollected(r: CollectResult): string[] {
   const lines: string[] = [];
   for (const f of r.indexed) {
-    const notes = [
-      `${f.sections} section${f.sections === 1 ? "" : "s"}`,
-      f.truncated ? "truncated (very large)" : "",
-      f.redactions ? `${f.redactions} secret(s) redacted` : "",
-    ].filter(Boolean);
+    const notes = [`${f.sections} section${f.sections === 1 ? "" : "s"}`, f.truncated ? "truncated (very large)" : "", f.redactions ? `${f.redactions} secret(s) redacted` : ""].filter(Boolean);
     lines.push(`• ${esc(f.name)}: ${notes.join(", ")}${f.description ? `\n    _${esc(clip(f.description, 220))}_` : ""}`);
   }
   for (const s of r.skipped) lines.push(`• ${esc(s.name)}: skipped, ${esc(s.reason)}`);

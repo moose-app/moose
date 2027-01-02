@@ -130,10 +130,13 @@ export function createQueryQueue<Q, R>(o: QueryQueueOptions<Q, R>): { route: Rou
     } catch (err) {
       if (res.destroyed) return;
       const e =
-        err instanceof HttpError ? err
-        : err instanceof QueryStoreUnavailable ? new HttpError(503, "store_unavailable", err.message, 5)
-        : err instanceof DatabaseUnavailable ? new HttpError(503, "unavailable", "the database is unavailable; send again", 5)
-        : new HttpError(500, "internal_error", "internal error");
+        err instanceof HttpError
+          ? err
+          : err instanceof QueryStoreUnavailable
+            ? new HttpError(503, "store_unavailable", err.message, 5)
+            : err instanceof DatabaseUnavailable
+              ? new HttpError(503, "unavailable", "the database is unavailable; send again", 5)
+              : new HttpError(500, "internal_error", "internal error");
       if (e.status === 500) o.log.error({ err, [o.who]: name }, `${o.who} queue request failed`);
       else if (name && e.status < 500 && e.status !== 404) o.log.warn({ [o.who]: name, code: e.code, error: e.message }, `${o.who} queue request refused`);
       if (e.retryAfterSec !== undefined) res.setHeader("retry-after", String(e.retryAfterSec));

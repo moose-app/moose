@@ -10,17 +10,7 @@ import { loadConfig } from "../src/config/index.js";
 import { checkExec } from "../src/guardrails/sandbox.js";
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
 import type { RunContext } from "../src/runs/types.js";
-import {
-  createSkillExecutor,
-  DisabledSandbox,
-  EXEC_TOOL,
-  LocalSandbox,
-  SandboxError,
-  SkillExecutor,
-  skillExecTool,
-  commandLost,
-  type Sandbox,
-} from "../src/sandbox/index.js";
+import { createSkillExecutor, DisabledSandbox, EXEC_TOOL, LocalSandbox, SandboxError, SkillExecutor, skillExecTool, commandLost, type Sandbox } from "../src/sandbox/index.js";
 import { Slots } from "../src/sandbox/slots.js";
 import { SkillPackIndex, type SandboxSpec, type SkillPack } from "../src/skillpacks/index.js";
 import { callTool, say, scripted, transcriptText } from "./fake-stream.js";
@@ -192,7 +182,17 @@ describe("SkillExecutor", () => {
     const ex = new SkillExecutor({ sandbox: backend, index: new SkillPackIndex(new Map([["runner", pack("runner", spec)]])), log: memLog().log });
     const ran: unknown[] = [];
     const record = (id: string, c: unknown) => void ran.push([id, c]);
-    backend.exec = async (e: { id: string }) => ({ id: e.id, exitCode: 0, signal: null, timedOut: false, durationMs: 1, stdout: `token ${canary}\n`, stderr: "", truncated: { stdout: false, stderr: false }, egress: [] });
+    backend.exec = async (e: { id: string }) => ({
+      id: e.id,
+      exitCode: 0,
+      signal: null,
+      timedOut: false,
+      durationMs: 1,
+      stdout: `token ${canary}\n`,
+      stderr: "",
+      truncated: { stdout: false, stderr: false },
+      egress: [],
+    });
     await skillExecTool(ex, ["runner"], 100, undefined, record)!.execute("c1", { pack: "runner", argv: ["example-cli", canary] });
     commandLost("c2", { pack: "runner", argv: ["example-cli", canary] }, record);
     expect(ran).toHaveLength(2);
@@ -206,7 +206,19 @@ describe("SkillExecutor", () => {
     const ex = new SkillExecutor({ sandbox: backend, index: digests, log: memLog().log });
     const ran: unknown[] = [];
     const tool = skillExecTool(ex, ["runner"], 100, undefined, (id, c) => ran.push([id, c]))!;
-    const result = (over: object) => (backend.exec = async (e: { id: string }) => ({ id: e.id, exitCode: 0, signal: null, timedOut: false, durationMs: 1, stdout: "a\npassed\n", stderr: "", truncated: { stdout: false, stderr: false }, egress: [], ...over }));
+    const result = (over: object) =>
+      (backend.exec = async (e: { id: string }) => ({
+        id: e.id,
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        durationMs: 1,
+        stdout: "a\npassed\n",
+        stderr: "",
+        truncated: { stdout: false, stderr: false },
+        egress: [],
+        ...over,
+      }));
     const run = (id: string) => tool.execute(id, { pack: "runner", argv: ["example-cli", "check"] });
     result({});
     await run("c1");
@@ -253,9 +265,7 @@ describe("LocalSandbox (executor over a unix socket)", () => {
     const ex = new SkillExecutor({ sandbox: new LocalSandbox({ socketPath: f.socketPath }), index, log });
     const r = await ex.exec({ id: "run 1/call#2", pack: "runner", argv: ["example-cli", "items", "list"], stdin: "secret-input" });
     expect(r.exitCode).toBe(0);
-    expect(f.bodies).toEqual([
-      { method: "POST", url: "/v1/exec", body: { id: "run_1/call_2", argv: ["example-cli", "items", "list"], stdin: "secret-input", constraints: spec } },
-    ]);
+    expect(f.bodies).toEqual([{ method: "POST", url: "/v1/exec", body: { id: "run_1/call_2", argv: ["example-cli", "items", "list"], stdin: "secret-input", constraints: spec } }]);
     expect(lines).toHaveLength(1);
     expect(lines[0]!.obj).toMatchObject({
       audit: "sandbox_exec",
@@ -422,10 +432,13 @@ async function slowExecutor(delayMs: number, answer: (body: unknown, n: number) 
       stats.inFlight++;
       stats.maxInFlight = Math.max(stats.maxInFlight, stats.inFlight);
       timers.push(
-        setTimeout(() => {
-          stats.inFlight--;
-          res.writeHead(a.status, { "content-type": "application/json" }).end(JSON.stringify(a.body));
-        }, a.status === 429 ? 0 : delayMs),
+        setTimeout(
+          () => {
+            stats.inFlight--;
+            res.writeHead(a.status, { "content-type": "application/json" }).end(JSON.stringify(a.body));
+          },
+          a.status === 429 ? 0 : delayMs,
+        ),
       );
     });
   });
@@ -707,8 +720,7 @@ mcp:
 routes:
   ask: { description: d, packs: [runner], mcp: [files], ephemeral: true }
 `;
-  const cfgFor = (yaml: string, extra: Record<string, string> = {}) =>
-    loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", ...extra }, () => yaml);
+  const cfgFor = (yaml: string, extra: Record<string, string> = {}) => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", ...extra }, () => yaml);
   const KEY = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString();
 
   it("refuses a pack whose sandbox.net reaches a requester server's host, even with the sandbox backend off", () => {
@@ -729,17 +741,9 @@ routes:
 
   it("refuses Kubernetes service aliases of a requester server's host in sandbox.net", () => {
     const withNet = (net: string[]) => new SkillPackIndex(new Map([["runner", pack("runner", { ...spec, net, credentials: [] })]]));
-    const exec = (url: string, net: string[]) =>
-      createSkillExecutor(cfgFor(requesterYaml(url), { MCP_REQUESTER_SIGNING_KEY: KEY }), withNet(net), memLog().log);
+    const exec = (url: string, net: string[]) => createSkillExecutor(cfgFor(requesterYaml(url), { MCP_REQUESTER_SIGNING_KEY: KEY }), withNet(net), memLog().log);
     const fqdn = "https://files.default.svc.cluster.local/mcp";
-    for (const alias of [
-      "files.default.svc.cluster.local",
-      "files.default.svc",
-      "files.default",
-      "files",
-      "files:8080",
-      "files.default.svc.cluster.local:443",
-    ]) {
+    for (const alias of ["files.default.svc.cluster.local", "files.default.svc", "files.default", "files", "files:8080", "files.default.svc.cluster.local:443"]) {
       expect(() => exec(fqdn, [alias]), alias).toThrow(/invalid sandbox\.net/);
     }
     // The short service forms also match a short server host, and a plain k8s host aliases to its name.

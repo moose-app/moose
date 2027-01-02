@@ -21,38 +21,84 @@ import { MemoryArtifactStore } from "../src/artifacts/index.js";
 // A triage whose cluster could not be read says so in its reply, by code, whatever the model wrote.
 
 const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", MOOSE_CONFIG: "f" };
-const cfg = loadConfig(env, () => `
+const cfg = loadConfig(
+  env,
+  () => `
 mcp: { servers: [{ name: o2, url: http://o2.test/mcp, allowTools: [SearchSQL] }] }
 o2Gateway: { enabled: true }
 skillPacks: { packs: [p] }
 agent: { entries: { triage: [p] } }
 triage: { enabled: true, channels: [C1], platforms: [{ baseUrl: https://o2.example.com/, orgs: { default: o2 } }], burst: { quietSec: 0 } }
 llm: { baseUrl: http://gw.test/v1, model: m }
-`);
+`,
+);
 const log = pino({ level: "silent" });
 const alert = parseAlertEvent({
   type: "message_metadata_posted",
   channel_id: "C1",
   message_ts: "1796549775.173209",
-  metadata: { event_type: "o2_alert", event_payload: { v: 1, org: "default", alert_id: "3N41mN98noPaX3Ie15ZkXSLujKB", alert_name: "PodRestarts", group_key: "cluster=a", group_labels: { cluster: "a" }, firing_started_at: 1796549774980630, status: "firing", priority: 3, refire_count: 0, base_url: "https://o2.example.com/" } },
+  metadata: {
+    event_type: "o2_alert",
+    event_payload: {
+      v: 1,
+      org: "default",
+      alert_id: "3N41mN98noPaX3Ie15ZkXSLujKB",
+      alert_name: "PodRestarts",
+      group_key: "cluster=a",
+      group_labels: { cluster: "a" },
+      firing_started_at: 1796549774980630,
+      status: "firing",
+      priority: 3,
+      refire_count: 0,
+      base_url: "https://o2.example.com/",
+    },
+  },
 })!;
-const out: TriageOutput = { verdict: "false_positive", confidence: "high", urgency: "no_action", state: "ok", summary: "All fine [E1]", problem: "p", cause: "c", impact: "i", actions: [], evidence: [{ id: "E1", label: "pods" }] };
+const out: TriageOutput = {
+  verdict: "false_positive",
+  confidence: "high",
+  urgency: "no_action",
+  state: "ok",
+  summary: "All fine [E1]",
+  problem: "p",
+  cause: "c",
+  impact: "i",
+  actions: [],
+  evidence: [{ id: "E1", label: "pods" }],
+};
 
-const readerCfg = loadConfig({ ...env, A_KEY: "a".repeat(40) }, () => `
+const readerCfg = loadConfig(
+  { ...env, A_KEY: "a".repeat(40) },
+  () => `
 clusterReaders: { clusters: { cluster-a: { keyFromEnv: A_KEY } } }
 llm: { baseUrl: http://gw.test/v1, model: m }
-`);
+`,
+);
 
 /** `noData(phase)`: whether that run's one k8s_read failed; undefined: the run made no call. */
 async function triage(noData?: (phase: string | undefined) => boolean | undefined, clusters?: Pick<ClusterReader, "offline">, queryOf: (phase: string | undefined) => string = () => "pods") {
   const shown: Rendered[] = [];
-  const slack = { reply: async () => "1.1", update: async (_c: string, _t: string, m: Rendered) => void shown.push(m), message: async (_c: string, ts: string) => ({ ts, text: "x" }), thread: async () => [], replies: async () => [], permalink: async () => undefined, notice: async () => {} } as unknown as TriageSlack;
+  const slack = {
+    reply: async () => "1.1",
+    update: async (_c: string, _t: string, m: Rendered) => void shown.push(m),
+    message: async (_c: string, ts: string) => ({ ts, text: "x" }),
+    thread: async () => [],
+    replies: async () => [],
+    permalink: async () => undefined,
+    notice: async () => {},
+  } as unknown as TriageSlack;
   const runs = {
     submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
       const isError = noData?.(input.phase);
       if (isError !== undefined) {
         input.annotateTool?.({ id: "k", name: K8S_TOOL, args: { cluster: "cluster-a", query: queryOf(input.phase) }, isError });
-        observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError, output: "…", data: { cluster: "cluster-a", query: { query: queryOf(input.phase), limit: 50 }, ...(isError && { noData: "unavailable" }) } });
+        observer.toolEnd?.({
+          id: "k",
+          name: K8S_TOOL,
+          isError,
+          output: "…",
+          data: { cluster: "cluster-a", query: { query: queryOf(input.phase), limit: 50 }, ...(isError && { noData: "unavailable" }) },
+        });
       }
       const result: RunResult = { id: "r", sessionId: "s", state: "done", answer: "", output: out, steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1 };
       return { ok: true, run: { id: "r", result: Promise.resolve(result) } as unknown as RunHandle };
@@ -81,19 +127,44 @@ describe("triage without cluster data", () => {
   });
 
   it("keeps a gap that the full run covered with another query only", async () => {
-    const { shown } = await triage((phase) => phase === "first_look", undefined, (phase) => (phase === "first_look" ? "logs" : "pods"));
+    const { shown } = await triage(
+      (phase) => phase === "first_look",
+      undefined,
+      (phase) => (phase === "first_look" ? "logs" : "pods"),
+    );
     expect(shown.at(-1)).toContain("Missing cluster data");
   });
 
   it("says it in the reply to a follow-up whose own read failed", async () => {
     const shown: Rendered[] = [];
     let posted: unknown;
-    const slack = { reply: async (_c: string, _t: string, _m: Rendered, metadata: unknown) => ((posted ??= metadata), "1.1"), update: async (_c: string, _t: string, m: Rendered) => void shown.push(m), message: async (_c: string, ts: string) => ({ ts, text: "x" }), thread: async () => [{ ts: alert.ts, text: "alert" }, { ts: "1.1", text: "triage", user: "UBOT", metadata: posted }], replies: async () => [], permalink: async () => undefined, notice: async () => {} } as unknown as TriageSlack;
+    const slack = {
+      reply: async (_c: string, _t: string, _m: Rendered, metadata: unknown) => ((posted ??= metadata), "1.1"),
+      update: async (_c: string, _t: string, m: Rendered) => void shown.push(m),
+      message: async (_c: string, ts: string) => ({ ts, text: "x" }),
+      thread: async () => [
+        { ts: alert.ts, text: "alert" },
+        { ts: "1.1", text: "triage", user: "UBOT", metadata: posted },
+      ],
+      replies: async () => [],
+      permalink: async () => undefined,
+      notice: async () => {},
+    } as unknown as TriageSlack;
     const runs = {
       submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
         const followup = input.phase === "followup";
         if (followup) observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError: true, output: "…", data: { cluster: "cluster-a", query: { query: "pods", limit: 50 }, noData: "timeout" } });
-        const result: RunResult = { id: "r", sessionId: "s", state: "done", answer: followup ? "Fine." : "", output: out, steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1 };
+        const result: RunResult = {
+          id: "r",
+          sessionId: "s",
+          state: "done",
+          answer: followup ? "Fine." : "",
+          output: out,
+          steps: 1,
+          toolCalls: 1,
+          usage: { inputTokens: 1, outputTokens: 1 },
+          durationMs: 1,
+        };
         return { ok: true, run: { id: "r", result: Promise.resolve(result) } as unknown as RunHandle };
       },
     };
@@ -196,7 +267,7 @@ describe("an alert naming a cluster whose reader is down", () => {
 describe("covering a gap", () => {
   const pods = { query: "pods", namespace: "payments", limit: 50 };
   const logs = { query: "logs", namespace: "payments", name: "api-0", previous: false, lines: 200 };
-  const unread = (...calls: [Record<string, unknown>, ("timeout" | "namespace_required" | "ok" | "truncated")][]) => {
+  const unread = (...calls: [Record<string, unknown>, "timeout" | "namespace_required" | "ok" | "truncated"][]) => {
     const l = new Ledger(() => undefined);
     calls.forEach(([query, outcome], i) =>
       l.record({ id: `${i}`, name: K8S_TOOL, output: "", data: { cluster: "cluster-a", query, ...(outcome === "truncated" ? { truncated: true } : outcome !== "ok" && { noData: outcome }) } }),
@@ -245,7 +316,18 @@ it("tells a follow-up what the triage could not read, and says so under its answ
   const shown: Rendered[] = [];
   const inputs: RunInput[] = [];
   let posted: unknown;
-  const slack = { reply: async (_c: string, _t: string, _m: Rendered, metadata: unknown) => ((posted ??= metadata), "1.1"), update: async (_c: string, _t: string, m: Rendered) => void shown.push(m), message: async (_c: string, ts: string) => ({ ts, text: "x" }), thread: async () => [{ ts: alert.ts, text: "alert" }, { ts: "1.1", text: "triage", user: "UBOT", metadata: posted }], replies: async () => [], permalink: async () => undefined, notice: async () => {} } as unknown as TriageSlack;
+  const slack = {
+    reply: async (_c: string, _t: string, _m: Rendered, metadata: unknown) => ((posted ??= metadata), "1.1"),
+    update: async (_c: string, _t: string, m: Rendered) => void shown.push(m),
+    message: async (_c: string, ts: string) => ({ ts, text: "x" }),
+    thread: async () => [
+      { ts: alert.ts, text: "alert" },
+      { ts: "1.1", text: "triage", user: "UBOT", metadata: posted },
+    ],
+    replies: async () => [],
+    permalink: async () => undefined,
+    notice: async () => {},
+  } as unknown as TriageSlack;
   const query = { query: "pods", namespace: "payments", limit: 50 };
   let followUpReads = false;
   const runs = {
@@ -253,7 +335,17 @@ it("tells a follow-up what the triage could not read, and says so under its answ
       inputs.push(input);
       const followup = input.phase === "followup";
       if (!followup || followUpReads) observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError: !followup, output: "…", data: { cluster: "cluster-a", query, ...(!followup && { noData: "timeout" }) } });
-      const result: RunResult = { id: "r", sessionId: "s", state: "done", answer: followup ? "Fine." : "", output: out, steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1 };
+      const result: RunResult = {
+        id: "r",
+        sessionId: "s",
+        state: "done",
+        answer: followup ? "Fine." : "",
+        output: out,
+        steps: 1,
+        toolCalls: 1,
+        usage: { inputTokens: 1, outputTokens: 1 },
+        durationMs: 1,
+      };
       return { ok: true, run: { id: "r", result: Promise.resolve(result) } as unknown as RunHandle };
     },
   };
@@ -283,14 +375,35 @@ it("remembers what a follow-up could not read, and tells the next one which quer
   const shown: Rendered[] = [];
   const inputs: RunInput[] = [];
   let posted: unknown;
-  const slack = { reply: async (_c: string, _t: string, _m: Rendered, metadata: unknown) => ((posted ??= metadata), "1.1"), update: async (_c: string, _t: string, m: Rendered) => void shown.push(m), message: async (_c: string, ts: string) => ({ ts, text: "x" }), thread: async () => [{ ts: alert.ts, text: "alert" }, { ts: "1.1", text: "triage", user: "UBOT", metadata: posted }], replies: async () => [], permalink: async () => undefined, notice: async () => {} } as unknown as TriageSlack;
+  const slack = {
+    reply: async (_c: string, _t: string, _m: Rendered, metadata: unknown) => ((posted ??= metadata), "1.1"),
+    update: async (_c: string, _t: string, m: Rendered) => void shown.push(m),
+    message: async (_c: string, ts: string) => ({ ts, text: "x" }),
+    thread: async () => [
+      { ts: alert.ts, text: "alert" },
+      { ts: "1.1", text: "triage", user: "UBOT", metadata: posted },
+    ],
+    replies: async () => [],
+    permalink: async () => undefined,
+    notice: async () => {},
+  } as unknown as TriageSlack;
   const query = { query: "logs", namespace: "payments", name: "api-0", previous: false, lines: 200 };
   let fail = false;
   const runs = {
     submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
       inputs.push(input);
       if (fail) observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError: true, output: "…", data: { cluster: "cluster-a", query, noData: "timeout" } });
-      const result: RunResult = { id: "r", sessionId: "s", state: "done", answer: input.phase === "followup" ? "Fine." : "", output: out, steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1 };
+      const result: RunResult = {
+        id: "r",
+        sessionId: "s",
+        state: "done",
+        answer: input.phase === "followup" ? "Fine." : "",
+        output: out,
+        steps: 1,
+        toolCalls: 1,
+        usage: { inputTokens: 1, outputTokens: 1 },
+        durationMs: 1,
+      };
       return { ok: true, run: { id: "r", result: Promise.resolve(result) } as unknown as RunHandle };
     },
   };
@@ -321,12 +434,33 @@ it("remembers what a follow-up could not read, and tells the next one which quer
 it("shows, under a follow-up queued behind another, what the first one could not read", async () => {
   const shown: Rendered[] = [];
   let posted: unknown;
-  const slack = { reply: async (_c: string, _t: string, _m: Rendered, metadata: unknown) => ((posted ??= metadata), "1.1"), update: async (_c: string, _t: string, m: Rendered) => void shown.push(m), message: async (_c: string, ts: string) => ({ ts, text: "x" }), thread: async () => [{ ts: alert.ts, text: "alert" }, { ts: "1.1", text: "triage", user: "UBOT", metadata: posted }], replies: async () => [], permalink: async () => undefined, notice: async () => {} } as unknown as TriageSlack;
+  const slack = {
+    reply: async (_c: string, _t: string, _m: Rendered, metadata: unknown) => ((posted ??= metadata), "1.1"),
+    update: async (_c: string, _t: string, m: Rendered) => void shown.push(m),
+    message: async (_c: string, ts: string) => ({ ts, text: "x" }),
+    thread: async () => [
+      { ts: alert.ts, text: "alert" },
+      { ts: "1.1", text: "triage", user: "UBOT", metadata: posted },
+    ],
+    replies: async () => [],
+    permalink: async () => undefined,
+    notice: async () => {},
+  } as unknown as TriageSlack;
   const query = { query: "pods", namespace: "payments", limit: 50 };
   const followUps: (() => void)[] = [];
   const runs = {
     submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
-      const result: RunResult = { id: "r", sessionId: "s", state: "done", answer: input.phase === "followup" ? "Fine." : "", output: out, steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1 };
+      const result: RunResult = {
+        id: "r",
+        sessionId: "s",
+        state: "done",
+        answer: input.phase === "followup" ? "Fine." : "",
+        output: out,
+        steps: 1,
+        toolCalls: 1,
+        usage: { inputTokens: 1, outputTokens: 1 },
+        durationMs: 1,
+      };
       if (input.phase !== "followup") return { ok: true, run: { id: "r", result: Promise.resolve(result) } as unknown as RunHandle };
       // Only the first follow-up's read fails.
       if (followUps.length === 0) observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError: true, output: "…", data: { cluster: "cluster-a", query, noData: "timeout" } });
@@ -336,7 +470,8 @@ it("shows, under a follow-up queued behind another, what the first one could not
   const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), store: new MemoryArtifactStore(), log });
   await t.onAlert(alert);
   expect(await t.drain(1000)).toBe(true);
-  for (const ts of ["1796549900.000100", "1796549901.000100"]) expect(await t.onFollowUp({ channel: "C1", ts, threadTs: alert.ts, user: "U1", text: "so they are fine?", botUserId: "UBOT" })).toBe(true);
+  for (const ts of ["1796549900.000100", "1796549901.000100"])
+    expect(await t.onFollowUp({ channel: "C1", ts, threadTs: alert.ts, user: "U1", text: "so they are fine?", botUserId: "UBOT" })).toBe(true);
   for (let i = 0; i < 2; i++) {
     while (!followUps[i]) await new Promise((r) => setTimeout(r, 5));
     const before = shown.length;
@@ -350,15 +485,37 @@ it("shows, under a follow-up queued behind another, what the first one could not
 it("keeps the line under a follow-up that never saw what the one before it read", async () => {
   const shown: Rendered[] = [];
   let posted: unknown;
-  const slack = { reply: async (_c: string, _t: string, _m: Rendered, metadata: unknown) => ((posted ??= metadata), "1.1"), update: async (_c: string, _t: string, m: Rendered) => void shown.push(m), message: async (_c: string, ts: string) => ({ ts, text: "x" }), thread: async () => [{ ts: alert.ts, text: "alert" }, { ts: "1.1", text: "triage", user: "UBOT", metadata: posted }], replies: async () => [], permalink: async () => undefined, notice: async () => {} } as unknown as TriageSlack;
+  const slack = {
+    reply: async (_c: string, _t: string, _m: Rendered, metadata: unknown) => ((posted ??= metadata), "1.1"),
+    update: async (_c: string, _t: string, m: Rendered) => void shown.push(m),
+    message: async (_c: string, ts: string) => ({ ts, text: "x" }),
+    thread: async () => [
+      { ts: alert.ts, text: "alert" },
+      { ts: "1.1", text: "triage", user: "UBOT", metadata: posted },
+    ],
+    replies: async () => [],
+    permalink: async () => undefined,
+    notice: async () => {},
+  } as unknown as TriageSlack;
   const query = { query: "pods", namespace: "payments", limit: 50 };
   const followUps: (() => void)[] = [];
   const runs = {
     submit(input: RunInput, observer: RunObserver = {}): SubmitResult {
       const followup = input.phase === "followup";
-      const result: RunResult = { id: "r", sessionId: "s", state: "done", answer: followup ? "Fine." : "", output: out, steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1 };
+      const result: RunResult = {
+        id: "r",
+        sessionId: "s",
+        state: "done",
+        answer: followup ? "Fine." : "",
+        output: out,
+        steps: 1,
+        toolCalls: 1,
+        usage: { inputTokens: 1, outputTokens: 1 },
+        durationMs: 1,
+      };
       // The triage's read fails, the first follow-up's succeeds, the second reads nothing.
-      if (!followup || followUps.length === 0) observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError: !followup, output: "…", data: { cluster: "cluster-a", query, ...(!followup && { noData: "timeout" }) } });
+      if (!followup || followUps.length === 0)
+        observer.toolEnd?.({ id: "k", name: K8S_TOOL, isError: !followup, output: "…", data: { cluster: "cluster-a", query, ...(!followup && { noData: "timeout" }) } });
       if (!followup) return { ok: true, run: { id: "r", result: Promise.resolve(result) } as unknown as RunHandle };
       return { ok: true, run: { id: "r", result: new Promise<RunResult>((r) => followUps.push(() => r(result))) } as unknown as RunHandle };
     },
@@ -366,7 +523,8 @@ it("keeps the line under a follow-up that never saw what the one before it read"
   const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), store: new MemoryArtifactStore(), log });
   await t.onAlert(alert);
   expect(await t.drain(1000)).toBe(true);
-  for (const ts of ["1796549900.000100", "1796549901.000100"]) expect(await t.onFollowUp({ channel: "C1", ts, threadTs: alert.ts, user: "U1", text: "so they are fine?", botUserId: "UBOT" })).toBe(true);
+  for (const ts of ["1796549900.000100", "1796549901.000100"])
+    expect(await t.onFollowUp({ channel: "C1", ts, threadTs: alert.ts, user: "U1", text: "so they are fine?", botUserId: "UBOT" })).toBe(true);
   const replies: string[] = [];
   for (let i = 0; i < 2; i++) {
     while (!followUps[i]) await new Promise((r) => setTimeout(r, 5));

@@ -10,7 +10,11 @@ import { type ConnectorQuery, maxRequestBytes } from "./protocol.js";
 export const LEVELS = ["read", "comment", "publish"] as const;
 export type Level = (typeof LEVELS)[number];
 
-const int = (max: number) => z.string().regex(/^[1-9]\d{0,8}$/).refine((v) => Number(v) <= max);
+const int = (max: number) =>
+  z
+    .string()
+    .regex(/^[1-9]\d{0,8}$/)
+    .refine((v) => Number(v) <= max);
 const page = { per_page: int(100).optional(), page: int(10_000).optional() };
 const sha = z.string().regex(/^[0-9a-f]{7,64}$/);
 const filePath = z.string().min(1).max(1024);
@@ -108,7 +112,9 @@ const mergeRequestBody = z.strictObject({
 
 /** As Moose names a change's branch: the prefix, then one plain segment. */
 const outside = (branch: string, prefix: string) =>
-  branch.startsWith(prefix) && /^[\w-]{1,64}$/.test(branch.slice(prefix.length)) ? undefined : `the branch ${JSON.stringify(branch.slice(0, 100))} is not under gitlab.branchPrefix ${JSON.stringify(prefix)}`;
+  branch.startsWith(prefix) && /^[\w-]{1,64}$/.test(branch.slice(prefix.length))
+    ? undefined
+    : `the branch ${JSON.stringify(branch.slice(0, 100))} is not under gitlab.branchPrefix ${JSON.stringify(prefix)}`;
 
 /** GitLab gets paths as they are; one that only looks different after decoding or trimming is refused. */
 const plainPath = (path: string) => safePath(path) && !/%[0-9a-f]{2}/i.test(path) && path.split("/").every((s) => s === s.trim());
@@ -121,11 +127,7 @@ function checkCommit(b: z.infer<typeof commitBody>, o: CheckOptions): string | L
   if (!files.every(plainPath)) return "a file path is not plain";
   if (files.some((f) => DENIED_PATHS.some((p) => pathMatches(p, f)))) return "it changes a CI or protected file";
   return {
-    paths: [
-      project,
-      `${project}/repository/branches/${encodeURIComponent(b.branch)}`,
-      ...(b.start_sha ? [`${project}/repository/commits/${b.start_sha}/refs?type=branch&per_page=1`] : []),
-    ],
+    paths: [project, `${project}/repository/branches/${encodeURIComponent(b.branch)}`, ...(b.start_sha ? [`${project}/repository/commits/${b.start_sha}/refs?type=branch&per_page=1`] : [])],
     refuse([found, branch, startIn]) {
       const info = found as { default_branch?: string; ci_config_path?: string | null } | undefined;
       const at = branch as { default?: boolean; protected?: boolean } | undefined;
@@ -250,7 +252,12 @@ export function checkCall(q: ConnectorQuery, o: { base: string; projects: readon
   const path = `/${parts.map(encodeURIComponent).join("/")}`;
   if (row.body) {
     const parsed = row.body.safeParse(q.body);
-    if (!parsed.success) return no(parsed.error.issues.some((i) => i.message === "holds a quick action") ? "the text holds a quick action" : `the body is not allowed: ${parsed.error.issues[0]!.path.join(".")} ${parsed.error.issues[0]!.message}`.slice(0, 200));
+    if (!parsed.success)
+      return no(
+        parsed.error.issues.some((i) => i.message === "holds a quick action")
+          ? "the text holds a quick action"
+          : `the body is not allowed: ${parsed.error.issues[0]!.path.join(".")} ${parsed.error.issues[0]!.message}`.slice(0, 200),
+      );
     body = JSON.stringify(parsed.data);
     if (Buffer.byteLength(body) > maxRequestBytes(q)) return no("the body is too large");
     const checked = row.check?.(parsed.data as never, { branchPrefix: o.branchPrefix!, project: project!, path });
@@ -260,5 +267,15 @@ export function checkCall(q: ConnectorQuery, o: { base: string; projects: readon
 
   const search = new URLSearchParams(query.data as Record<string, string>).toString();
   const url = `${o.base}${path}${search && `?${search}`}`;
-  return { ok: true, row: `${row.method} ${row.path}`, ...(project && { project }), ...(group !== undefined && { group }), ...(iid !== undefined && { iid }), url, ...(body !== undefined && { body }), trace: row.path.endsWith("/trace"), ...(look && { look: { urls: look.paths.map((p) => o.base + p), refuse: look.refuse } }) };
+  return {
+    ok: true,
+    row: `${row.method} ${row.path}`,
+    ...(project && { project }),
+    ...(group !== undefined && { group }),
+    ...(iid !== undefined && { iid }),
+    url,
+    ...(body !== undefined && { body }),
+    trace: row.path.endsWith("/trace"),
+    ...(look && { look: { urls: look.paths.map((p) => o.base + p), refuse: look.refuse } }),
+  };
 }

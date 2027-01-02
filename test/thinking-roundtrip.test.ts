@@ -10,12 +10,7 @@ import { SkillPackIndex } from "../src/skillpacks/index.js";
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
 
 const index = new SkillPackIndex(
-  new Map([
-    [
-      "o2-query-assistant",
-      { name: "o2-query-assistant", description: "Write and run O2 SQL", body: "Always check StreamSchema first.", refs: new Map([["o2-sql.md", "SELECT ..."]]) },
-    ],
-  ]),
+  new Map([["o2-query-assistant", { name: "o2-query-assistant", description: "Write and run O2 SQL", body: "Always check StreamSchema first.", refs: new Map([["o2-sql.md", "SELECT ..."]]) }]]),
 );
 
 const input: RunInput = { source: "o2", sessionId: "s1", question: "why more errors?", context: { stream: "k8s_logs", sql: "SELECT * FROM k8s_logs" } };
@@ -71,8 +66,10 @@ describe("thinking_blocks round trip in agent runs", () => {
     });
     await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
-    const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () =>
-      `llm:
+    const cfg = loadConfig(
+      { ...base, MOOSE_CONFIG: "f" },
+      () =>
+        `llm:
   baseUrl: ${url}
   maxRetries: 0
   models:
@@ -104,8 +101,7 @@ describe("thinking_blocks round trip in agent runs", () => {
     return { runner, ctx, seen };
   }
 
-  const assistantOf = (request: Record<string, unknown>) =>
-    (request.messages as AssistantMsg[]).find((m) => m.role === "assistant" && m.tool_calls?.length);
+  const assistantOf = (request: Record<string, unknown>) => (request.messages as AssistantMsg[]).find((m) => m.role === "assistant" && m.tool_calls?.length);
 
   it("replays the streamed thinking blocks with the assistant message that made the tool call", async () => {
     const gw = await gateway([thinkingToolTurn({ thinkingBlocks: true }), finalTurn()]);
@@ -173,10 +169,7 @@ describe("thinking_blocks round trip in agent runs", () => {
   });
 
   it("discards thinking blocks captured from a failed attempt that was retried", async () => {
-    const failed = [
-      chunk({ role: "assistant" }),
-      chunk({ thinking_blocks: [{ type: "thinking", thinking: "bad thought", signature: "bad-sig", index: 0 }] }, "502"),
-    ];
+    const failed = [chunk({ role: "assistant" }), chunk({ thinking_blocks: [{ type: "thinking", thinking: "bad thought", signature: "bad-sig", index: 0 }] }, "502")];
     const gw = await gateway([failed, thinkingToolTurn({ thinkingBlocks: true }), finalTurn()], { maxRetries: 1 });
     const out = await gw.runner.run(input, gw.ctx);
     expect(out).toMatchObject({ state: "done", answer: "final answer" });
@@ -202,8 +195,6 @@ describe("thinking_blocks round trip in agent runs", () => {
     expect(gw.seen).toHaveLength(3);
     const assistants = (gw.seen[2]!.messages as AssistantMsg[]).filter((m) => m.role === "assistant");
     expect(assistants.find((m) => m.tool_calls?.length)?.thinking_blocks).toEqual([{ type: "thinking", thinking: "Let me check.", signature: "sig-1" }]);
-    expect(assistants.find((m) => m.content === "draft answer")?.thinking_blocks).toEqual([
-      { type: "thinking", thinking: "draft thought", signature: "sig-draft" },
-    ]);
+    expect(assistants.find((m) => m.content === "draft answer")?.thinking_blocks).toEqual([{ type: "thinking", thinking: "draft thought", signature: "sig-draft" }]);
   });
 });

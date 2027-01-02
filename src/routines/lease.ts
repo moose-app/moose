@@ -26,12 +26,7 @@ const conditional = (err: unknown, ...codes: number[]): boolean => err instanceo
  * etag). A lost race (412, 404, or 409 from a concurrent delete) is judged once more from what is there, never in a
  * loop. Not acquired: someone holds a live lease (`current`).
  */
-export async function acquireLease(
-  store: ArtifactStore,
-  key: string,
-  holder: string,
-  o: { now: () => number; timing?: LeaseTiming; onLost?: (why: string) => void },
-): Promise<AcquireResult> {
+export async function acquireLease(store: ArtifactStore, key: string, holder: string, o: { now: () => number; timing?: LeaseTiming; onLost?: (why: string) => void }): Promise<AcquireResult> {
   const timing = o.timing ?? LEASE_TIMING;
   const token = randomUUID();
   const body = () => {

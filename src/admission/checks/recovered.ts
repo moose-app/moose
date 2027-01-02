@@ -29,7 +29,10 @@ export const recovered: Check = async (group, { alert, groups, query }) => {
   if (groups > MAX_GROUPS) return skipped("groups");
   const q = recoveredQuery(alert.promql, group.labels, op[0], threshold.value);
   if (!q) return skipped("noquery");
-  const got = await query([{ id: "recovered", promql: q.value, kind: "now" }, { id: "recovered:cycles", promql: q.cycles, kind: "now" }]);
+  const got = await query([
+    { id: "recovered", promql: q.value, kind: "now" },
+    { id: "recovered:cycles", promql: q.cycles, kind: "now" },
+  ]);
   const [points, cycles] = ["recovered", "recovered:cycles"].map((id) => (got.get(id) ?? []).flatMap((s) => s.values.map(([, v]) => Number(v))));
   // No data is not a recovery: a component that is down has none either.
   if (![points!, cycles!].every((p) => p.length && p.every(Number.isFinite))) return skipped("nodata");

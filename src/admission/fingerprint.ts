@@ -4,7 +4,10 @@ import { createHash } from "node:crypto";
 // is in, so editing the rule drops it. JSON encoding keeps `|` or `=` in labels from colliding.
 export function fingerprint(org: string, alertId: string, updatedAt: string | null, labels: Record<string, string>): string {
   const pairs = Object.entries(labels).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return createHash("sha256").update(JSON.stringify([org, alertId, updatedAt, pairs])).digest("hex").slice(0, 32);
+  return createHash("sha256")
+    .update(JSON.stringify([org, alertId, updatedAt, pairs]))
+    .digest("hex")
+    .slice(0, 32);
 }
 
 /** A short hash of a group_key for traces: the key itself is not recorded. */

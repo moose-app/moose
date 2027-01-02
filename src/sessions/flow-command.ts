@@ -88,11 +88,7 @@ export function createFlows(o: FlowsOptions & { places: Pick<Places, "team">; cf
     /** As of the last minute; nothing while the database does not answer. */
     render: (): string[] =>
       stuck
-        ? [
-            "# HELP moose_flows_stuck Flows with a step that is stuck, by reason (all Pods).",
-            "# TYPE moose_flows_stuck gauge",
-            ...REASONS.map((r) => `moose_flows_stuck{reason="${r}"} ${stuck![r]}`),
-          ]
+        ? ["# HELP moose_flows_stuck Flows with a step that is stuck, by reason (all Pods).", "# TYPE moose_flows_stuck gauge", ...REASONS.map((r) => `moose_flows_stuck{reason="${r}"} ${stuck![r]}`)]
         : [],
   };
 }
@@ -127,7 +123,10 @@ function named(about: string, cfg: Pick<FlowsConfig, "gitlab" | "github">): Aske
 }
 
 function linked(link: string, cfg: Pick<FlowsConfig, "gitlab" | "github">): Asked | undefined {
-  for (const [provider, base, end] of [["gitlab", cfg.gitlab?.baseUrl, /^(.+?)\/-\/merge_requests\/(\d{1,9})(?:[/?#].*)?$/], ["github", cfg.github?.webUrl, /^([^/]+\/[^/]+)\/pull\/(\d{1,9})(?:[/?#].*)?$/]] as const) {
+  for (const [provider, base, end] of [
+    ["gitlab", cfg.gitlab?.baseUrl, /^(.+?)\/-\/merge_requests\/(\d{1,9})(?:[/?#].*)?$/],
+    ["github", cfg.github?.webUrl, /^([^/]+\/[^/]+)\/pull\/(\d{1,9})(?:[/?#].*)?$/],
+  ] as const) {
     const root = base && `${base.replace(/\/+$/, "")}/`;
     const m = root && link.startsWith(root) && end.exec(link.slice(root.length));
     if (m) return { request: { provider, host: new URL(root).host, project: m[1]!, iid: Number(m[2]) } };
@@ -138,7 +137,13 @@ function linked(link: string, cfg: Pick<FlowsConfig, "gitlab" | "github">): Aske
 /** What matters first is kept first; the order in time stays. */
 function keep<T extends { status: Status }>(all: readonly T[], max: number): T[] {
   const rank = { stuck: 0, running: 1, waiting: 1, ended: 2 };
-  const kept = new Set(all.map((x, i) => ({ x, i })).sort((a, b) => rank[a.x.status] - rank[b.x.status] || b.i - a.i).slice(0, max).map(({ x }) => x));
+  const kept = new Set(
+    all
+      .map((x, i) => ({ x, i }))
+      .sort((a, b) => rank[a.x.status] - rank[b.x.status] || b.i - a.i)
+      .slice(0, max)
+      .map(({ x }) => x),
+  );
   return all.filter((x) => kept.has(x));
 }
 
@@ -173,7 +178,11 @@ function block(f: Flow): string {
 
 function standing(f: Flow): string {
   const of = (status: Status) => f.steps.filter((s) => s.status === status);
-  const named = (status: Status) => of(status).slice(-2).map((s) => esc(s.what)).join(" and ") || "a private step";
+  const named = (status: Status) =>
+    of(status)
+      .slice(-2)
+      .map((s) => esc(s.what))
+      .join(" and ") || "a private step";
   if (f.status === "stuck") return `*is stuck* at ${named("stuck")}`;
   if (f.status === "running") return `is running: ${named("running")}`;
   if (f.status === "waiting") return `waits for ${named("waiting")}`;

@@ -63,7 +63,14 @@ function intersects<T>(a: readonly T[], b: readonly T[], wild: (t: T) => boolean
 /** Whether some value matches both globs. */
 export const globsIntersect = (a: string, b: string): boolean =>
   // Exact names are most of a large catalog, and every pair of them is compared on each reload.
-  a === b || ((a.includes("*") || b.includes("*")) && intersects([...a], [...b], (c) => c === "*", (x, y) => x === y));
+  a === b ||
+  ((a.includes("*") || b.includes("*")) &&
+    intersects(
+      [...a],
+      [...b],
+      (c) => c === "*",
+      (x, y) => x === y,
+    ));
 
 /** Label name -> value pattern; all of them must match (a label that is missing never does). */
 export type Matchers = Readonly<Record<string, string>>;

@@ -16,4 +16,3 @@ describe("triage.channelPacks checks", () => {
     expect(() => load({ ...baseCfg, triage: { channels: ["C1"], channelPacks: { C1: ["missing-pack"] } } })).toThrow(/not in skillPacks\.packs/);
   });
 });
-

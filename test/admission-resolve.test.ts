@@ -77,7 +77,13 @@ describe("fingerprint", () => {
   });
   it("changes with the org, alert, updated_at and labels", () => {
     const fp = fingerprint("default", "x", "t1", labels);
-    for (const other of [fingerprint("o", "x", "t1", labels), fingerprint("default", "y", "t1", labels), fingerprint("default", "x", "t2", labels), fingerprint("default", "x", null, labels), fingerprint("default", "x", "t1", { a: "1", b: "3" })]) {
+    for (const other of [
+      fingerprint("o", "x", "t1", labels),
+      fingerprint("default", "y", "t1", labels),
+      fingerprint("default", "x", "t2", labels),
+      fingerprint("default", "x", null, labels),
+      fingerprint("default", "x", "t1", { a: "1", b: "3" }),
+    ]) {
       expect(other).not.toBe(fp);
     }
   });

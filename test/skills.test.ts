@@ -10,9 +10,16 @@ import type { SlackMessage, SlackReader } from "../src/integrations/slack.js";
 
 const log = pino({ level: "silent" });
 const goodSummary = {
-  title: "Checkout 502s after cache flush", type: "incident", summary: "Checkout returned 502 after a cache flush.",
-  problem: "502 on /checkout", root_cause: "Cold cache overloaded the DB", resolution: "Warmed the cache.\n```\nredis-cli ping\n```",
-  follow_ups: ["add cache warmup"], services: ["checkout"], tags: ["cache"], confidence: "high",
+  title: "Checkout 502s after cache flush",
+  type: "incident",
+  summary: "Checkout returned 502 after a cache flush.",
+  problem: "502 on /checkout",
+  root_cause: "Cold cache overloaded the DB",
+  resolution: "Warmed the cache.\n```\nredis-cli ping\n```",
+  follow_ups: ["add cache warmup"],
+  services: ["checkout"],
+  tags: ["cache"],
+  confidence: "high",
 };
 
 function fakes(opts: { messages?: SlackMessage[]; kind?: "public" | "private" | "dm" | "unknown"; allowPrivate?: boolean; llmReplies?: string[] } = {}) {
@@ -43,12 +50,30 @@ function fakes(opts: { messages?: SlackMessage[]; kind?: "public" | "private" | 
   const llm: LlmClient = {
     chat: vi.fn(async () => ({ text: replies.shift() ?? replies[0] ?? "", usage: { promptTokens: 1, completionTokens: 1 } })),
   };
-  const ctx: SkillContext = { notifier, slack, llm, onyx, log, botName: "moose", maxInputTokens: 60000, charsPerToken: 4, maxSearchResults: 8, attachments: { enabled: true, maxFileBytes: 1_000_000, maxFiles: 10, maxTextChars: 100_000, summarize: false }, allowPrivateChannels: opts.allowPrivate ?? false };
+  const ctx: SkillContext = {
+    notifier,
+    slack,
+    llm,
+    onyx,
+    log,
+    botName: "moose",
+    maxInputTokens: 60000,
+    charsPerToken: 4,
+    maxSearchResults: 8,
+    attachments: { enabled: true, maxFileBytes: 1_000_000, maxFiles: 10, maxTextChars: 100_000, summarize: false },
+    allowPrivateChannels: opts.allowPrivate ?? false,
+  };
   return { sent, notifier, onyx, docs, slack, llm, ctx };
 }
 const task = (over: Partial<Task> = {}): Task => ({
-  id: "e1", source: "slack", actor: { id: "U1" }, text: "record the knowledge",
-  reply: { kind: "slack", channel: "C1", threadTs: "100" }, triggerTs: "102", thread: { ts: "100" }, ...over,
+  id: "e1",
+  source: "slack",
+  actor: { id: "U1" },
+  text: "record the knowledge",
+  reply: { kind: "slack", channel: "C1", threadTs: "100" },
+  triggerTs: "102",
+  thread: { ts: "100" },
+  ...over,
 });
 
 describe("kb-collect", () => {
@@ -80,7 +105,8 @@ describe("kb-collect", () => {
   });
 
   it("re-recording the same thread targets the same document id", async () => {
-    const a = fakes(); const b = fakes();
+    const a = fakes();
+    const b = fakes();
     await createKbCollect().run(task(), a.ctx);
     await createKbCollect().run(task({ id: "e2" }), b.ctx);
     expect(a.docs[0]!.id).toBe(b.docs[0]!.id);
@@ -192,7 +218,12 @@ describe("kb-collect", () => {
   });
 
   it("says there is nothing to record when only noise remains", async () => {
-    const f = fakes({ messages: [{ ts: "101", userName: "Bob", text: "👍", files: [], bot: false }, { ts: "102", userName: "Ann", text: "thanks", files: [], bot: false }] });
+    const f = fakes({
+      messages: [
+        { ts: "101", userName: "Bob", text: "👍", files: [], bot: false },
+        { ts: "102", userName: "Ann", text: "thanks", files: [], bot: false },
+      ],
+    });
     await createKbCollect().run(task({ triggerTs: "999" }), f.ctx);
     // the first message is always kept, so the thread is not empty; it is summarized, not rejected
     expect(f.llm.chat).toHaveBeenCalled();
@@ -213,8 +244,12 @@ describe("Router", () => {
     const run = vi.fn(async () => {});
     const skill = { ...createKbCollect(), run };
     const router = routerFor({
-      botName: "moose", notifier: f.notifier, log, skills: [skill],
-      llm: opts.llm === false ? undefined : { chat }, context: () => f.ctx,
+      botName: "moose",
+      notifier: f.notifier,
+      log,
+      skills: [skill],
+      llm: opts.llm === false ? undefined : { chat },
+      context: () => f.ctx,
     });
     return { f, chat, run, router };
   }

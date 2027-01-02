@@ -43,7 +43,11 @@ const llm = () =>
         : { role: "assistant", tool_calls: [{ index: 0, id: `c${turn}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] };
       const chunk = (choices: object[], more = {}) => `data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 1, model: "m", choices, ...more })}\n\n`;
       res.writeHead(200, { "content-type": "text/event-stream" });
-      res.end(chunk([{ index: 0, delta, finish_reason: null }]) + chunk([{ index: 0, delta: {}, finish_reason: done ? "stop" : "tool_calls" }], { usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }) + "data: [DONE]\n\n");
+      res.end(
+        chunk([{ index: 0, delta, finish_reason: null }]) +
+          chunk([{ index: 0, delta: {}, finish_reason: done ? "stop" : "tool_calls" }], { usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }) +
+          "data: [DONE]\n\n",
+      );
     });
   });
 
@@ -53,7 +57,17 @@ const executor = () =>
     let raw = "";
     req.on("data", (d) => (raw += String(d)));
     req.on("end", () => {
-      const ran = raw && { id: (JSON.parse(raw) as { id: string }).id, exitCode: 0, signal: null, timedOut: false, durationMs: 1, stdout: JSON.stringify({ check: "passed", event: EVENT }), stderr: "", truncated: { stdout: false, stderr: false }, egress: [] };
+      const ran = raw && {
+        id: (JSON.parse(raw) as { id: string }).id,
+        exitCode: 0,
+        signal: null,
+        timedOut: false,
+        durationMs: 1,
+        stdout: JSON.stringify({ check: "passed", event: EVENT }),
+        stderr: "",
+        truncated: { stdout: false, stderr: false },
+        egress: [],
+      };
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(ran || { exec: { available: true } }));
     });
   });
@@ -75,7 +89,10 @@ describe.skipIf(!admin)("create_ticket in the server", { timeout: 60_000 }, () =
   const sql = async (text: string) => {
     const c = new pg.Client({ connectionString: url });
     await c.connect();
-    return c.query(text).then((r) => r.rows).finally(() => c.end());
+    return c
+      .query(text)
+      .then((r) => r.rows)
+      .finally(() => c.end());
   };
 
   beforeAll(async () => {
@@ -87,7 +104,15 @@ describe.skipIf(!admin)("create_ticket in the server", { timeout: 60_000 }, () =
     await writeFile(path.join(dir, "q", "SKILL.md"), "---\nname: q\ndescription: d\nsandbox: { tools: [replay] }\n---\nPropose a ticket.\n");
     await new Promise<void>((r) => sandbox.listen(path.join(dir, "exec.sock"), r));
     WebClient.prototype.apiCall = async (method) =>
-      ({ ok: true, user_id: "UBOT", bot_id: "BBOT", team_id: "T1", ts: "2.000001", channel: { id: "C2", name: "alerts", is_channel: true }, ...(method === "conversations.replies" && { messages: [{ ts: "1796549775.000001", text: "alert" }] }) }) as never;
+      ({
+        ok: true,
+        user_id: "UBOT",
+        bot_id: "BBOT",
+        team_id: "T1",
+        ts: "2.000001",
+        channel: { id: "C2", name: "alerts", is_channel: true },
+        ...(method === "conversations.replies" && { messages: [{ ts: "1796549775.000001", text: "alert" }] }),
+      }) as never;
   });
   afterAll(async () => {
     await shutdown?.("SIGTERM");
@@ -133,7 +158,22 @@ agents:
         type: "message_metadata_posted",
         channel_id: "C2",
         message_ts: "1796549775.000001",
-        metadata: { event_type: "o2_alert", event_payload: { v: 1, org: "default", alert_id: "a1", alert_name: "DiskFull", group_key: "g", group_labels: {}, firing_started_at: 1796549774980630, status: "firing", priority: 3, refire_count: 0, base_url: BASE } },
+        metadata: {
+          event_type: "o2_alert",
+          event_payload: {
+            v: 1,
+            org: "default",
+            alert_id: "a1",
+            alert_name: "DiskFull",
+            group_key: "g",
+            group_labels: {},
+            firing_started_at: 1796549774980630,
+            status: "firing",
+            priority: 3,
+            refire_count: 0,
+            base_url: BASE,
+          },
+        },
       },
     });
     const at = String(Math.floor(Date.now() / 1000));

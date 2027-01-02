@@ -66,8 +66,7 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
   });
 
   const session = (key: string) => tx(async (t) => (await sessions.resolve(t, key)).sessionId);
-  const say = (sessionId: string, text: string, visibility: Audience, key?: string) =>
-    tx((t) => sessions.append(t, { sessionId, kind: "message", body: text, visibility, ...(key && { key }) }));
+  const say = (sessionId: string, text: string, visibility: Audience, key?: string) => tx((t) => sessions.append(t, { sessionId, kind: "message", body: text, visibility, ...(key && { key }) }));
   const read = async (sessionId: string, to: Audience) => (await tx((t) => sessions.history(t, sessionId, to))).map((e) => e.body);
   const org: Audience = { kind: "org" };
   const secret: Audience = { kind: "place", place: "slack:T1:CPRIVATE" };
@@ -133,7 +132,12 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
     await expect(tx((t) => sessions.unmerge(t, { mergeId: first.mergeId, actor: "u" }))).rejects.toThrow("later merge");
     await tx((t) => sessions.unmerge(t, { mergeId: second.mergeId, actor: "u" }));
     await tx((t) => sessions.unmerge(t, { mergeId: first.mergeId, actor: "u" }));
-    for (const [key, id] of [["alert:o:a", a], ["alert:o:b", b], ["alert:o:c", c]] as const) expect(await session(key)).toBe(id);
+    for (const [key, id] of [
+      ["alert:o:a", a],
+      ["alert:o:b", b],
+      ["alert:o:c", c],
+    ] as const)
+      expect(await session(key)).toBe(id);
   });
 
   const age = (days: number) => tx((t) => pgTx(t).query("UPDATE session_entries SET created_at = now() - make_interval(days => $1)", [days]));
@@ -186,7 +190,9 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
     const done = tx(async (t) => {
       await first(t);
       ready();
-      await (await new Promise<(t: Tx) => Promise<unknown>>((r) => (end = r)))(t);
+      await (
+        await new Promise<(t: Tx) => Promise<unknown>>((r) => (end = r))
+      )(t);
     });
     await started;
     return (last: (t: Tx) => Promise<unknown> = async () => {}) => {
@@ -297,7 +303,10 @@ describe.skipIf(!admin)("identity and sessions on PostgreSQL", () => {
       await send("identity link gitlab kim kim@example.com", "UADMIN");
       await send("identity link <@UNOMAIL> kim@example.com", "UADMIN");
       expect(await send("identity whoami", "UNOMAIL")).toContain("gitlab");
-      for (const [flag, answer] of [["guest", "can't be bound"], ["down", "couldn't ask Slack"]] as const) {
+      for (const [flag, answer] of [
+        ["guest", "can't be bound"],
+        ["down", "couldn't ask Slack"],
+      ] as const) {
         for (const user of ["UKNOWN", "UNOMAIL"]) {
           flags[user] = { [flag]: true };
           for (const text of ["identity whoami", "identity link", "identity link ABCDEFGHJK"]) expect(await send(text, user), text).toContain(answer);

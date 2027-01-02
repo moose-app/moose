@@ -42,7 +42,9 @@ describe("the server and its action service", () => {
     for (const takes of [false, true]) {
       service.takesReactions = takes;
       listen.mockClear();
-      await (await start(() => {}))("SIGTERM");
+      await (
+        await start(() => {})
+      )("SIGTERM");
       expect(listen.mock.calls.some(([name]) => (name as unknown) === "reaction_added")).toBe(takes);
     }
     listen.mockRestore();
@@ -65,7 +67,9 @@ describe("the server and its action service", () => {
   it("does not wait for a sweep under way, nor call it a failure", async () => {
     service.swept = new Promise(() => {});
     const exited = vi.fn();
-    await (await start(exited))("SIGTERM");
+    await (
+      await start(exited)
+    )("SIGTERM");
     expect(exited).toHaveBeenCalledExactlyOnceWith(0);
     service.swept = Promise.resolve();
   }, 30_000);

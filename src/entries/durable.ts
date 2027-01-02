@@ -168,11 +168,13 @@ export function createDurableEntries(o: DurableOptions) {
         const run = inboxRun.getStore();
         if (!run) return direct.reply(t, text, blocks, mark);
         const key = `slack:${run.owner}:${run.replies++}`;
-        const added = await written(run, () => run.write(async (tx) => {
-          // Stopped since its run ended: here, a stop has either come before the reply or finds it given.
-          if (!run.wrote && (await o.sessionLog?.withdrawn(tx)) === "cancelled") return undefined;
-          return addReply(tx, key, run.team, t.channel, t.threadTs, { text, ...(blocks && { blocks: blocks as Json[] }), ...(mark && { metadata: { event_type: mark, event_payload: {} } }) });
-        }));
+        const added = await written(run, () =>
+          run.write(async (tx) => {
+            // Stopped since its run ended: here, a stop has either come before the reply or finds it given.
+            if (!run.wrote && (await o.sessionLog?.withdrawn(tx)) === "cancelled") return undefined;
+            return addReply(tx, key, run.team, t.channel, t.threadTs, { text, ...(blocks && { blocks: blocks as Json[] }), ...(mark && { metadata: { event_type: mark, event_payload: {} } }) });
+          }),
+        );
         if (!added) throw new Withdrawn("cancelled");
         stateOf(run).lastReply = { sessionId: added.sessionId, key };
         o.wake();
@@ -274,7 +276,12 @@ export function createDurableEntries(o: DurableOptions) {
   const handler = (
     run: (e: InboxEvent) => Promise<void>,
     dead: (tx: Tx, e: InboxEvent) => Promise<unknown>,
-    { detaches = false, pending, erased, cancelled }: { detaches?: boolean; pending?: (tx: Tx, e: InboxEvent) => Promise<boolean>; erased?: (tx: Tx, e: InboxEvent) => Promise<unknown>; cancelled?: (e: InboxEvent) => void } = {},
+    {
+      detaches = false,
+      pending,
+      erased,
+      cancelled,
+    }: { detaches?: boolean; pending?: (tx: Tx, e: InboxEvent) => Promise<boolean>; erased?: (tx: Tx, e: InboxEvent) => Promise<unknown>; cancelled?: (e: InboxEvent) => void } = {},
   ): Handler => ({
     async run(batch: Batch) {
       for (const e of batch.events) {
@@ -288,26 +295,28 @@ export function createDurableEntries(o: DurableOptions) {
         };
         if (detaches) ctx.detach = (work) => written(ctx, () => ctx.write((tx) => addDetached(tx, e, work)));
         const c = causeOf(e);
-        await cause.run(c, () => inboxRun.run(ctx, async () => {
-          const log = o.sessionLog;
-          const why = log && erased && (await ctx.write((tx) => log.withdrawn(tx, c)));
-          if (why && !(why === "cancelled" && pending && (await ctx.write((tx) => pending(tx, e))))) {
-            o.log.info({ kind: e.kind, dedupeKey: e.dedupeKey, why }, "inbox: event left out; stopped, or its session's content was deleted after it arrived");
-            // Whoever stopped it was told.
-            if (why === "erased") await ctx.write((tx) => erased(tx, e));
-            else cancelled?.(e);
-            return o.wake();
-          }
-          await run(e).catch((err: unknown) => {
-            // Stopped, and whoever stopped it was told: the event is done.
-            if (!(err instanceof Withdrawn && err.why === "cancelled")) throw err;
-          });
-          // More may be added while waiting.
-          for (let n = -1; n !== ctx.pending.size; ) {
-            n = ctx.pending.size;
-            await Promise.allSettled([...ctx.pending]);
-          }
-        }));
+        await cause.run(c, () =>
+          inboxRun.run(ctx, async () => {
+            const log = o.sessionLog;
+            const why = log && erased && (await ctx.write((tx) => log.withdrawn(tx, c)));
+            if (why && !(why === "cancelled" && pending && (await ctx.write((tx) => pending(tx, e))))) {
+              o.log.info({ kind: e.kind, dedupeKey: e.dedupeKey, why }, "inbox: event left out; stopped, or its session's content was deleted after it arrived");
+              // Whoever stopped it was told.
+              if (why === "erased") await ctx.write((tx) => erased(tx, e));
+              else cancelled?.(e);
+              return o.wake();
+            }
+            await run(e).catch((err: unknown) => {
+              // Stopped, and whoever stopped it was told: the event is done.
+              if (!(err instanceof Withdrawn && err.why === "cancelled")) throw err;
+            });
+            // More may be added while waiting.
+            for (let n = -1; n !== ctx.pending.size;) {
+              n = ctx.pending.size;
+              await Promise.allSettled([...ctx.pending]);
+            }
+          }),
+        );
         if (ctx.failed !== undefined) throw ctx.failed;
         if (batch.signal.aborted) return;
       }
@@ -326,7 +335,13 @@ export function createDurableEntries(o: DurableOptions) {
     const key = `${"command" in work ? "command" : "followup"}:${e.dedupeKey}`;
     const { task, team } = e.payload as unknown as TaskPayload;
     const { keys, at } = causeOf(e);
-    await o.inbox.add(tx, { source: "slack", dedupeKey: key, sessionId: key, kind: DETACHED, payload: json({ work, reply: task.reply, team, ...(o.sessionLog && { asked: { keys, by: task.actor.id, at } }) }) });
+    await o.inbox.add(tx, {
+      source: "slack",
+      dedupeKey: key,
+      sessionId: key,
+      kind: DETACHED,
+      payload: json({ work, reply: task.reply, team, ...(o.sessionLog && { asked: { keys, by: task.actor.id, at } }) }),
+    });
   }
 
   /** The notice for a person whose request a deletion came after, as the event's first reply. */
@@ -349,7 +364,13 @@ export function createDurableEntries(o: DurableOptions) {
   };
 
   /** Stores an event and, with `forAgents`, its deliveries; without `event` only those. */
-  async function add(event: { kind: string; id: string; lease: string; payload: TaskPayload | AlertPayload | TextPayload } | undefined, team: string, keys: [string, ...string[]], said: Said, forAgents?: PostedEvent): Promise<void> {
+  async function add(
+    event: { kind: string; id: string; lease: string; payload: TaskPayload | AlertPayload | TextPayload } | undefined,
+    team: string,
+    keys: [string, ...string[]],
+    said: Said,
+    forAgents?: PostedEvent,
+  ): Promise<void> {
     const log = o.sessionLog;
     const posted = forAgents && (await o.agents!.deliveries.mayStore(forAgents)) ? forAgents : undefined;
     if (!event && !posted) return;
@@ -359,7 +380,15 @@ export function createDurableEntries(o: DurableOptions) {
       await log?.hold(tx, keys);
       const { sessionId } = await attach(tx, o.sessions, keys);
       const by = event && "task" in event.payload ? event.payload.task.actor.id : null;
-      const added = event && (await o.inbox.add(tx, { source: "slack", dedupeKey: event.id, sessionId: event.lease || sessionId, kind: event.kind, payload: json({ ...event.payload, ...(log && { asked: { keys, by } }) }) }));
+      const added =
+        event &&
+        (await o.inbox.add(tx, {
+          source: "slack",
+          dedupeKey: event.id,
+          sessionId: event.lease || sessionId,
+          kind: event.kind,
+          payload: json({ ...event.payload, ...(log && { asked: { keys, by } }) }),
+        }));
       const id = posted ? await o.agents!.deliveries.store(tx, posted, { team, keys, by: null, stored: added?.id }) : added?.id;
       if (log && id !== undefined && !added?.duplicate) await log.message(tx, { event: id, key: said.key, dedupeKey: said.dedupeKey, body: said.body, visibility: visibility! });
     });
@@ -424,11 +453,7 @@ export function createDurableEntries(o: DurableOptions) {
      * `arrived` goes on with another agent's answer and says whether it replied. Call before `worker.start`. Users'
      * requests and alerts have sessions of their own to hold, so that neither waits for the other.
      */
-    handle(
-      task: (t: Task) => Promise<void>,
-      detached: (work: Detached, reply: Task["reply"]) => Promise<void>,
-      arrived: (id: string, a: Arrival) => Promise<boolean>,
-    ): void {
+    handle(task: (t: Task) => Promise<void>, detached: (work: Detached, reply: Task["reply"]) => Promise<void>, arrived: (id: string, a: Arrival) => Promise<boolean>): void {
       worker.handle(
         TASK,
         handler(
@@ -468,7 +493,9 @@ export function createDurableEntries(o: DurableOptions) {
               if (command && work.command.group) return false;
               const sessionId = await o.sessions.find(tx, threadKey(team, reply.channel, command ? work.command.threadTs : work.followUp.threadTs));
               if (!sessionId) return false;
-              return (await o.outbox.list(tx, sessionId)).some((r) => (command ? r.createdAt >= e.createdAt && r.idempotencyKey.startsWith("triage:") : r.idempotencyKey.startsWith(`followup:${e.dedupeKey}:`)));
+              return (await o.outbox.list(tx, sessionId)).some((r) =>
+                command ? r.createdAt >= e.createdAt && r.idempotencyKey.startsWith("triage:") : r.idempotencyKey.startsWith(`followup:${e.dedupeKey}:`),
+              );
             },
             erased: (tx, e) => {
               const { work, reply, team } = e.payload as unknown as DetachedPayload;
@@ -541,7 +568,10 @@ export function createDurableEntries(o: DurableOptions) {
       const key = threadKey(team, channel, threadTs ?? task.id);
       const text = LINK_COMMAND.test(task.text) ? "identity link" : task.text;
       return add({ kind: TASK, id: task.id, lease: "", payload: { task, team } }, team, [key], {
-        key, channel, dedupeKey: `slack:${task.id}`, body: { from: task.actor.id, text, ...(task.triggerTs && { ts: task.triggerTs }), ...(task.viaApp && { viaApp: true }) },
+        key,
+        channel,
+        dedupeKey: `slack:${task.id}`,
+        body: { from: task.actor.id, text, ...(task.triggerTs && { ts: task.triggerTs }), ...(task.viaApp && { viaApp: true }) },
       });
     },
     /** Stores an alert event, and for agents its deliveries, under a lease of its own, so that questions in its thread don't wait for its triage. */

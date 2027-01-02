@@ -31,11 +31,21 @@ vi.mock("../src/router/slack-blocks.js", async (importOriginal) => {
 const log = pino({ level: "silent" });
 const BOT = "UBOT";
 const triageReply = (user = BOT): SlackMessage => ({
-  ts: "101", userId: user, userName: "moose", text: "Verdict: real", files: [], bot: true,
+  ts: "101",
+  userId: user,
+  userName: "moose",
+  text: "Verdict: real",
+  files: [],
+  bot: true,
   metadata: { event_type: "moose_triage", event_payload: { v: 1, firing: "f1", record: "triage/2026/12/10/f1" } },
 });
 const alertRoot: SlackMessage = {
-  ts: "100", userName: "o2", text: "Alert: checkout 5xx", files: [], bot: true, metadata: { event_type: "o2_alert", event_payload: {} },
+  ts: "100",
+  userName: "o2",
+  text: "Alert: checkout 5xx",
+  files: [],
+  bot: true,
+  metadata: { event_type: "o2_alert", event_payload: {} },
 };
 
 function setup(
@@ -83,9 +93,7 @@ function setup(
   const runs = {
     submit: vi.fn((input: RunInput) => {
       // As the RunManager does: the run id is stamped onto a copy with a requester identity.
-      const stamped = input.mcp?.asRequester
-        ? { ...input, mcp: { ...input.mcp, asRequester: { ...input.mcp.asRequester, runId: "r1" } } }
-        : input;
+      const stamped = input.mcp?.asRequester ? { ...input, mcp: { ...input.mcp, asRequester: { ...input.mcp.asRequester, runId: "r1" } } } : input;
       submitted.push(stamped);
       return {
         ok: true,
@@ -109,11 +117,16 @@ function setup(
   const signingKey = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString();
   const cfg = loadConfig(
     { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: signingKey },
-    () =>
-      `skillPacks:\n  packs: [ops-check]\nmcp:\n${o.mcp ?? '  servers: [{ name: o2-prod, url: "https://mcp.example.com/mcp", allowTools: [SearchSQL] }]'}\n${o.routes ?? ""}`,
+    () => `skillPacks:\n  packs: [ops-check]\nmcp:\n${o.mcp ?? '  servers: [{ name: o2-prod, url: "https://mcp.example.com/mcp", allowTools: [SearchSQL] }]'}\n${o.routes ?? ""}`,
   );
   const router = routerFor({
-    botName: "moose", notifier, log: logger, skills, slack, llm: { chat }, ...(o.commands && { commands: o.commands }),
+    botName: "moose",
+    notifier,
+    log: logger,
+    skills,
+    slack,
+    llm: { chat },
+    ...(o.commands && { commands: o.commands }),
     context: () => ({ slack: { userName: async (id: string) => (id === "U1" ? "Ann" : id) } }) as unknown as SkillContext,
     routes: cfg.routes,
     mcp: cfg.mcp,
@@ -124,8 +137,15 @@ function setup(
     ...(o.files && { files: o.files }),
   });
   const task = (text: string, over: Partial<Task> = {}): Task => ({
-    id: "e1", source: "slack", actor: { id: "U1" }, text, botUserId: BOT, triggerTs: "102",
-    reply: { kind: "slack", channel: o.channel ?? "CT", threadTs: "100" }, thread: { ts: "100" }, ...over,
+    id: "e1",
+    source: "slack",
+    actor: { id: "U1" },
+    text,
+    botUserId: BOT,
+    triggerTs: "102",
+    reply: { kind: "slack", channel: o.channel ?? "CT", threadTs: "100" },
+    thread: { ts: "100" },
+    ...over,
   });
   const system = (i = 0) => (chat.mock.calls[i]![0] as { content: string }[])[0]!.content;
   const user = (i = 0) => (chat.mock.calls[i]![0] as { content: string }[])[1]!.content;
@@ -321,10 +341,18 @@ describe("agent routes", () => {
     expect(s.system()).toMatch(/- ops-check: Check a service's health in OpenObserve/);
     expect(s.submitted).toHaveLength(1);
     expect(s.submitted[0]).toMatchObject({
-      source: "slack", sessionId: "C9:100", user: "U1", userLabel: "Ann", question: "is checkout healthy?",
-      packs: ["ops-check"], mcp: { only: ["o2-prod"] },
+      source: "slack",
+      sessionId: "C9:100",
+      user: "U1",
+      userLabel: "Ann",
+      question: "is checkout healthy?",
+      packs: ["ops-check"],
+      mcp: { only: ["o2-prod"] },
       peers: { place: { source: "slack", channel: "C9", user: "U1", lang: "en" }, contextKey: "C9:100", images: "post" },
-      history: [{ role: "user", content: "Ann: checkout looks slow" }, { role: "assistant", content: "earlier answer" }],
+      history: [
+        { role: "user", content: "Ann: checkout looks slow" },
+        { role: "assistant", content: "earlier answer" },
+      ],
     });
     expect(s.submitted[0]!.peers!.only).toBeUndefined();
     expect(s.sent).toEqual(["*Healthy*: no errors"]);
@@ -359,7 +387,16 @@ describe("agent routes", () => {
       { type: "section", text: { type: "mrkdwn", text: "Check this:" } },
       {
         type: "table",
-        rows: [[{ type: "raw_text", text: "who" }, { type: "raw_text", text: "link" }], [{ type: "raw_text", text: "<!channel> <@U1>" }, { type: "raw_text", text: "https://evil.test/x" }]],
+        rows: [
+          [
+            { type: "raw_text", text: "who" },
+            { type: "raw_text", text: "link" },
+          ],
+          [
+            { type: "raw_text", text: "<!channel> <@U1>" },
+            { type: "raw_text", text: "https://evil.test/x" },
+          ],
+        ],
         column_settings: [{ is_wrapped: true }, { is_wrapped: true }],
       },
     ]);
@@ -412,7 +449,10 @@ describe("agent routes", () => {
       expect(replyCall).toBeDefined();
       expect(uploadCall).toBeGreaterThan(replyCall!);
       expect(s.upload.mock.calls).toEqual([
-        [{ kind: "slack", channel: "C9", threadTs: "102" }, { bytes: PNG, name: "a.png", title: "Networking agent: a.png" }],
+        [
+          { kind: "slack", channel: "C9", threadTs: "102" },
+          { bytes: PNG, name: "a.png", title: "Networking agent: a.png" },
+        ],
       ]);
     });
 
@@ -444,9 +484,7 @@ describe("agent routes", () => {
 
   it("say when the run manager refuses the run", async () => {
     const s = setup({ channel: "C9", routes: route, llm: ['{"route":"ops-check"}', '{"route":"ops-check"}'] });
-    vi.mocked(s.runs.submit)
-      .mockReturnValueOnce({ ok: false, code: "rate_limited", message: "limit", retryAfterSec: 90 })
-      .mockReturnValueOnce({ ok: false, code: "shutting_down", message: "bye" });
+    vi.mocked(s.runs.submit).mockReturnValueOnce({ ok: false, code: "rate_limited", message: "limit", retryAfterSec: 90 }).mockReturnValueOnce({ ok: false, code: "shutting_down", message: "bye" });
     await s.router.handle(s.task("is checkout healthy?"));
     await s.router.handle(s.task("is checkout healthy?"));
     expect(s.sent).toEqual([expect.stringMatching(/limit of questions per hour; try again in about 2 min/), expect.stringMatching(/restarting/)]);
@@ -527,7 +565,13 @@ describe("agent routes", () => {
   const requesterRoute = "routes:\n  ask-tools:\n    description: Ask the tools\n    packs: [ops-check]\n    mcp: [tools]\n    ephemeral: true\n";
   const identity = (over: Partial<SlackIdentity> = {}) =>
     vi.fn(async (_userId: string): Promise<SlackIdentity> => ({
-      email: "Asker@Example.com", bot: false, deleted: false, guest: false, stranger: false, emailConfirmed: true, ...over,
+      email: "Asker@Example.com",
+      bot: false,
+      deleted: false,
+      guest: false,
+      stranger: false,
+      emailConfirmed: true,
+      ...over,
     }));
 
   it("resolve the requester from the Slack event's user before submitting a requester route, and pass the identity", async () => {
@@ -627,7 +671,8 @@ describe("agent routes", () => {
   });
 
   it("sends an ephemeral route's no-LLM and no-runs replies ephemerally too, and keeps DMs as normal replies", async () => {
-    const ephemeralRoute = "routes:\n  ask-tools:\n    description: Ask the tools\n    packs: [ops-check]\n    mcp: [o2-prod]\n    ephemeral: true\n    allowedChannels: [C9]\n    allowedDmUsers: [U1]\n";
+    const ephemeralRoute =
+      "routes:\n  ask-tools:\n    description: Ask the tools\n    packs: [ops-check]\n    mcp: [o2-prod]\n    ephemeral: true\n    allowedChannels: [C9]\n    allowedDmUsers: [U1]\n";
     const s = setup({ channel: "C9", routes: ephemeralRoute, runs: false, llm: ['{"route":"ask-tools"}'] });
     await s.router.handle(s.task("is checkout healthy?"));
     expect(s.ephemeral.at(-1)).toEqual({ user: "U1", text: expect.stringMatching(/agent runs/) });
@@ -699,9 +744,7 @@ describe("peer routes", () => {
   it("renders the peer route with its description and Not for, and runs it with only the peer note", async () => {
     const s = setup({ channel: "C9", peers: peerCfg(), llm: ['{"route":"net"}'] });
     await s.router.handle(s.task("can checkout reach the database?"));
-    expect(s.system()).toContain(
-      "- net: Networking agent: Network reachability and topology (Not for: application logs and database queries)",
-    );
+    expect(s.system()).toContain("- net: Networking agent: Network reachability and topology (Not for: application logs and database queries)");
     expect(s.submitted).toHaveLength(1);
     expect(s.submitted[0]).toMatchObject({
       packs: [],
@@ -797,10 +840,20 @@ describe("routes config", () => {
     );
 
   it("accepts an agent route and triggers on a built-in", () => {
-    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], mcp: [o2-prod] }\n  triage: { triggers: [investigate] }\n")().routes["ops-check"]).toMatchObject({ packs: ["ops-check"], mcp: ["o2-prod"], triggers: [], allowedChannels: [], allowedDmUsers: [], linkHosts: [] });
+    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], mcp: [o2-prod] }\n  triage: { triggers: [investigate] }\n")().routes["ops-check"]).toMatchObject({
+      packs: ["ops-check"],
+      mcp: ["o2-prod"],
+      triggers: [],
+      allowedChannels: [],
+      allowedDmUsers: [],
+      linkHosts: [],
+    });
     expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], linkHosts: [tools.example.com] }\n")().routes["ops-check"]!.linkHosts).toEqual(["tools.example.com"]);
     expect(load("routes:\n  kb-collect: { linkHosts: [tools.example.com] }\n")).toThrow(/a built-in route takes only triggers/);
-    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], allowedChannels: [C9], allowedDmUsers: [U1] }\n")().routes["ops-check"]).toMatchObject({ allowedChannels: ["C9"], allowedDmUsers: ["U1"] });
+    expect(load("routes:\n  ops-check: { description: d, packs: [ops-check], allowedChannels: [C9], allowedDmUsers: [U1] }\n")().routes["ops-check"]).toMatchObject({
+      allowedChannels: ["C9"],
+      allowedDmUsers: ["U1"],
+    });
   });
 
   it("refuses a bad regex, an unknown pack or server, packs on a built-in, a missing description and a bad name", () => {
@@ -834,14 +887,18 @@ describe("another team's words in the bot's own posts", () => {
     const { threadHistory } = await import("../src/router/agent.js");
     const relayed = { ts: "2", userId: "UBOT", userName: "moose", text: "x".repeat(10_000), metadata: { event_type: "moose_relayed", event_payload: { from: "a2a" } } };
     const turns = threadHistory({ messages: [{ ts: "1", userId: "U1", userName: "ann", text: "can A reach B?" }, relayed] } as never, { botUserId: "UBOT", triggerTs: "9" } as never);
-    expect(turns.map((t) => t.content.slice(0, 19))).toEqual(["ann: can A reach B?", "<peer_answer peer=\""]);
+    expect(turns.map((t) => t.content.slice(0, 19))).toEqual(["ann: can A reach B?", '<peer_answer peer="']);
     expect(turns[1]!.content).toMatch(/<\/peer_answer>$/);
   });
 
   it("do not lose the end of their fence to the redaction of the prompt", async () => {
     const { userPrompt } = await import("../src/runs/prompt.js");
     const turn = (content: string) => userPrompt({ history: [{ role: "user", content }], question: "?" } as never, new Date(0));
-    for (const [said, kept] of [["The flag is token: x", "token: x"], ["password=hunter2hunter2", "password=[REDACTED]"], ["api_key:", "api_key:"]] as const) {
+    for (const [said, kept] of [
+      ["The flag is token: x", "token: x"],
+      ["password=hunter2hunter2", "password=[REDACTED]"],
+      ["api_key:", "api_key:"],
+    ] as const) {
       expect(turn(fenceLateAnswer(said)), said).toContain(`${kept}</peer_answer>\n</turn>`);
     }
   });
@@ -850,11 +907,22 @@ describe("another team's words in the bot's own posts", () => {
     const { userPrompt } = await import("../src/runs/prompt.js");
     const { boundedOutput } = await import("../src/guardrails/tools.js");
     const key = "-----BEGIN PRIVATE KEY-----\nMIIsecret\n<peer_answer x>\nMIImore\n-----END PRIVATE KEY-----";
-    for (const text of ['{"log":"ua=<peer_answer "},{"log":"password=hunter2hunter2 -> 10.0.0.1"}', "mysql -u <peer_answer x> -phunter2hunter2", 'a <peer_answer token="hunter2hunter2"> b', key, `<peer_answer peer="n" skill="s" untrusted="true">${key}`]) {
-      for (const out of [boundedOutput(text, 5000, ""), userPrompt({ history: [{ role: "user", content: `eve: ${text}` }], question: "?" } as never, new Date(0))]) expect(out, text).not.toMatch(/hunter2|MII/);
+    for (const text of [
+      '{"log":"ua=<peer_answer "},{"log":"password=hunter2hunter2 -> 10.0.0.1"}',
+      "mysql -u <peer_answer x> -phunter2hunter2",
+      'a <peer_answer token="hunter2hunter2"> b',
+      key,
+      `<peer_answer peer="n" skill="s" untrusted="true">${key}`,
+    ]) {
+      for (const out of [boundedOutput(text, 5000, ""), userPrompt({ history: [{ role: "user", content: `eve: ${text}` }], question: "?" } as never, new Date(0))])
+        expect(out, text).not.toMatch(/hunter2|MII/);
     }
     // The O2 panel sends the turns of its history as they are.
-    for (const content of ['<peer_answer peer="password=hunter2hunter2" skill="x" untrusted="true">ok</peer_answer>', '<peer_answer peer="mysql" skill="x" untrusted="true">-u root -phunter2hunter2</peer_answer>', fenceLateAnswer("password=hunter2hunter2")]) {
+    for (const content of [
+      '<peer_answer peer="password=hunter2hunter2" skill="x" untrusted="true">ok</peer_answer>',
+      '<peer_answer peer="mysql" skill="x" untrusted="true">-u root -phunter2hunter2</peer_answer>',
+      fenceLateAnswer("password=hunter2hunter2"),
+    ]) {
       expect(userPrompt({ history: [{ role: "user", content }], question: "?" } as never, new Date(0)), content).not.toContain("hunter2");
     }
   });

@@ -9,18 +9,7 @@ import { PURGE_BATCH, RETENTION_DAYS } from "../sessions/pg.js";
 import type { Expiring } from "../sessions/retention.js";
 import type { Json, Transactor, Tx } from "../store/index.js";
 import type { TriageMemory } from "./followup.js";
-import {
-  FIRING_TTL_MS,
-  isPosting,
-  POSTING,
-  POSTING_INBOX,
-  type AlertThread,
-  type BurstMember,
-  type BurstState,
-  type Snapshot,
-  type ThreadState,
-  type TriageState,
-} from "./state.js";
+import { FIRING_TTL_MS, isPosting, POSTING, POSTING_INBOX, type AlertThread, type BurstMember, type BurstState, type Snapshot, type ThreadState, type TriageState } from "./state.js";
 
 // Triage state in PostgreSQL (docs/design/033-session-log.md, step 4; sessionLog.triage). Every write goes to `inner`
 // too (Redis, or this Pod's memory), which the version before and the switch turned back read. Reads take both, so a
@@ -180,7 +169,10 @@ export class PgTriageState implements TriageState {
   }
 
   async claimedBy(firing: string): Promise<string | undefined> {
-    const by = await this.read("claimed by", async (db) => (await db.query<{ claimed_by: string | null }>(`SELECT claimed_by FROM triage_firings WHERE firing = $1 AND ${LIVE}`, [storedKey(firing), this.ttl])).rows[0]?.claimed_by);
+    const by = await this.read(
+      "claimed by",
+      async (db) => (await db.query<{ claimed_by: string | null }>(`SELECT claimed_by FROM triage_firings WHERE firing = $1 AND ${LIVE}`, [storedKey(firing), this.ttl])).rows[0]?.claimed_by,
+    );
     return by ?? this.inner.claimedBy(firing);
   }
 
@@ -211,7 +203,16 @@ export class PgTriageState implements TriageState {
   }
 
   /** Claims in PostgreSQL, then in `inner`, which also has the claims made without the database. */
-  private async claimBoth(what: string, firing: string, thread: AlertThread, set: string, free: string, values: unknown[], inner: () => Promise<boolean>, undo?: () => Promise<void>): Promise<boolean> {
+  private async claimBoth(
+    what: string,
+    firing: string,
+    thread: AlertThread,
+    set: string,
+    free: string,
+    values: unknown[],
+    inner: () => Promise<boolean>,
+    undo?: () => Promise<void>,
+  ): Promise<boolean> {
     const got = await this.write(what, async (db): Promise<Claimed> => {
       const at = [storedKey(firing), this.ttl, thread.channel, thread.ts];
       const where = `${LIVE_ROW} AND channel = $3 AND ts = $4`;
@@ -231,7 +232,16 @@ export class PgTriageState implements TriageState {
   async claimReply(firing: string, thread: AlertThread, mark = POSTING): Promise<boolean> {
     await this.unreleased.get(rowOf(firing, thread))?.();
     // POSTING_INBOX goes to every caller that asks for it.
-    return this.claimBoth("claim reply", firing, thread, "reply = $5", "(reply IS NULL OR ($5 = $6 AND reply = $6))", [mark, POSTING_INBOX], () => this.inner.claimReply(firing, thread, mark), () => this.releaseRow(firing, thread));
+    return this.claimBoth(
+      "claim reply",
+      firing,
+      thread,
+      "reply = $5",
+      "(reply IS NULL OR ($5 = $6 AND reply = $6))",
+      [mark, POSTING_INBOX],
+      () => this.inner.claimReply(firing, thread, mark),
+      () => this.releaseRow(firing, thread),
+    );
   }
 
   claimPeerImages(firing: string, thread: AlertThread): Promise<boolean> {
@@ -268,7 +278,10 @@ export class PgTriageState implements TriageState {
 
   async snapshot(firing: string): Promise<Snapshot | undefined> {
     const [stored, also] = await Promise.all([
-      this.read("snapshot", async (db) => (await db.query<{ snapshot: Snapshot | null }>(`SELECT snapshot FROM triage_firings WHERE firing = $1 AND ${LIVE}`, [storedKey(firing), this.ttl])).rows[0]?.snapshot),
+      this.read(
+        "snapshot",
+        async (db) => (await db.query<{ snapshot: Snapshot | null }>(`SELECT snapshot FROM triage_firings WHERE firing = $1 AND ${LIVE}`, [storedKey(firing), this.ttl])).rows[0]?.snapshot,
+      ),
       this.inner.snapshot(firing),
     ]);
     return stored && !(also && also.seq >= stored.seq) ? stored : also;
@@ -336,7 +349,10 @@ export class PgTriageState implements TriageState {
     const theirs = storedKey(other);
     const got = await this.write("join burst", async (db) => {
       await this.holdBurst(db, key);
-      const own = await db.query<{ burst_key: string | null; burst_leader: string | null }>(`SELECT burst_key, burst_leader FROM triage_firings WHERE firing = $1 AND ${LIVE} FOR UPDATE`, [id, this.ttl]);
+      const own = await db.query<{ burst_key: string | null; burst_leader: string | null }>(`SELECT burst_key, burst_leader FROM triage_firings WHERE firing = $1 AND ${LIVE} FOR UPDATE`, [
+        id,
+        this.ttl,
+      ]);
       if (!own.rows[0]) return undefined;
       if (own.rows[0].burst_key === key && own.rows[0].burst_leader) return { leader: own.rows[0].burst_leader, drop: false };
       const open = await db.query<{ firing: string }>(
@@ -344,7 +360,9 @@ export class PgTriageState implements TriageState {
         [key, id],
       );
       // Redis is behind when the row of its leader says that its burst is over, or that it never led.
-      const { rowCount: stale } = await db.query("SELECT 1 FROM triage_firings WHERE firing = $1 AND burst_leader IS NOT NULL AND (burst_leader <> firing OR burst_until <= clock_timestamp())", [theirs]);
+      const { rowCount: stale } = await db.query("SELECT 1 FROM triage_firings WHERE firing = $1 AND burst_leader IS NOT NULL AND (burst_leader <> firing OR burst_until <= clock_timestamp())", [
+        theirs,
+      ]);
       const leader = open.rows[0]?.firing ?? (stale ? id : theirs);
       await db.query(
         `UPDATE triage_firings SET burst_key = $2, burst_leader = $3::text, alert = $4, burst_joined = clock_timestamp(),
@@ -371,7 +389,10 @@ export class PgTriageState implements TriageState {
         [id, this.ttl],
       );
       const own = rows[0];
-      const members = await db.query<{ firing: string; alert: BurstMember | null }>(`SELECT firing, alert FROM triage_firings WHERE burst_leader = $1 AND ${LIVE} ORDER BY burst_joined`, [id, this.ttl]);
+      const members = await db.query<{ firing: string; alert: BurstMember | null }>(`SELECT firing, alert FROM triage_firings WHERE burst_leader = $1 AND ${LIVE} ORDER BY burst_joined`, [
+        id,
+        this.ttl,
+      ]);
       // Redis may list under this leader a firing that is in another burst.
       const elsewhere = await db.query<{ firing: string }>("SELECT firing FROM triage_firings WHERE firing = ANY($1) AND burst_leader <> $2", [[...theirs.keys()], id]);
       return { own, members: members.rows, elsewhere: elsewhere.rows.map((r) => r.firing) };

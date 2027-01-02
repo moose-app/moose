@@ -56,9 +56,7 @@ export function triageOutputSchema(full: boolean, ruleFault = false): Record<str
       state: text("A few words, from its own query: 'still firing' or 'normal since <time UTC>'."),
       summary: text(`One or two plain sentences a person on call reads first: the conclusion and why. ${CITE}`),
       problem: text(`One sentence: what is wrong, on which object, since when, with the key number. ${CITE}`),
-      cause: text(
-        `One or two sentences: the cause, confirmed or inferred. If undetermined, say so, what was ruled out, and the one check that decides it. ${CITE}`,
-      ),
+      cause: text(`One or two sentences: the cause, confirmed or inferred. If undetermined, say so, what was ruled out, and the one check that decides it. ${CITE}`),
       impact: text(`One sentence: who or what is affected, or that none was found. ${CITE}`),
       rule: text("Only when the rule is at fault: one sentence on its wrong priority, defect or noise. Leave it out when the rule fits."),
       actions: {
@@ -106,6 +104,9 @@ export function triageOutputSchema(full: boolean, ruleFault = false): Record<str
 export const FIRST_LOOK_SCHEMA = triageOutputSchema(false);
 export const FULL_SCHEMA = triageOutputSchema(true);
 /** What an agent's `where` may name of an answer that may rest on source code. */
-export const CODE_FREE_SCHEMA = { ...FULL_SCHEMA, properties: Object.fromEntries(Object.entries(FULL_SCHEMA.properties as object).filter(([k]) => CODE_FREE_FIELDS.includes(k as keyof TriageOutput))) };
+export const CODE_FREE_SCHEMA = {
+  ...FULL_SCHEMA,
+  properties: Object.fromEntries(Object.entries(FULL_SCHEMA.properties as object).filter(([k]) => CODE_FREE_FIELDS.includes(k as keyof TriageOutput))),
+};
 /** For TriageObserver.asksRuleFault. */
 export const FULL_SCHEMA_RULE_FAULT = triageOutputSchema(true, true);

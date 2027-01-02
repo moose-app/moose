@@ -30,9 +30,13 @@ export function lateText(a: LateAnswer): string {
   if (a.state === "timeout") return zh ? `${name} 没有在限定时间内给出答复。` : `${name} did not answer in time.`;
   if (a.state === "failed" || !said) return zh ? `${name} 未能给出答复${said ? `：${said}` : "。"}` : `${name} could not answer${said ? `: ${said}` : "."}`;
   const head =
-    a.state === "input_required" ? (zh ? `*${name} 需要更多信息才能回答：*` : `*${name} needs more information to answer:*`)
-    : zh ? `*${name} 的答复*（由该团队的 agent 给出，未经核实）：`
-    : `*Answer of ${name}* (that team's agent, not verified):`;
+    a.state === "input_required"
+      ? zh
+        ? `*${name} 需要更多信息才能回答：*`
+        : `*${name} needs more information to answer:*`
+      : zh
+        ? `*${name} 的答复*（由该团队的 agent 给出，未经核实）：`
+        : `*Answer of ${name}* (that team's agent, not verified):`;
   return `${head}\n${said}${filesNote(a)}`;
 }
 
@@ -40,8 +44,7 @@ const filesNote = ({ files, lang }: LateAnswer): string =>
   !files ? "" : lang === "zh" ? `\n\n（附带的 ${files} 个文件无法在此显示）` : `\n\n(${files === 1 ? "1 attached file" : `${files} attached files`} cannot be shown here)`;
 
 /** An answer is gone on with. What the agent asks is for a person, and a failure leaves nothing to go on with: both are posted. */
-const woken = (a: LateAnswer): string | AgentAnswer =>
-  a.state === "completed" && a.text.trim() ? { from: a.displayName, text: `${a.text}${filesNote(a)}`, post: lateText(a) } : lateText(a);
+const woken = (a: LateAnswer): string | AgentAnswer => (a.state === "completed" && a.text.trim() ? { from: a.displayName, text: `${a.text}${filesNote(a)}`, post: lateText(a) } : lateText(a));
 
 export function createA2a(o: {
   cfg: Config;
@@ -79,30 +82,32 @@ export function createA2a(o: {
     }));
 
   return {
-    ...(agents.length > 0 && { peers: {
-      consult: createAskAgent({
-        agents,
-        botName: o.cfg.bot.name,
-        captureContent: o.cfg.telemetry.captureContent,
-        count,
-        log,
-        ...o.clock,
-        ...(late && {
-          later: (t) =>
-            late.db
-              .transaction(async (tx) => {
-                if (o.sessionLog && !(await o.sessionLog.asked(tx))) return false;
-                await late.tasks.add(tx, t);
-                return true;
-              })
-              .catch((err: unknown) => {
-                log.warn({ err: (err as Error).message, agent: t.agent }, "a2a: a late answer could not be waited for");
-                return false;
-              }),
+    ...(agents.length > 0 && {
+      peers: {
+        consult: createAskAgent({
+          agents,
+          botName: o.cfg.bot.name,
+          captureContent: o.cfg.telemetry.captureContent,
+          count,
+          log,
+          ...o.clock,
+          ...(late && {
+            later: (t) =>
+              late.db
+                .transaction(async (tx) => {
+                  if (o.sessionLog && !(await o.sessionLog.asked(tx))) return false;
+                  await late.tasks.add(tx, t);
+                  return true;
+                })
+                .catch((err: unknown) => {
+                  log.warn({ err: (err as Error).message, agent: t.agent }, "a2a: a late answer could not be waited for");
+                  return false;
+                }),
+          }),
         }),
-      }),
-      routes,
-    } }),
+        routes,
+      },
+    }),
     metrics: () => [
       "# HELP moose_a2a_tasks_total Questions to agents over A2A ended on this Pod, by agent and outcome; `late` ends once more as late_answered or late_failed.",
       "# TYPE moose_a2a_tasks_total counter",

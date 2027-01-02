@@ -411,7 +411,13 @@ export function groupsLine(groups: Record<string, string>[], budget = CONTEXT_CH
  */
 export function renderGrouped(others: number | undefined, link: string | undefined, lang: Lang): Rendered {
   const t = LABELS[lang].grouped(others, link);
-  return { text: t.replace(/^:link: /, "").replace(/<([^|>]+)\|([^>]+)>/, "$2").replace(/\*/g, ""), blocks: [context(t)] };
+  return {
+    text: t
+      .replace(/^:link: /, "")
+      .replace(/<([^|>]+)\|([^>]+)>/, "$2")
+      .replace(/\*/g, ""),
+    blocks: [context(t)],
+  };
 }
 
 /** The reply before any answer: posted at once, so the thread shows the alert is being looked at. */
@@ -428,7 +434,10 @@ export function renderNoFirstLook(lang: Lang): Rendered {
 
 /** The alert can't be triaged now (the database is down, or its runs kept dying). */
 export function renderUnavailable(lang: Lang): Rendered {
-  const t = lang === "zh" ? ":warning: 分诊暂时不可用,这条告警未分诊。稍后可 @ 我发送 `triage again` 重试。" : ":warning: Triage is temporarily unavailable; this alert was not triaged. Mention me with `triage again` later to run it.";
+  const t =
+    lang === "zh"
+      ? ":warning: 分诊暂时不可用,这条告警未分诊。稍后可 @ 我发送 `triage again` 重试。"
+      : ":warning: Triage is temporarily unavailable; this alert was not triaged. Mention me with `triage again` later to run it.";
   return { text: t.replace(/^:warning: /, ""), blocks: [context(t)] };
 }
 
@@ -569,7 +578,13 @@ export function renderIncidentMember(me: IncidentAlert, primary: { name: string;
 /** A new message in the incident's thread for an urgent alert that joined it: an edit alone would notify nobody. */
 export function renderUrgentJoin(a: { name: string; priority: number; link?: string }, lang: Lang): Rendered {
   const t = LABELS[lang].urgentJoined(a.priority, alertLink(a));
-  return { text: t.replace(/^:rotating_light: /, "").replace(/\*/g, "").replace(/<([^|>]+)\|([^>]+)>/, "$2"), blocks: [context(t)] };
+  return {
+    text: t
+      .replace(/^:rotating_light: /, "")
+      .replace(/\*/g, "")
+      .replace(/<([^|>]+)\|([^>]+)>/, "$2"),
+    blocks: [context(t)],
+  };
 }
 
 /** The modal for one optional sentence on a label; `metadata` comes back with its submit. */
