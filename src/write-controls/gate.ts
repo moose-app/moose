@@ -1,6 +1,8 @@
 import type { Logger } from "pino";
+import { inboxRun } from "../inbox/context.js";
 import type { JiraApi } from "../integrations/jira.js";
 import type { OnyxClient } from "../integrations/onyx.js";
+import { Withdrawn } from "../sessions/cause.js";
 import type { Transactor } from "../store/index.js";
 import type { Tx } from "../store/index.js";
 import { checkWrite, covers, type Freeze, type WriteControls, type WriteDecision, type WriteTarget } from "../store/write-controls.js";
@@ -27,13 +29,19 @@ export const WRITE_TYPES = ["kb", "ticket", "page"] as const;
 /** Checked as writes alone, which a `stop actions` does not cover. */
 export const WRITE_ONLY = [...WRITE_TYPES, "code", "create_ticket"] as const;
 
-/** Throws WriteRefused unless a write of this kind may happen now. */
+/** Throws WriteRefused unless a write of this kind may happen now, Withdrawn when a person cancelled what asks for it. */
 export type WriteGate = (actionType: (typeof WRITE_TYPES)[number]) => Promise<void>;
 
-export function createGate(db: Transactor, controls: WriteControls, log: Pick<Logger, "warn">): WriteGate {
+/** `withdrawn`: whether what is being handled is still asked for (`SessionLog.noLongerAsked`). */
+export function createGate(db: Transactor, controls: WriteControls, log: Pick<Logger, "warn">, withdrawn?: () => Promise<Withdrawn["why"] | undefined>): WriteGate {
   return async (actionType) => {
     const d = await checkWrite(db, controls, { kind: "write", actionType });
-    if (d.allowed) return;
+    if (d.allowed) {
+      if ((await withdrawn?.()) === "cancelled") throw new Withdrawn("cancelled");
+      const run = inboxRun.getStore();
+      if (run) run.wrote = true;
+      return;
+    }
     log.warn({ actionType, by: d.by, reason: d.reason }, "write refused");
     // The database's own error text stays in the log.
     throw new WriteRefused(d.by === "unavailable" ? "I cannot check whether writes are stopped" : d.reason, undefined, d.by);

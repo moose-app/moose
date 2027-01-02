@@ -86,6 +86,7 @@ agents:
 | `outcome="expired"` | A delayed event was found more than 6 hours late, as after a long outage |
 | `outcome="removed"` | Events, also delayed ones, of an agent that no Pod has had in its configuration for 24 hours |
 | `outcome="private_channel"`, `"superseded"`, `"deleted"` | The channel is private, or for `run.completed` a DM or one that Slack does not describe; the same alert came with metadata; the thread's stored content was deleted (with `sessionLog`), or the message that the agent would reply to |
+| `outcome="cancelled"` | A person sent `cancel` in the thread ([the session log](database.md#the-session-log)) |
 | `outcome="overturned"` | Triage gave another answer, its alert was merged into another incident, or a person rated the answer as wrong |
 
 To stop an agent, remove it: its waiting events end after 24 hours. Put back sooner, it runs them.

@@ -36,8 +36,8 @@ import { evidenceUrl, type Shortener } from "./links.js";
 import type { TriageObserver } from "./observer.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT, type TriageOutput } from "./output.js";
 import { inboxRun, Interrupted } from "../inbox/context.js";
-import { cause, flow, inFlow, SessionErased, withoutEvent, type Cause } from "../sessions/cause.js";
-import { erasedNotice, type SessionLog } from "../sessions/log.js";
+import { cause, flow, inFlow, Withdrawn, withoutEvent, type Cause } from "../sessions/cause.js";
+import { withdrawnNotice, type SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import { RECALL_NOTE } from "../sessions/recall.js";
 import { startRun } from "../sessions/run.js";
@@ -468,20 +468,27 @@ export class TriageService {
   /** Why an alert's triage runs, whatever brings it about: its own post, not the event or the alert handled now. */
   private causeOf(e: AlertEvent, team: string): Cause {
     const event = cause.getStore()?.event;
-    return { keys: [sessionKey.alert(e.org, firingKey(e)), sessionKey.slack(team, e.channel, e.ts)], at: new Date(Number(e.ts) * 1000).toISOString(), ...(event && { event }) };
+    return { keys: [sessionKey.alert(e.org, firingKey(e)), sessionKey.slack(team, e.channel, e.ts)], by: null, at: new Date(Number(e.ts) * 1000).toISOString(), ...(event && { event }) };
   }
 
   /** For what a person asks for now: the cause of an alert's runs, counted from the click or the command. */
   private async askedNow(): Promise<((e: AlertEvent) => Cause) | undefined> {
     const team = await this.team();
     if (!team) return undefined;
-    const at = cause.getStore()?.at ?? (await this.o.sessionLog!.now());
-    return (e) => ({ ...this.causeOf(e, team), at });
+    const c = cause.getStore();
+    const at = c?.at ?? (await this.o.sessionLog!.now());
+    return (e) => ({ ...this.causeOf(e, team), by: c?.by, at });
   }
 
-  /** False when a deletion came after what is handled was asked: nothing more is run or posted for it. */
+  /** False when what is handled was stopped, or a deletion came after it: nothing more is run or posted for it. */
   private async wanted(): Promise<boolean> {
     return !this.o.sessionLog || (await this.o.sessionLog.stillAsked());
+  }
+
+  /** Withdrawn unless `wanted`. */
+  private async stillWanted(): Promise<void> {
+    const why = await this.o.sessionLog?.noLongerAsked();
+    if (why) throw new Withdrawn(why);
   }
 
   /** Runs `work` for the alert itself: neither the event nor the alert handled now decides whether it may. */
@@ -685,7 +692,7 @@ export class TriageService {
       }
     }
     const server = this.serverOf(e);
-    if (typeof server !== "string") return decline(server.why, `I don't triage alerts from ${e.baseUrl}, org ${e.org}.`);
+    if (typeof server !== "string") return decline(server.why, redact(`I don't triage alerts from ${e.baseUrl}, org ${e.org}.`).text);
     const firing = c.again ? `${firingKey(e)}#again:${c.ts}` : firingKey(e);
     this.o.log.info({ channel: c.channel, ts: c.threadTs, user: c.user, again: c.again, identity: e.identity, firing }, "triage requested");
     const mine = (await this.o.state.threads(firing)).find((x) => x.channel === c.channel && x.ts === c.threadTs);
@@ -892,9 +899,9 @@ export class TriageService {
       packs: this.packsOf(f.channel),
       ...(this.o.cfg.triage.requestedChain && { chain: this.o.cfg.triage.requestedChain }),
     };
-    const leaveOut = () => {
-      this.o.log.info(ctx, "triage: follow-up left out; its session's content was deleted");
-      return this.update(o.firing, { channel: f.channel, ts: f.threadTs }, replyTs, renderNotice(erasedNotice(f.text)));
+    const leaveOut = (why: Withdrawn["why"]) => {
+      this.o.log.info({ ...ctx, why }, "triage: follow-up left out; stopped, or its session's content was deleted");
+      return this.update(o.firing, { channel: f.channel, ts: f.threadTs }, replyTs, renderNotice(withdrawnNotice(why, f.text)));
     };
     let refused: string | undefined;
     const prior = { evidence: memory.evidence, ...(memory.folders && { folders: memory.folders }) };
@@ -903,8 +910,8 @@ export class TriageService {
       const as: RunAs = { thread: { channel: f.channel, ts: f.threadTs }, route: "triage-followup", name: `followup:${o.record}`, askedBy: f.user };
       run = await this.phase(input, (s) => (s === o.server ? e.org : undefined), ctx, as, prior, { refused: (why) => (refused = why) });
     } catch (err) {
-      if (!(err instanceof SessionErased)) throw err;
-      return leaveOut();
+      if (!(err instanceof Withdrawn)) throw err;
+      return leaveOut(err.why);
     }
     const answered = run && (run.record.state === "done" || run.record.state === "budget_exhausted") && run.answer.trim() ? run : undefined;
     // The memory as it is now: a follow-up that finished meanwhile may have added to it.
@@ -924,7 +931,8 @@ export class TriageService {
           footer: { queries: answered.record.toolCalls, seconds: Math.round(answered.record.durationMs / 1000) },
         })
       : renderFollowUpFailed(run?.record.reason ?? (run ? "the model gave no answer" : (refused ?? "the run didn't start")), lang);
-    if (!(await this.wanted())) return leaveOut();
+    const why = await this.o.sessionLog?.noLongerAsked();
+    if (why) return leaveOut(why);
     await this.update(o.firing, { channel: f.channel, ts: f.threadTs }, replyTs, shown, answered ? meta(true) : undefined);
     this.o.log.info({ ...ctx, replyTs, state: run?.record.state, answered: !!answered, traceId: run?.record.traceId }, "triage: follow-up answered");
   }
@@ -1188,7 +1196,7 @@ export class TriageService {
     let leads = run.incidentId;
     try {
       // Before it can join, or be joined by, other alerts.
-      if (!(await this.wanted())) throw new SessionErased();
+      await this.stillWanted();
       await this.show(firing, own, 1, renderPending(lang));
       triageEvent(span, "reply.pending");
       this.o.log.info({ channel: e.channel, ts: e.ts, alert: e.alertName, identity: e.identity, firing, record: key, traceId: spanTraceId(span) }, "triage started");
@@ -1202,8 +1210,8 @@ export class TriageService {
           // A restart without Redis, or a Pod lost before the final reply, leaves nothing to list this alert in.
           const s = await this.o.state.snapshot(primary.firing);
           if (!s || (concluded && s.seq < FINAL_SEQ)) return false;
-          // Nor is there a conclusion to join once its content was deleted.
-          if (team && !(await this.o.sessionLog!.asked(tx, this.causeOf(primary.alert, team)))) return false;
+          // Nor is there a conclusion to join once its content was deleted, and after a stop it gets no more updates.
+          if (team && !(await inFlow(primary, () => this.o.sessionLog!.asked(tx, this.causeOf(primary.alert, team))))) return false;
           if (!burst) return true;
           const alone = async () => (await this.o.state.burst(firing)).members.length <= 1;
           if (!(await alone())) return false;
@@ -1364,7 +1372,7 @@ export class TriageService {
         end.result = { verdict: shown.verdict, confidence: shown.confidence, urgency: shown.urgency, ...(fullOut?.revision && { revision: fullOut.revision }) };
       }
       // A deletion since the run ended: nothing else stops its answer. Asked again before it is posted.
-      if (!(await this.wanted())) throw new SessionErased();
+      await this.stillWanted();
       // Before the final reply: a follow-up to it finds the memory.
       await this.o.state.remember(firing, memoryOf(key, { alert: e, phases, groups, ...(unread && { unread }) }));
       const traceId = spanTraceId(span);
@@ -1401,7 +1409,7 @@ export class TriageService {
       // Before the reply that people rate.
       if (fullOut) await this.tellObserver(e, firing, key, full!.record, unread);
       const shownLast = await listed(final, true);
-      if (!(await this.wanted())) throw new SessionErased();
+      await this.stillWanted();
       await this.show(firing, own, FINAL_SEQ, shownLast, full?.peerImages);
       // Alerts that joined or left while the runs went on, or, after no answer at all, their own triages.
       await letGo?.();
@@ -1411,16 +1419,16 @@ export class TriageService {
       await record();
       this.o.log.info({ firing, record: key, threads, firstLook: first?.record.state, full: full?.record.state, verdict: shown?.verdict, traceId }, "triage done");
     } catch (err) {
-      if (!(err instanceof SessionErased)) {
+      if (!(err instanceof Withdrawn)) {
         end.error = err instanceof Error ? err.message : String(err);
         throw err;
       }
       end.outcome = "stopped";
-      this.o.log.info({ firing, record: key }, "triage: stopped; its session's content was deleted");
+      this.o.log.info({ firing, record: key, why: err.why }, "triage: stopped");
       // As after no answer: the alerts that joined get their own triages.
       if (leads) await this.concluded(leads, [], false);
       if (run.burst && this.o.cfg.triage.burst.enabled) await this.leaveBurst(e, firing, server);
-      await this.show(firing, own, FINAL_SEQ, renderStopped(lang));
+      await this.show(firing, own, FINAL_SEQ, renderStopped(lang, err.why));
       await letGo?.();
       letGo = undefined;
       if (leads) this.background(this.disband(leads, firing), { firing });
@@ -1563,11 +1571,11 @@ export class TriageService {
     await this.triage(e, firing, server, { incidentId: m.incidentId });
   }
 
-  /** The primary got no answer: its members are triaged alone. */
-  private async disband(id: string, primary: string): Promise<void> {
+  /** The primary got no answer, or gets no more: its members, but for those in `keep`, are triaged alone. */
+  private async disband(id: string, primary: string, keep: readonly string[] = []): Promise<void> {
     const i = await this.o.incidents!.get(id);
     if (i?.primary.firing !== primary) return;
-    for (const m of i.members) {
+    for (const m of i.members.filter((x) => !keep.includes(x.firing))) {
       const out = await this.o.incidents!.split(m.id);
       if (out) this.apart(m, () => this.onItsOwn(m.alert, () => withoutEvent(() => this.triageAlone(out.member))));
     }
@@ -1607,7 +1615,10 @@ export class TriageService {
         // Alerts of one incident arrive together: one run for them.
         await sleep(triage.burst.quietSec * 1000);
         // Without an answer the reply keeps saying what it doesn't cover; the next change tries again.
-        if (!(await this.reconclude(id))) break;
+        if (await this.reconclude(id)) continue;
+        // Stopped, it gets no more updates: the alerts that its conclusion does not cover are triaged on their own.
+        if ((await this.onItsOwn(i.primary.alert, async () => this.o.sessionLog?.noLongerAsked())) === "cancelled") await this.disband(id, firing, i.concluded);
+        break;
       }
     } finally {
       await letGo();
@@ -1670,8 +1681,8 @@ export class TriageService {
     try {
       run = await this.onItsOwn(e, update);
     } catch (err) {
-      if (!(err instanceof SessionErased)) throw err;
-      this.o.log.info({ firing, incident: id }, "triage: incident conclusion not updated; its session's content was deleted");
+      if (!(err instanceof Withdrawn)) throw err;
+      this.o.log.info({ firing, incident: id, why: err.why }, "triage: incident conclusion not updated; stopped, or its session's content was deleted");
       return false;
     }
     // Never submitted (shutting down, rate limited): no attempt to count.
@@ -1757,7 +1768,7 @@ export class TriageService {
     this.apart(member, () => (asked ? cause.run(asked(member.alert), alone) : alone()));
     this.background(withoutEvent(() => this.refresh(from)), { firing: member.firing });
     const stale = lost ? " The first alert's reply can't be updated: its state was lost in a restart." : "";
-    return `Split out ${member.alert.alertName}: it gets a triage of its own, in its thread.${stale}`;
+    return `Split out ${redact(member.alert.alertName, { names: true }).text}: it gets a triage of its own, in its thread.${stale}`;
   }
 
   /** `@bot split` and `@bot merge <link>`. */
@@ -1786,7 +1797,8 @@ export class TriageService {
     if (theirs.incident.closed) return say("That alert's triage gave no answer: there is no conclusion to join.");
     const primary = theirs.incident.primary;
     const team = await this.team();
-    if (team && !(await this.o.sessionLog!.stillAsked(this.causeOf(primary.alert, team)))) return say("That alert's stored content was deleted: there is no conclusion to join.");
+    const why = team && (await inFlow(primary, () => this.o.sessionLog!.noLongerAsked(this.causeOf(primary.alert, team))));
+    if (why) return say(why === "erased" ? "That alert's stored content was deleted: there is no conclusion to join." : "That alert's triage was cancelled: its conclusion gets no more updates, so nothing can join it.");
     if (primary.alert.baseUrl !== mine.member.alert.baseUrl || primary.alert.org !== mine.member.alert.org) return say("Alerts of different O2 platforms or orgs can't be one incident.");
     const moved = [mine.incident.primary, ...mine.incident.members];
     if (moved.some((m) => m.alert.channel !== primary.alert.channel)) return say("Alerts of different channels stay apart: their readers may differ.");
@@ -1814,7 +1826,7 @@ export class TriageService {
       await incidents.release(theirs.incident.id, owner);
     }
     this.background(withoutEvent(() => this.refresh(theirs.incident.id)), { firing: primary.firing });
-    await say(`Merged into the incident of ${primary.alert.alertName}.`);
+    await say(`Merged into the incident of ${redact(primary.alert.alertName, { names: true }).text}.`);
   }
 
   /** The triage's model chain; undefined leaves it on the agent chain. */
@@ -1881,7 +1893,7 @@ export class TriageService {
 
   /**
    * One run with its own ledger (after `prior`'s entries, which the answer may cite too); undefined when it couldn't
-   * be submitted (queue full, shutting down). SessionErased when its session's content was deleted after it was asked,
+   * be submitted (queue full, shutting down). Withdrawn when its session's content was deleted after it was asked,
    * Interrupted when its inbox event is to be handled again.
    */
   private async phase(

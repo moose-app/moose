@@ -324,7 +324,8 @@ export class ActionService {
     const made = await this.o.db.transaction(async (tx) => {
       // First: it holds the sessions of what is handled and of the thread, for all that follows.
       if (!asked) await log?.hold(tx, keys);
-      else if (log && !(await log.asked(tx, { ...asked, keys }))) return { refused: "this thread's stored content was deleted after that was asked" };
+      const why = asked && (await log?.withdrawn(tx, { ...asked, keys }));
+      if (why) return { refused: why === "erased" ? "this thread's stored content was deleted after that was asked" : "a person cancelled that" };
       // A call made again after a lost Pod returns what it made the first time: nothing below may refuse it.
       const made = runCall ? await this.store.byRunCall(tx, runCall) : undefined;
       if (made) return { action: made, existing: true };
@@ -627,6 +628,8 @@ export class ActionService {
         const gone = await type.accept?.(tx, parsed.data);
         const now = (await this.store.get(tx, a.id, true))!;
         if (now.state !== "approved" || now.expired) throw new Retry();
+        // One that a person approved is theirs by now.
+        if (!a.approver && a.flowId && (await this.o.sessionLog?.stopped(tx, a.flowId, a.createdAt))) throw new Dropped("a person cancelled what asked for it");
         if (gone) throw new Dropped(gone);
         const decision = await this.o.controls.check(tx, this.writeTarget(a)!, a.approver ? a.decidedAt! : undefined);
         if (!decision.allowed) throw new Dropped(decision.reason, !a.approver || decision.by !== "stop");

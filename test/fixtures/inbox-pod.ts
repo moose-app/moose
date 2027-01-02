@@ -24,6 +24,7 @@ import { PiAgentRunner, type PiRunnerOptions } from "../../src/runs/pi-runner.js
 import type { RunInput, RunResult } from "../../src/runs/types.js";
 import { SkillPackIndex } from "../../src/skillpacks/index.js";
 import { agentRoute } from "../../src/router/agent.js";
+import { createCancel } from "../../src/sessions/cancel.js";
 import { SessionLog, type RunsMode } from "../../src/sessions/log.js";
 import { PgSessions, type NewEntry } from "../../src/sessions/pg.js";
 import { Places } from "../../src/sessions/places.js";
@@ -213,7 +214,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
     botWorkspace: async () => ({ teamId: "T1" }),
     thread: async (channel: string, ts: string) => (o.thread ? await o.thread(ts) : await q<{ ts: string; threadTs: string | null; metadata: { event_type: string } | null }>("SELECT ts, thread_ts AS \"threadTs\", metadata FROM fake_slack WHERE channel = $1 AND ts = $2", [channel, ts])) as never,
   };
-  const sessionLog = o.logged ? new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent, retryMs: [1], sessions: new Sessions(), ...(o.runs && { runs: o.runs }), key: o.key ?? "k".repeat(32) }) : undefined;
+  const sessionLog = o.logged ? new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent, retryMs: [1], watchMs: 100, sessions: new Sessions(), ...(o.runs && { runs: o.runs }), key: o.key ?? "k".repeat(32) }) : undefined;
 
   let runCount = 0;
   const inputs: RunInput[] = [];
@@ -287,6 +288,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
     () => (o.noTriage ? undefined : triage),
     o.command,
     durable,
+    sessionLog && createCancel({ db, sessionLog, cfg: { identity: { admins: ["UADMIN"] }, writeControls: { sre: [] } }, log: silent }),
   );
   Object.assign(slackEntry.app.client.chat, api.chat);
   Object.assign(slackEntry.app.client.reactions, api.reactions);
