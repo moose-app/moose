@@ -201,6 +201,13 @@ describe("propose_restart", () => {
     expect(propose).toHaveBeenCalledWith(expect.objectContaining({ requester: "triage", labelled: ["prod-1"], channel: "C1", threadTs: "1.0" }));
   });
 
+  it("shows of a reason only what may be shown", async () => {
+    const propose = vi.fn(async (_p: unknown) => ({ ok: true, existing: false, action: { id: "a1", cluster: "prod-1" } }));
+    const tool = proposeTool({ propose } as unknown as ActionService, { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed } as never, clean: (t) => t.replace("copied", "") });
+    await tool.execute("c", { namespace: "pay", deployment: "payment-api", reason: "stuck copied", evidence: ["E1"] });
+    expect(propose).toHaveBeenCalledWith(expect.objectContaining({ reason: "stuck " }));
+  });
+
   it("passes the alert under triage with the proposal", async () => {
     const propose = vi.fn(async (_p: unknown) => ({ ok: true, existing: false, action: { id: "a1", cluster: "prod-1" } }));
     const alert = { org: "default", baseUrl: "https://o2.example.com", alertId: "a1", name: "Errors", groups: [{}] };

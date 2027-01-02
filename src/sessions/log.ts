@@ -85,6 +85,8 @@ export interface RunSpec {
   given?: Json;
   /** What its answer has to look like. A run that was told otherwise starts again. */
   outputSchema?: Record<string, unknown>;
+  /** What those who read the session get of its result, if that is less than all of it; undefined: only how it ended. */
+  told?: (r: RunResult) => Pick<RunResult, "answer" | "output"> | undefined;
 }
 
 export interface LoggedRun {
@@ -470,6 +472,7 @@ export class SessionLog {
     const { spec } = run;
     const keys: [string, ...string[]] = [spec.key, ...(storing ? (cause.getStore()?.keys ?? []).filter((k) => k !== spec.key) : [])];
     const body = { route: spec.route, ...(spec.phase && { phase: spec.phase }), state: r.state, ...(r.errorType && { errorType: r.errorType }) };
+    const told = spec.told ? spec.told(r) : r;
     const ended = await this.attempt("end", async (tx) => {
       const held = await this.sessions.holdAll(tx, keys);
       const { rowCount } = await pgTx(tx).query("UPDATE runs SET state = $3, ended_at = clock_timestamp() WHERE id = $1 AND epoch = $2 AND state = 'running'", [run.id, run.epoch, r.state]);
@@ -480,7 +483,7 @@ export class SessionLog {
       if (run.journal) await forgetReplay(tx, [run.id]);
       await this.write(tx, {
         key: spec.key, kind: "result", visibility: run.visibility, runId: run.id, dedupeKey: `run:${run.id}:${run.epoch}:end`, askedAt: run.askedAt,
-        ...(spec.private ? { body } : { body: { ...body, ...(r.output !== undefined ? { output: r.output as Json } : { answer: r.answer }) }, data: r as unknown as Json }),
+        ...(spec.private ? { body } : { body: { ...body, ...(told && (told.output !== undefined ? { output: told.output as Json } : { answer: told.answer })) }, data: r as unknown as Json }),
       }, held);
       await storing?.(tx, keys);
       return "ended";

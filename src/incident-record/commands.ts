@@ -13,7 +13,7 @@ import type { Transactor } from "../store/index.js";
 import { sessionKey } from "../store/sessions.js";
 import type { Task } from "../task.js";
 import type { TriageMemory } from "../triage/followup.js";
-import { Ledger } from "../triage/ledger.js";
+import { isObserved, Ledger } from "../triage/ledger.js";
 import { evidenceUrl } from "../triage/links.js";
 import { WriteRefused } from "../write-controls/gate.js";
 import { byTime, clean, draftSections, emptySections, MAX_TEXT, MAX_TITLE, markdown, SECTIONS, slackLines, storageBody, type Doc, type Evidence, type Section } from "./draft.js";
@@ -524,7 +524,7 @@ function triageEvidence(memory: TriageMemory, channel: string, evidence: Evidenc
   const ids = new Map<string, string>();
   for (const cited of answer.evidence) {
     const q = ledger.get(cited.id);
-    const url = q && q.trust !== "agent" ? evidenceUrl(q, memory.alert.baseUrl, ledger) : undefined;
+    const url = q && isObserved(q) ? evidenceUrl(q, memory.alert.baseUrl, ledger) : undefined;
     if (!q || !url) continue;
     let e = evidence.find((x) => x.url === url);
     if (!e) {

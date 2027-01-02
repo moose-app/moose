@@ -8,12 +8,15 @@ import { z } from "zod";
 import { outsideInterfaces, reapUser, serveAgent } from "./isolation.js";
 import { bridge, EGRESS_PORT, EGRESS_SOCKET, egressProxy, MODEL_PORT, MODEL_SOCKET, modelProxy } from "./proxies.js";
 
-// The coding host's three programs, each its own service (deploy/coding-runner), and the review runner
-// (deploy/review-runner):
+// The coding host's three programs, each its own service (deploy/coding-runner), the review runner
+// (deploy/review-runner) and the three programs of an investigation workspace (deploy/workspace):
 //   run <config.yaml>          claims jobs, as the runner's user; holds the secrets
 //   agent-exec                 one command, as the agent's user, in a network namespace of its own
 //   egress-proxy <allow.yaml>  the allowlisting proxy
 //   review <config.yaml>       claims review or command jobs and runs the review engine
+//   workspace-sync <config.yaml>      keeps the mirrors up to date; holds the Git token
+//   workspace <config.yaml>           reads the mirrors for the executor; holds nothing
+//   workspace-executor <config.yaml>  takes Moose's calls and filters what leaves; holds the relay key
 
 const log = pino(pino.destination(2));
 
@@ -102,14 +105,32 @@ async function runReview(path: string): Promise<void> {
   process.exit(0);
 }
 
+async function runWorkspace(program: "sync" | "workspace" | "executor", path: string): Promise<void> {
+  const { workspaceConfigSchema } = await import("./workspace/contract.js");
+  const config = workspaceConfigSchema.parse(parse(await readFile(path, "utf8")));
+  const stop = new AbortController();
+  for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => stop.abort(new Error("the program is stopping")));
+  if (program === "sync") await (await import("./workspace/sync.js")).syncMain(config, process.env, log, stop.signal);
+  else if (program === "workspace") await (await import("./workspace/workspace.js")).workspaceMain(config, log, stop.signal);
+  else await (await import("./workspace/executor.js")).executorMain(config, process.env, log, stop.signal);
+  process.exit(0);
+}
+
 const [command, file] = process.argv.slice(2);
 const commands: Record<string, (() => Promise<void>) | undefined> = {
   "agent-exec": agentExec,
-  ...(file && { run: () => runHost(file), "egress-proxy": () => serveEgress(file), review: () => runReview(file) }),
+  ...(file && {
+    run: () => runHost(file),
+    "egress-proxy": () => serveEgress(file),
+    review: () => runReview(file),
+    "workspace-sync": () => runWorkspace("sync", file),
+    workspace: () => runWorkspace("workspace", file),
+    "workspace-executor": () => runWorkspace("executor", file),
+  }),
 };
 const chosen = commands[command ?? ""];
 if (!chosen) {
-  console.error("usage: main.js run <config.yaml> | agent-exec | egress-proxy <allow.yaml> | review <config.yaml>");
+  console.error("usage: main.js run <config.yaml> | agent-exec | egress-proxy <allow.yaml> | review <config.yaml> | workspace-sync <config.yaml> | workspace <config.yaml> | workspace-executor <config.yaml>");
   process.exit(2);
 }
 chosen().catch((err: Error) => {

@@ -36,6 +36,9 @@ export const SHOWN_CHARS = { state: 160, summary: 500, problem: 400, cause: 500,
 export const SHOWN_ACTIONS = 3;
 export const SHOWN_EVIDENCE = 8;
 
+/** Those that hold no text: what is left of an answer where source code may have shaped the rest. */
+export const CODE_FREE_FIELDS: readonly (keyof TriageOutput)[] = ["verdict", "confidence", "urgency", "revision", "rule_fault"];
+
 const text = (description: string) => ({ type: "string", minLength: 1, description });
 const CITE = "Cite the results it rests on inline as [E<n>], e.g. [E3] or [E3][E5].";
 
@@ -102,5 +105,7 @@ export function triageOutputSchema(full: boolean, ruleFault = false): Record<str
 /** Built once: the run's validator is cached per schema object. */
 export const FIRST_LOOK_SCHEMA = triageOutputSchema(false);
 export const FULL_SCHEMA = triageOutputSchema(true);
+/** What an agent's `where` may name of an answer that may rest on source code. */
+export const CODE_FREE_SCHEMA = { ...FULL_SCHEMA, properties: Object.fromEntries(Object.entries(FULL_SCHEMA.properties as object).filter(([k]) => CODE_FREE_FIELDS.includes(k as keyof TriageOutput))) };
 /** For TriageObserver.asksRuleFault. */
 export const FULL_SCHEMA_RULE_FAULT = triageOutputSchema(true, true);

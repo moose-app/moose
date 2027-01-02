@@ -76,6 +76,7 @@ agents:
 ```
 
 - **The agent gets** which agent ran, its run id and `state` (`done` or `budget_exhausted`), and the alert. Of triage also `output`, `complete` and `alert.primary`. **Of a route or an agent it gets no answer text**, only the name of the event that started it (`slack.mention` for a route, `agent.answer` when it goes on with another team's agent's late answer) and, if it came through the inbox (`inbox.slack`, or an event that started an agent), its id. The answer is in the thread, unless an agent has `reply: none`.
+- **Of a triage that read source code** (`investigate`) `output` has no text, only `verdict`, `confidence`, `urgency`, `revision` and `rule_fault`, and the event has `readCode: true`. With `investigate` configured, the start is refused when `where` names a field of triage's `output` that is text.
 - **An agent that reads the thread needs `delayMinutes`:** its event is stored with the result, so without a wait it may start before Slack shows the answer.
 - **Once per alert.** Triage may answer again: an update of its incident, `triage again`, a post of the same alert in another channel. The agent acts once, and only while the answers agree with `where`. One that disagrees ends the wait, also from a channel that is not in `channels`. So does a rating of triage's answer as wrong, for good, and a merge into another incident with `alert.primary: true`.
 - **That holds for triage's answers only, not down a chain.** When triage changes its mind after your agent has answered, an agent that follows yours still runs.

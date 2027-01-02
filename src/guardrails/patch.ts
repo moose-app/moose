@@ -159,7 +159,7 @@ function harmless(key: string, separator: string, value: string, from: string): 
 
 // What redact() does not take for an assignment: apiToken: string = "…", token == "…", get("API_TOKEN", "…"). It only
 // adds refusals.
-const QUOTED_AFTER_NAME = /(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)[^\n]{0,80}?(["'`])[^"'`\s]{6,}\1/i;
+const QUOTED_AFTER_NAME = /(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)[^\n]{0,80}?(["'`])[^"'`\s]{6,}\1/gi;
 
 const WORD = /[\w-]+/g;
 const SECRET_WORD = /pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential/i;
@@ -173,41 +173,71 @@ const GIVEN_QUOTED = /["'\]?!]{0,3}(?:[ \t]{0,20}:[ \t]{0,20}[\w.[\]|<> ]{1,60}?
 /** Whether a quoted string holds anything but what is interpolated into it. */
 const written = (value: string) => /[a-z0-9]/i.test(value.replace(/\$\{[\w.]*\}|\{\{[^}"'`]*\}\}|\{[\w.]*\}|\$\w+/g, "").replace(/^(?:bearer|basic|token)\s/i, ""));
 
+/** From where to where in a text. */
+type Span = [from: number, to: number];
+
 /**
  * The assignment pattern without its lookbehind, for camelCase keys (adminPassword: x), and quoted strings. It only
  * adds refusals. Word by word, so that a long run is read once.
  */
-function namedValue(text: string, code: boolean): boolean {
+function* namedValues(text: string, code: boolean): Generator<Span> {
   for (const { 0: key, index } of text.matchAll(WORD)) {
     if (!SECRET_WORD.test(key)) continue;
     GIVEN.lastIndex = index + key.length;
     const [, separator, value] = GIVEN.exec(text) ?? [];
     const variable = code && /[=!]=/.test(separator ?? "") && /^[A-Za-z_$][\w$.?]*[)\]{}:]*$/.test(value ?? "");
-    if (value && !variable && !harmless(key, separator!, value, text.slice(GIVEN.lastIndex - value.length, GIVEN.lastIndex - value.length + 200))) return true;
+    if (value && !variable && !harmless(key, separator!, value, text.slice(GIVEN.lastIndex - value.length, GIVEN.lastIndex - value.length + 200))) yield [index, GIVEN.lastIndex];
     GIVEN_QUOTED.lastIndex = index + key.length;
     const [, , quoted] = GIVEN_QUOTED.exec(text) ?? [];
     // A reference keeps its exemption: secretName: "app-tls".
-    if (quoted && written(quoted) && !harmless(key, ":", quoted, "")) return true;
+    if (quoted && written(quoted) && !harmless(key, ":", quoted, "")) yield [index, GIVEN_QUOTED.lastIndex];
   }
-  return false;
+}
+
+/** A text without what only looks like a secret: lockfile hashes, and the keys of harmless values. Its lines stay. */
+function setAside(path: string, added: string): { hashless: string; text: string } {
+  // Lockfile integrity hashes.
+  let hashless = added.replace(/\bsha(?:1|256|384|512)-[A-Za-z0-9+/]{27,}={0,2}/g, "hash");
+  if (/(?:^|\/)go\.sum$/.test(path)) hashless = hashless.replace(/\bh1:[A-Za-z0-9+/]{43}=/g, "hash");
+  // Renaming the key stops the assignment pattern alone; the value stays.
+  const text = hashless.replace(ASSIGNMENT, (key: string, _: string, separator: string, value: string, at: number, all: string) =>
+    harmless(key, separator, value, all.slice(at + key.length + separator.length, at + key.length + separator.length + 200)) ? "x" : key,
+  );
+  return { hashless, text };
 }
 
 /** The redact() patterns that match in a file's added lines; its name is checked for token shapes only. */
 export function secretsIn(path: string, added: string): string[] {
-  // Lockfile integrity hashes.
-  let text = added.replace(/\bsha(?:1|256|384|512)-[A-Za-z0-9+/]{27,}={0,2}/g, "hash");
-  if (/(?:^|\/)go\.sum$/.test(path)) text = text.replace(/\bh1:[A-Za-z0-9+/]{43}=/g, "hash");
-  const named = namedValue(text, CODE.test(path));
-  // Renaming the key stops the assignment pattern alone; the value stays.
-  text = text.replace(ASSIGNMENT, (key: string, _: string, separator: string, value: string, at: number, all: string) =>
-    harmless(key, separator, value, all.slice(at + key.length + separator.length, at + key.length + separator.length + 200)) ? "x" : key,
-  );
+  const { hashless, text } = setAside(path, added);
   const found = new Set<string>();
   // A deep path reads as random.
   redact(path, { onMatch: (name) => name !== "random-token" && name !== "assignment" && found.add(name) });
   redact(text, { onMatch: (name) => found.add(name) });
-  if (named || QUOTED_AFTER_NAME.test(text)) found.add("assignment");
+  if (!namedValues(hashless, CODE.test(path)).next().done || text.search(QUOTED_AFTER_NAME) >= 0) found.add("assignment");
   return [...found];
+}
+
+/** The numbers of the lines, from 1, that hold any part of what secretsIn() finds in a file's text. */
+export function secretLines(path: string, file: string): Set<number> {
+  const { hashless, text } = setAside(path, file);
+  const lines = text.split("\n");
+  const clean = redact(text, { keepLines: true }).text.split("\n");
+  const found = new Set<number>();
+  for (const [i, line] of lines.entries()) if (clean[i] !== line) found.add(i + 1);
+  const mark = (t: string, spans: Iterable<Span>) => {
+    let line = 1;
+    let at = 0;
+    // Spans come in the order of their starts, so the text is read once.
+    for (const [from, to] of spans) {
+      for (; at < from; at++) if (t.charCodeAt(at) === 10) line++;
+      let last = line;
+      found.add(last);
+      for (let i = from; i < to; i++) if (t.charCodeAt(i) === 10) found.add(++last);
+    }
+  };
+  mark(hashless, namedValues(hashless, CODE.test(path)));
+  mark(text, Array.from(text.matchAll(QUOTED_AFTER_NAME), (m): Span => [m.index, m.index + m[0].length]));
+  return found;
 }
 
 /** The file after the change; every context and removed line must be where the patch says. */

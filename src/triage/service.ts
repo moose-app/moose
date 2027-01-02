@@ -11,6 +11,7 @@ import { endTriageSpan, recordTriageRating, spanTraceId, startTriageSpan, tracep
 import { firingKey, parseAlertEvent, type AlertEvent } from "./event.js";
 import {
   endedRun,
+  FOLLOW_UP_CODE_NOTE,
   FOLLOW_UP_LANGUAGE,
   FOLLOW_UP_NOTES,
   FOLLOW_UP_NOTICE,
@@ -29,9 +30,11 @@ import {
 import type { ClusterReader, ClusterReadData } from "../cluster-reader/tool.js";
 import { postPeerImages } from "../peers/images.js";
 import type { PeerImage } from "../peers/contract.js";
+import type { CodeRun, Investigator } from "../investigate/access.js";
+import { cleanOutput, memoryFor, toldOf, withoutCode } from "./code.js";
 import { related, type ServiceOf } from "./group.js";
 import { CLAIM_MS, primaryClaim, type Incident, type Incidents, type MayJoin, type Member } from "./incidents.js";
-import { onlyAgentEvidence, Ledger, uncovered, type Evidence } from "./ledger.js";
+import { Ledger, nothingObserved, uncovered, type Evidence } from "./ledger.js";
 import { evidenceUrl, type Shortener } from "./links.js";
 import type { TriageObserver } from "./observer.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT, type TriageOutput } from "./output.js";
@@ -159,6 +162,8 @@ export interface TriageOptions {
   proposals?: ActionService;
   /** Which of the alert's clusters have no reader up (`cluster` label); absent when none is configured. */
   clusters?: Pick<ClusterReader, "offline">;
+  /** Source code for the full run (`investigate`); absent when it is not configured. */
+  code?: Investigator;
   /** Alerts of one incident share one triage (triage.grouping); absent without a database. */
   incidents?: Incidents;
   /** Told what each full run concluded, and how people rate it. */
@@ -203,6 +208,8 @@ type Given = {
   groups?: string[];
   /** A full run: the firings of the incident besides the primary's. */
   incident?: string[];
+  /** The repositories that a conclusion or results it starts from were read from. */
+  code?: string[];
 };
 
 /** A finished run, with the ledger its answer cites. */
@@ -278,6 +285,8 @@ export interface PhaseRecord {
   folders?: Record<string, string>;
   /** Clusters k8s_read got no data from. */
   unreadClusters?: string[];
+  /** Set when the run called a tool that reads source code, or was given what one had read: all those repositories. */
+  code?: string[];
 }
 
 /** An alert id as it appears in a record key: anything but `[A-Za-z0-9_-]` becomes `_`. */
@@ -879,6 +888,8 @@ export class TriageService {
     };
     const at = await this.logged({ channel: f.channel, ts: f.threadTs });
     const elsewhere = at ? await this.o.sessionLog!.recall(at.key, at.place) : [];
+    // What this channel may have of it.
+    const told = memoryFor(memory, (repos) => this.readable(repos, [f.channel]));
     const input: RunInput = {
       source: "triage",
       phase: "followup",
@@ -891,10 +902,10 @@ export class TriageService {
         alert: alertContext(e),
         ...(o.threadAlert && { thread_alert: alertContext(o.threadAlert) }),
         ...(message && { message: message.slice(0, MESSAGE_CHARS) }),
-        triage: memoryContext(memory),
+        triage: memoryContext(told),
         ...(elsewhere.length > 0 && { session: elsewhere }),
       },
-      notes: [...FOLLOW_UP_NOTES, FOLLOW_UP_LANGUAGE[lang], `The alert's org is ${e.org}; query it with the ${o.server}__ tools.`, ...(elsewhere.length ? [RECALL_NOTE] : [])],
+      notes: [...FOLLOW_UP_NOTES, FOLLOW_UP_LANGUAGE[lang], `The alert's org is ${e.org}; query it with the ${o.server}__ tools.`, ...(elsewhere.length ? [RECALL_NOTE] : []), ...(memory.code ? [FOLLOW_UP_CODE_NOTE] : [])],
       mcp: { only: [o.server] },
       packs: this.packsOf(f.channel),
       ...(this.o.cfg.triage.requestedChain && { chain: this.o.cfg.triage.requestedChain }),
@@ -904,11 +915,11 @@ export class TriageService {
       return this.update(o.firing, { channel: f.channel, ts: f.threadTs }, replyTs, renderNotice(withdrawnNotice(why, f.text)));
     };
     let refused: string | undefined;
-    const prior = { evidence: memory.evidence, ...(memory.folders && { folders: memory.folders }) };
+    const prior = { evidence: told.evidence, numbered: memory.evidence, ...(memory.folders && { folders: memory.folders }) };
     let run: PhaseRun | undefined;
     try {
       const as: RunAs = { thread: { channel: f.channel, ts: f.threadTs }, route: "triage-followup", name: `followup:${o.record}`, askedBy: f.user };
-      run = await this.phase(input, (s) => (s === o.server ? e.org : undefined), ctx, as, prior, { refused: (why) => (refused = why) });
+      run = await this.phase(input, (s) => (s === o.server ? e.org : undefined), ctx, as, prior, { refused: (why) => (refused = why), ...(memory.code && { had: memory.code }) });
     } catch (err) {
       if (!(err instanceof Withdrawn)) throw err;
       return leaveOut(err.why);
@@ -918,13 +929,13 @@ export class TriageService {
     const latest = answered ? ((await this.o.state.memory(o.firing)) ?? memory) : memory;
     if (answered) {
       // Only its own entries: the ones before them are the memory it started from.
-      await this.o.state.remember(o.firing, withFollowUp(latest, answered.ledger.entries().filter((x) => !memory.evidence.includes(x)), answered.ledger.folderMap(), answered.ledger.clusterReads()));
+      await this.o.state.remember(o.firing, withFollowUp(latest, answered.ledger.entries().filter((x) => !told.evidence.includes(x)), answered.ledger.folderMap(), answered.ledger.clusterReads()));
     }
     const shown = answered
       ? renderFollowUp({
           answer: answered.answer,
           refs: await this.refs(citedIn(answered.answer), answered.ledger, e.baseUrl),
-          labels: new Map((memory.answer?.evidence ?? []).map((x) => [x.id, x.label])),
+          labels: new Map((told.answer?.evidence ?? []).map((x) => [x.id, x.label])),
           lang,
           // What this run never saw, and what follow-ups before it failed to read.
           unreadClusters: unreadNames(this.followUpUnread([memory, latest], answered.ledger)),
@@ -1089,7 +1100,7 @@ export class TriageService {
       const open = t.reply === POSTING_INBOX && mark === POSTING_INBOX;
       if (isPosting(t.reply) && !open) continue;
       if (t.reply && !open) {
-        await this.update(firing, t, t.reply, s.rendered, replyMetadata(firing, s));
+        await this.update(firing, t, t.reply, this.renderedIn(s, t.channel), replyMetadata(firing, s));
         await this.postImages(firing, t, s);
       } else if (await this.o.state.claimReply(firing, t, mark)) {
         const replyTs = await this.post(firing, t, s);
@@ -1132,7 +1143,7 @@ export class TriageService {
    */
   private async post(firing: string, t: AlertThread, s: Snapshot): Promise<string | undefined> {
     try {
-      const replyTs = await this.o.slack.reply(t.channel, t.ts, s.rendered, replyMetadata(firing, s), await this.o.state.claimedBy(firing));
+      const replyTs = await this.o.slack.reply(t.channel, t.ts, this.renderedIn(s, t.channel), replyMetadata(firing, s), await this.o.state.claimedBy(firing));
       await this.o.state.setReply(firing, t, replyTs);
       this.o.log.info({ firing, channel: t.channel, ts: t.ts, replyTs }, "triage: reply posted");
       return replyTs;
@@ -1159,16 +1170,66 @@ export class TriageService {
       const latest = await this.o.state.snapshot(firing);
       if (!latest || latest.seq <= shown.seq) return;
       shown = latest;
-      await this.update(firing, thread, replyTs, shown.rendered, replyMetadata(firing, shown));
+      await this.update(firing, thread, replyTs, this.renderedIn(shown, thread.channel), replyMetadata(firing, shown));
       await this.postImages(firing, thread, shown);
     }
   }
 
   /** Publishes and fans out what the firing's threads show: `shows` is the triage it is (a burst member's: its leader's). */
-  private async show(firing: string, shows: TriageRef, seq: number, rendered: Rendered, peerImages?: PeerImage[]): Promise<void> {
-    const s: Snapshot = { seq, rendered, shows, ...(peerImages?.length && { peerImages }) };
+  private async show(firing: string, shows: TriageRef, seq: number, rendered: Rendered, peerImages?: PeerImage[], code?: Snapshot["code"]): Promise<void> {
+    const s: Snapshot = { seq, rendered, shows, ...(peerImages?.length && { peerImages }), ...(code && { code }) };
     await this.o.state.publish(firing, s);
     await this.fanOut(firing, s);
+  }
+
+  /** Whether all of these repositories may be read in all of these channels. */
+  private readable(repos: readonly string[], channels: readonly string[]): boolean {
+    const { code } = this.o;
+    return repos.length === 0 || (!!code && channels.every((c) => code.readable(repos, c)));
+  }
+
+  /** What a thread in this channel shows: a channel that joined later may not be one that may read the code. */
+  private renderedIn(s: Snapshot, channel: string): Rendered {
+    return s.code && !this.readable(s.code.repos, [channel]) ? s.code.rendered : s.rendered;
+  }
+
+  /** Every channel in which a triage is read or asked about: those of all threads of its firing, its incident's and its burst's. */
+  private async channelsOf(e: AlertEvent, firing: string, members: readonly Member[]): Promise<string[]> {
+    if (!this.o.code) return [];
+    const burst = (await this.o.state.burst(firing)).members;
+    const firings = new Set([firing, ...members.map((m) => m.firing), ...burst.map((m) => m.firing)]);
+    const threads = (await Promise.all([...firings].map((f) => this.o.state.threads(f)))).flat();
+    return [...new Set([e.channel, ...members.map((m) => m.alert.channel), ...burst.map((m) => m.channel), ...threads.map((t) => t.channel)])];
+  }
+
+  /** Source code for a full run over this alert. None for a text that a person wrote, whatever it reports. */
+  private async codeFor(e: AlertEvent, o: { record: string; server: string; channels: readonly string[]; groups: readonly Record<string, string>[] }): Promise<CodeRun | undefined> {
+    if (!this.o.code || e.identity === "request") return undefined;
+    return this.o.code.open({
+      triage: o.record,
+      channels: o.channels,
+      server: o.server,
+      clusters: [...new Set(o.groups.flatMap((g) => g.cluster ?? []))],
+      at: Math.floor(e.firingStartedAt / 1000),
+    });
+  }
+
+  /** A final reply, with what it lacks of source code, and the same for a channel that may not read the code that it links or names. */
+  private async shownWith(
+    ids: string[],
+    ledger: Ledger,
+    o: { baseUrl: string; code: CodeRun | undefined },
+    render: (refs: Map<string, EvidenceRef>, code: NonNullable<Parameters<typeof renderTriage>[0]["code"]>) => Rendered,
+  ): Promise<{ rendered: Rendered; code?: NonNullable<Snapshot["code"]> }> {
+    const refs = await this.refs(ids, ledger, o.baseUrl);
+    const reads = ledger.codeReads();
+    const cited = ids.flatMap((id) => ledger.get(id)?.code ?? []);
+    const none = !cited.length && (reads ? !reads.read : !!o.code?.offline);
+    // A conclusion brought up to date can rest on what the one before it read.
+    const unseen = [...new Set([...(reads?.unseen ?? []), ...cited.flatMap((c) => c.unseen ?? [])])].sort();
+    const repos = [...new Set([...cited.flatMap((c) => c.repos), ...(unseen.length ? (reads?.repos ?? []) : [])])].sort();
+    const rendered = render(refs, { none, unseen });
+    return { rendered, ...(repos.length && { code: { repos, rendered: render(new Map([...refs].filter(([id]) => ledger.get(id)?.trust !== "code")), { none, unseen: [] }) } }) };
   }
 
   private async nameOf(userId: string): Promise<string> {
@@ -1298,10 +1359,12 @@ export class TriageService {
       const fullLedger = new Ledger(orgOf);
       const fullNotes = [...notesFor(groups, joined), ...(grouped.length ? [INCIDENT_NOTE] : []), ...(this.o.proposals ? [PROPOSE_NOTE] : [])];
       const proposals = this.o.proposals;
-      const propose: RunInput["runTools"] =
-        proposals &&
+      const code = await this.codeFor(e, { record: key, server, channels: await this.channelsOf(e, firing, grouped), groups: groups.map((g) => g.labels) });
+      const runTools: RunInput["runTools"] =
+        (proposals || code) &&
         ((part) => [
-          proposeTool(
+          ...(code?.tools(part) ?? []),
+          ...(proposals ? [proposeTool(
             proposals,
             {
               channel: e.channel,
@@ -1309,16 +1372,17 @@ export class TriageService {
               requester: run.requestedBy ?? "triage",
               clusters: groups.flatMap((g) => (g.labels.cluster ? [g.labels.cluster] : [])),
               ledger: fullLedger,
+              clean: (text) => (fullLedger.codeReads() ? withoutCode(fullLedger)(text) : text),
               ...(e.identity === "o2" && { alert: { org: e.org, baseUrl: e.baseUrl, alertId: e.alertId, name: e.alertName, groups: groups.slice(0, MODEL_GROUPS).map((g) => (g.labels.group_key === g.groupKey ? {} : g.labels)) } }),
             },
             part,
-          ),
+          )] : []),
         ]);
       const full = await this.phase(
         {
           ...base,
           ...(fullChain && { chain: fullChain }),
-          notes: fullNotes,
+          notes: [...fullNotes, ...(code?.notes ?? [])],
           peers: { place: { source: "triage", channel: e.channel, lang }, ledger: fullLedger, images: "post" },
           phase: "full",
           question: questions.full,
@@ -1330,7 +1394,7 @@ export class TriageService {
         // Without Redis, a triage that is handled again may lead other groups than before: that is another run.
         as(groups.length > 1 ? `full:${shortHash(JSON.stringify(groups.map((g) => g.groupKey).sort()))}` : "full"),
         {},
-        { ledger: fullLedger, given: { incident: grouped.map((m) => m.firing) }, ...(propose && { runTools: propose }) },
+        { ledger: fullLedger, given: { incident: grouped.map((m) => m.firing) }, ...(runTools && { runTools }) },
       );
       // An alert that joined after the run began, also on a Pod that was lost, is not covered: `refresh` sees to it.
       const covered = full?.given?.incident ?? grouped.map((m) => m.firing);
@@ -1339,10 +1403,10 @@ export class TriageService {
         end.phases.full = full.record.state;
       }
       const fullOut = full?.record.output;
-      if (fullOut && onlyAgentEvidence(full!.ledger, citedIds(fullOut))) {
-        // A verdict cannot rest on peer agents' claims alone, nor on citing nothing it observed: mark it low.
+      if (fullOut && nothingObserved(full!.ledger, citedIds(fullOut))) {
+        // A verdict cannot rest on other agents' claims or source code alone, nor on citing nothing it observed: mark it low.
         fullOut.confidence = "low";
-        this.o.log.warn({ ...ids, channel: e.channel, ts: e.ts }, "triage: answer cites only agent evidence; confidence lowered");
+        this.o.log.warn({ ...ids, channel: e.channel, ts: e.ts }, "triage: answer cites nothing it observed; confidence lowered");
         triageEvent(span, "consult.agent_only", { "moose.triage.confidence": "low" });
       }
       const done = this.now();
@@ -1353,9 +1417,15 @@ export class TriageService {
       // What the final reply lacks, kept for its follow-ups.
       const unread = fullOut ? await this.unread(groups, first?.ledger, full!.ledger) : firstOut ? await this.unread(groups, first!.ledger, full?.ledger) : undefined;
       let final: Rendered;
+      /** The final reply for a channel that may not read the code it links. */
+      let elsewhere: Snapshot["code"];
       if (fullOut) {
         const footer = { ...onset, queries: full!.record.toolCalls, seconds: Math.round(full!.record.durationMs / 1000) };
-        final = renderTriage({ out: fullOut, refs: await this.refs(citedIds(fullOut), full!.ledger, e.baseUrl), lang, unreadClusters: unreadNames(unread), phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups });
+        const shown = await this.shownWith(citedIds(fullOut), full!.ledger, { baseUrl: e.baseUrl, code }, (refs, gap) =>
+          renderTriage({ out: fullOut, refs, lang, unreadClusters: unreadNames(unread), code: gap, phase: { kind: "full", at: done }, ...rating, footer, groups: shownGroups }),
+        );
+        final = shown.rendered;
+        elsewhere = shown.code;
       } else if (firstOut) {
         // The first look stays up, said to be all there is; it can still be rated.
         const footer = { ...onset, queries: first!.record.toolCalls, seconds: Math.round(first!.record.durationMs / 1000), unfinished: full?.record.reason ?? "not started" };
@@ -1410,7 +1480,7 @@ export class TriageService {
       if (fullOut) await this.tellObserver(e, firing, key, full!.record, unread);
       const shownLast = await listed(final, true);
       await this.stillWanted();
-      await this.show(firing, own, FINAL_SEQ, shownLast, full?.peerImages);
+      await this.show(firing, own, FINAL_SEQ, shownLast, full?.peerImages, elsewhere && { ...elsewhere, rendered: await listed(elsewhere.rendered, true) });
       // Alerts that joined or left while the runs went on, or, after no answer at all, their own triages.
       await letGo?.();
       letGo = undefined;
@@ -1446,7 +1516,7 @@ export class TriageService {
   private async tellObserver(e: AlertEvent, firing: string, record: string, full: PhaseRecord, unread: Unread | undefined): Promise<void> {
     if (!this.o.observer) return;
     const others = (await this.o.state.threads(firing)).filter((t) => t.channel !== e.channel);
-    const told = this.o.observer.concluded({ event: e, record, out: full.output!, ...endedRun(full), unread: unreadNames(unread).length > 0, threads: [{ channel: e.channel, ts: e.ts }, ...others], ...askedAt(firing) });
+    const told = this.o.observer.concluded({ event: e, record, out: full.output!, ...endedRun(full), unread: unreadNames(unread).length > 0, ...(full.code && { code: true }), threads: [{ channel: e.channel, ts: e.ts }, ...others], ...askedAt(firing) });
     this.background(told, { firing });
     await Promise.race([told, sleep(OBSERVER_MS)]);
   }
@@ -1455,7 +1525,7 @@ export class TriageService {
   private async joinedLate(e: AlertEvent, firing: string): Promise<void> {
     const m = await this.o.state.memory(firing);
     if (m?.shown !== "full" || !m.answer) return;
-    await this.o.observer!.concluded({ event: e, record: m.record, out: m.answer, ...(m.run && { run: m.run }), unread: unreadNames(m.unread).length > 0, late: true, ...askedAt(firing) });
+    await this.o.observer!.concluded({ event: e, record: m.record, out: m.answer, ...(m.run && { run: m.run }), unread: unreadNames(m.unread).length > 0, ...(m.code && { code: true }), late: true, ...askedAt(firing) });
   }
 
   private get fullSchema() {
@@ -1608,9 +1678,10 @@ export class TriageService {
         const s = await this.o.state.snapshot(firing);
         if (!s || s.seq < FINAL_SEQ) break;
         listed = memberIds(i);
-        const list = withIncident(s.rendered, listOf(i), this.langOf(i.primary.alert.channel), coversLeft(i));
+        const withList = (r: Rendered) => withIncident(r, listOf(i), this.langOf(i.primary.alert.channel), coversLeft(i));
+        const list = withList(s.rendered);
         // An alert with no incident of note keeps its reply as it is.
-        if (JSON.stringify(list) !== JSON.stringify(s.rendered)) await this.show(firing, s.shows ?? { firing, record: recordKey(i.primary.alert, firing) }, s.seq + 1, list, s.peerImages);
+        if (JSON.stringify(list) !== JSON.stringify(s.rendered)) await this.show(firing, s.shows ?? { firing, record: recordKey(i.primary.alert, firing) }, s.seq + 1, list, s.peerImages, s.code && { ...s.code, rendered: withList(s.code.rendered) });
         if (sameSet(i.concluded, listed) || i.updates >= triage.grouping.maxUpdates) break;
         // Alerts of one incident arrive together: one run for them.
         await sleep(triage.burst.quietSec * 1000);
@@ -1647,7 +1718,10 @@ export class TriageService {
     const groups = memory?.groups ?? [e.groupLabels];
     const orgOf = (s: string) => (s === server ? e.org : undefined);
     // After the evidence the memory has, which follow-ups may cite.
-    const ledger = new Ledger(orgOf, memory && { evidence: memory.evidence, ...(memory.folders && { folders: memory.folders }) });
+    const channels = await this.channelsOf(e, firing, incident.members);
+    const code = await this.codeFor(e, { record: key, server, channels, groups });
+    const told = memory && memoryFor(memory, (repos) => this.readable(repos, channels));
+    const ledger = new Ledger(orgOf, memory && told && { evidence: told.evidence, numbered: memory.evidence, ...(told.folders && { folders: told.folders }) });
     const chain = this.chainOf(e, {}, incident.members);
     const as: RunAs = { thread: { channel: e.channel, ts: e.ts }, route: "triage", name: `${key}:update:${incident.updates}` };
     const update = () => this.phase(
@@ -1665,16 +1739,16 @@ export class TriageService {
           ...(groups.length > 1 && { groups }),
           ...(message && { message: message.slice(0, MESSAGE_CHARS) }),
           incident: incidentContext(incident.members),
-          ...(memory?.answer && { previous_conclusion: memory.answer }),
+          ...(told?.answer && { previous_conclusion: told.answer }),
         },
-        notes: [...NOTES, ...(LANGUAGE_NOTE[lang] ? [LANGUAGE_NOTE[lang]!] : []), INCIDENT_NOTE, `The alert's org is ${e.org}; query it with the ${server}__ tools.`],
+        notes: [...NOTES, ...(LANGUAGE_NOTE[lang] ? [LANGUAGE_NOTE[lang]!] : []), INCIDENT_NOTE, `The alert's org is ${e.org}; query it with the ${server}__ tools.`, ...(code?.notes ?? [])],
         outputSchema: this.fullSchema,
       },
       orgOf,
       { firing, record: key },
       as,
       {},
-      { ledger, given: { incident: memberIds(incident) } },
+      { ledger, given: { incident: memberIds(incident) }, ...(code && { runTools: code.tools }), ...(memory?.code && { had: memory.code }) },
     );
     // It goes on from the conclusion, so it is the primary's, whichever alert brings it about.
     let run: PhaseRun | undefined;
@@ -1695,19 +1769,23 @@ export class TriageService {
       return false;
     }
     const seen = run.given?.incident ?? memberIds(incident);
-    if (onlyAgentEvidence(ledger, citedIds(out))) out.confidence = "low";
+    // What this run might not see stays for a follow-up that may, and under its number.
+    if (memory && told) run.record.evidence = [...run.record.evidence, ...memory.evidence.filter((x) => !told.evidence.includes(x))];
+    const all = run.record.evidence;
+    if (nothingObserved({ get: (id) => all.find((x) => x.id === id), entries: () => all }, citedIds(out))) out.confidence = "low";
     const unread = memory ? this.followUpUnread([memory], ledger) : await this.unread(groups.map((labels) => ({ labels })), ledger);
-    const final = renderTriage({
+    const { rendered: final, code: elsewhere } = await this.shownWith(citedIds(out), ledger, { baseUrl: e.baseUrl, code }, (refs, gap) => renderTriage({
       out,
-      refs: await this.refs(citedIds(out), ledger, e.baseUrl),
+      refs,
       lang,
       unreadClusters: unreadNames(unread),
+      code: gap,
       phase: { kind: "full", at: this.now() },
       ratingKey: key,
       labels: this.o.cfg.triage.feedback.enabled,
       footer: { onsetUs: e.firingStartedAt, identity: e.identity, queries: run.record.toolCalls, seconds: Math.round(run.record.durationMs / 1000) },
       groups,
-    });
+    }));
     if (!(await this.onItsOwn(e, () => this.wanted()))) return false;
     await this.o.state.remember(firing, memoryOf(key, { alert: e, phases: { full: run.record }, groups: groups.map((labels) => ({ labels })), unread }));
     await incidents.conclude(id, seen, true);
@@ -1720,7 +1798,8 @@ export class TriageService {
       await incidents.conclude(id, incident.concluded);
       return false;
     }
-    await this.show(firing, { firing, record: key }, (s?.seq ?? FINAL_SEQ) + 1, withIncident(final, listOf(now), lang, coversLeft(now)));
+    const withList = (r: Rendered) => withIncident(r, listOf(now), lang, coversLeft(now));
+    await this.show(firing, { firing, record: key }, (s?.seq ?? FINAL_SEQ) + 1, withList(final), undefined, elsewhere && { ...elsewhere, rendered: withList(elsewhere.rendered) });
     await this.amend(key, run.record, seen, unread);
     this.o.log.info({ firing, incident: id, alerts: seen.length + 1 }, "triage: incident conclusion updated");
     return true;
@@ -1885,7 +1964,7 @@ export class TriageService {
         const long = evidenceUrl(e, baseUrl, ledger);
         const url = long && ((i < MAX_LINKED ? await this.o.shorten?.(e.server, long) : undefined) ?? long);
         const fallbackLabel = e.peer ? `${e.peer.displayName} · ${e.peer.skill}` : e.sql ? `SQL · ${e.sql.stream_name}` : e.promql ? "PromQL" : e.tool;
-        refs.set(id, { ...(url && { url }), ...(e.peer?.displayName && { via: e.peer.displayName }), fallbackLabel });
+        refs.set(id, { ...(url && { url }), ...(e.peer?.displayName && { via: e.peer.displayName }), fallbackLabel, ...(e.code && { codeLabel: e.code.label }) });
       }),
     );
     return refs;
@@ -1902,15 +1981,26 @@ export class TriageService {
     ctx: { firing: string; record: string },
     as: RunAs,
     prior: ConstructorParameters<typeof Ledger>[1] = {},
-    { runTools, ...opts }: { refused?: (why: string) => void; runTools?: NonNullable<RunInput["runTools"]>; ledger?: Ledger; given?: Given } = {},
+    { runTools, ...opts }: {
+      refused?: (why: string) => void;
+      runTools?: NonNullable<RunInput["runTools"]>;
+      ledger?: Ledger;
+      given?: Given;
+      /** Repositories that what the run is given was read from. */
+      had?: readonly string[];
+    } = {},
   ): Promise<PhaseRun | undefined> {
     const ledger = opts.ledger ?? new Ledger(orgOf, prior);
     const at = await this.logged(as.thread);
+    let had = opts.had;
+    // Given such results, or having asked for them.
+    const holdsCode = () => had !== undefined || !!ledger.codeReads();
     const submitted = await startRun({
       runs: this.o.runs,
       log: this.o.sessionLog,
-      spec: at && { name: as.name, work: "triage", route: as.route, ...(input.phase && { phase: input.phase }), ...(as.askedBy && { askedBy: as.askedBy }), ...at, private: false },
-      given: opts.given,
+      spec: at && { name: as.name, work: "triage", route: as.route, ...(input.phase && { phase: input.phase }), ...(as.askedBy && { askedBy: as.askedBy }), ...at, private: false, told: (r) => (holdsCode() ? toldOf(r, ledger) : r) },
+      given: opts.given || had ? { ...opts.given, ...(had && { code: [...had] }) } : undefined,
+      confidential: (given) => (had ??= (given as Given).code) !== undefined,
       input: { ...input, ...(runTools && { runTools }), annotateTool: ledger.annotate, keep: { save: ledger.save, restore: ledger.restore } },
       observer: { toolEnd: (c) => ledger.record(c) },
     });
@@ -1933,13 +2023,17 @@ export class TriageService {
       ...(r.output !== undefined && (r.state === "done" || r.state === "budget_exhausted") && { output: r.output as TriageOutput }),
       evidence: ledger.entries().map((x) => ({ ...x, ...(x.output && { output: x.output.slice(0, RECORD_OUTPUT_CHARS) }) })),
     };
+    if (holdsCode()) {
+      record.code = [...new Set([...(had ?? []), ...(ledger.codeReads()?.repos ?? [])])].sort();
+      if (record.output) record.output = cleanOutput(record.output, ledger);
+    }
     const folders = ledger.folderMap();
     if (Object.keys(folders).length > 0) record.folders = folders;
     const unread = ledger.unreadClusters();
     if (unread.length > 0) record.unreadClusters = unread;
     const { output: _output, evidence: _evidence, folders: _folders, ...summary } = record;
     this.o.log.info({ ...ctx, phase: input.phase, ...summary, answered: input.outputSchema ? record.output !== undefined : !!r.answer.trim() }, "triage: run finished");
-    return { record, ledger, answer: r.answer, ...(submitted.given !== undefined && { given: submitted.given as Given }), ...(r.peerImages?.length && { peerImages: r.peerImages }) };
+    return { record, ledger, answer: holdsCode() ? withoutCode(ledger)(r.answer) : r.answer, ...(submitted.given !== undefined && { given: submitted.given as Given }), ...(r.peerImages?.length && { peerImages: r.peerImages }) };
   }
 
   private async update(firing: string, t: AlertThread, replyTs: string, m: Rendered, metadata?: { event_type: string; event_payload: Record<string, unknown> }): Promise<void> {

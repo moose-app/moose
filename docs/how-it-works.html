@@ -396,6 +396,7 @@ html { scroll-padding-top: 64px; }
             <tr><td>Cluster keys (<code>clusterReaders.clusters.&lt;name&gt;.keyFromEnv</code>); <code>MOOSE_CLUSTER_KEY</code> in the cluster</td><td>Each cluster reader's polls and results</td><td>One cluster's reader to Moose's relay</td></tr>
             <tr><td>Executor keys (<code>actions.clusters.&lt;name&gt;.executor.keyFromEnv</code>, <code>nextKeyFromEnv</code> while rotating); <code>MOOSE_EXECUTOR_KEY</code> in the cluster</td><td>Each action executor's claims and results</td><td>One cluster's executor, the one component that writes there, to Moose's relay</td></tr>
             <tr><td>Runner keys (<code>jobQueue.runners.&lt;name&gt;.keyFromEnv</code>, <code>nextKeyFromEnv</code> while rotating)</td><td>Each job runner's claims, heartbeats and results</td><td>One runner to Moose's relay</td></tr>
+            <tr><td>The workspace's key (<code>investigate.keyFromEnv</code>, <code>nextKeyFromEnv</code> while rotating); <code>MOOSE_INVESTIGATE_KEY</code> in the private network</td><td>The calls that read code</td><td>The investigation workspace's executor to Moose's relay</td></tr>
           </tbody>
         </table></div>
         <p class="src">They come from the <code>moose-secrets</code> Kubernetes Secret and, when <code>awsSecretsManager</code> is set, from AWS Secrets Manager secrets (JSON keyed by env var name, read at startup through the Pod's IAM role). An env var from the Kubernetes Secret wins over the same key there; see <code>deploy/helm/moose/values.yaml</code>.</p>

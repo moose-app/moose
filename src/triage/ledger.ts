@@ -2,6 +2,8 @@ import { panelTool, sqlCallArgs, type SqlCallArgs } from "../entries/o2-events.j
 import { covers } from "../cluster-reader/schema.js";
 import { type ClusterReadData, clusterReadData, K8S_TOOL } from "../cluster-reader/tool.js";
 import { splitToolName } from "../guardrails/tools.js";
+import { type CodeTool, TOOLS } from "../investigate/protocol.js";
+import { codeLines, type CodeReadData, codeReadData } from "../investigate/tool.js";
 import type { PeerLedger } from "../peers/contract.js";
 import type { Json } from "../store/index.js";
 
@@ -9,10 +11,12 @@ import type { Json } from "../store/index.js";
 export const uncovered = (gaps: readonly ClusterReadData[], reads: readonly ClusterReadData[]): ClusterReadData[] =>
   gaps.filter((g) => !reads.some((r) => r.cluster === g.cluster && covers(r.query, g.query, { truncated: !!r.truncated, anyNamespace: g.noData === "namespace_required" })));
 
+const isCodeTool = (name: string): boolean => TOOLS.includes(name as CodeTool);
+
 /** One result a triage run got, numbered in call order: what the answer cites as [E<n>]. */
 export interface Evidence {
   id: string;
-  /** The MCP server and the O2 tool (tools_call unwrapped), `peer:<name>` for a peer's answer, or `cluster:<name>` for k8s_read. */
+  /** The MCP server and the O2 tool (tools_call unwrapped), `peer:<name>` for a peer's answer, `cluster:<name>` for k8s_read, or `code`. */
   server: string;
   tool: string;
   /** The O2 org the server queries, when it is the run's org's server (triage.platforms). */
@@ -27,8 +31,10 @@ export interface Evidence {
   alertId?: string;
   /** What the tool returned, as the observer saw it (capped). */
   output?: string;
-  /** Where the entry came from: an observed query (absent, for old records too) or a peer agent's answer. */
-  trust?: "observed" | "agent";
+  /** Where the entry came from: an observed query (absent, for old records too), a peer agent's answer, or source code. */
+  trust?: "observed" | "agent" | "code";
+  /** For source code: every repository in the result, and its label and link, which code wrote. */
+  code?: Pick<CodeReadData, "repos" | "label" | "url" | "unseen">;
   /** For a peer's answer: which peer and skill answered, and how long it took. */
   peer?: { name: string; displayName: string; skill: string; taskId: string; durationMs: number };
 }
@@ -37,10 +43,13 @@ export interface Evidence {
 interface Saved {
   evidence: Evidence[];
   read?: ClusterReadData;
+  code?: CodeReadData;
 }
 
 /** Most entries a run gets; later calls are not numbered, so the answer can't cite past what is shown. */
 const MAX_ENTRIES = 60;
+/** Shorter lines of code are too common to tell that they were copied. */
+const COPIED_CHARS = 12;
 
 /**
  * The evidence ledger of one triage run: every MCP query that ran gets an id, written before its result so the model
@@ -58,6 +67,9 @@ export class Ledger implements PeerLedger {
   private gaps: ClusterReadData[] = [];
   private reads: ClusterReadData[] = [];
   private readBy = new Map<string, ClusterReadData>();
+  /** What each call of a code tool brought, one that brought nothing too. */
+  private codeBy = new Map<string, CodeReadData>();
+  private readonly copied = new Set<string>();
   /** Peers' answers that no `save` has had yet: they come without the id of their call. */
   private answers: Evidence[] = [];
 
@@ -68,23 +80,26 @@ export class Ledger implements PeerLedger {
    */
   constructor(
     private orgOf: (server: string) => string | undefined,
-    prior: { evidence?: readonly Evidence[]; folders?: Readonly<Record<string, string>> } = {},
+    /** `numbered`: all that took a number before, when `evidence` is only some of it. */
+    prior: { evidence?: readonly Evidence[]; numbered?: readonly Evidence[]; folders?: Readonly<Record<string, string>> } = {},
   ) {
     this.list = [...(prior.evidence ?? [])];
-    this.next = 1 + Math.max(0, ...this.list.map((e) => Number(e.id.slice(1)) || 0));
+    this.next = 1 + Math.max(0, ...(prior.numbered ?? this.list).map((e) => Number(e.id.slice(1)) || 0));
+    for (const e of this.list) this.copies(e.tool, e.args, e.output);
     for (const [alert, folder] of Object.entries(prior.folders ?? {})) this.folders.set(alert, folder);
   }
 
   /** RunInput.annotateTool: numbers a successful MCP call and tells the model how to cite it. */
   annotate = (call: { id: string; name: string; args: unknown; isError: boolean }): string | undefined => {
+    const code = isCodeTool(call.name);
     const cluster = call.name === K8S_TOOL ? (call.args as { cluster?: unknown } | null)?.cluster : undefined;
-    if (call.isError || !(splitToolName(call.name) || cluster) || this.added >= MAX_ENTRIES) return undefined;
-    const t = cluster ? { server: `cluster:${String(cluster)}`, tool: K8S_TOOL, args: call.args as Record<string, unknown> } : panelTool(call.name, call.args);
+    if (call.isError || !(splitToolName(call.name) || cluster || code) || this.added >= MAX_ENTRIES) return undefined;
+    const t = code ? { server: "code", tool: call.name, args: call.args as Record<string, unknown> } : cluster ? { server: `cluster:${String(cluster)}`, tool: K8S_TOOL, args: call.args as Record<string, unknown> } : panelTool(call.name, call.args);
     if (!t.server) return undefined;
     const id = `E${this.next++}`;
     this.added++;
     const org = this.orgOf(t.server);
-    const e: Evidence = { id, server: t.server, tool: t.tool, args: t.args, ...(org && { org }) };
+    const e: Evidence = { id, server: t.server, tool: t.tool, args: t.args, ...(org && { org }), ...(code && { trust: "code" }) };
     if (t.tool === "SearchSQL") {
       const sql = sqlCallArgs(t.args);
       if (sql) e.sql = sql;
@@ -95,7 +110,7 @@ export class Ledger implements PeerLedger {
     }
     this.byCall.set(call.id, e);
     this.list.push(e);
-    return `Evidence ${id}: cite this result as [${id}].`;
+    return `Evidence ${id}: cite this result as [${id}].${code ? " It is code (trust: code): it can explain what your data shows, never prove that it happened." : ""}`;
   };
 
   /**
@@ -124,18 +139,23 @@ export class Ledger implements PeerLedger {
   save = (callId: string): Json | undefined => {
     const own = this.byCall.get(callId);
     const read = this.readBy.get(callId);
+    const code = this.codeBy.get(callId);
     const evidence = [...(own ? [own] : []), ...this.answers.splice(0)];
-    return evidence.length > 0 || read ? ({ evidence, ...(read && { read }) } satisfies Saved as unknown as Json) : undefined;
+    return evidence.length > 0 || read || code ? ({ evidence, ...(read && { read }), ...(code && { code }) } satisfies Saved as unknown as Json) : undefined;
   };
 
   restore = (saved: readonly Json[]): void => {
-    for (const { evidence, read } of saved as unknown as Saved[]) {
+    for (const [i, { evidence, read, code }] of (saved as unknown as Saved[]).entries()) {
+      if (code) this.codeBy.set(`restored:${i}`, code);
       // Under the number the model saw: the memory before it may have grown meanwhile.
       const ids = evidence.map((e) => e.id);
       this.list = [...this.list.filter((e) => !ids.includes(e.id)), ...evidence];
       this.next = Math.max(this.next, ...ids.map((id) => Number(id.slice(1)) + 1));
       this.added += evidence.length;
-      for (const e of evidence) this.learn(e);
+      for (const e of evidence) {
+        this.learn(e);
+        this.copies(e.tool, e.args, e.output);
+      }
       if (read) this.covered(read);
     }
   };
@@ -148,6 +168,14 @@ export class Ledger implements PeerLedger {
       this.covered(read);
     }
     const e = this.byCall.get(end.id);
+    if (end.name && isCodeTool(end.name)) {
+      // Refused or failed before the tool ran, it says nothing of itself.
+      const { text, ...code }: CodeReadData = codeReadData(end.data) ?? { repos: [], label: end.name, none: "refused" };
+      this.codeBy.set(end.id, code);
+      // Past MAX_ENTRIES the model has seen it all the same.
+      this.copies(end.name, e?.args ?? { path: true }, text ?? end.output);
+      if (e) e.code = { repos: code.repos, label: code.label, ...(code.url && { url: code.url }), ...(code.unseen && { unseen: code.unseen }) };
+    }
     if (!e) return;
     e.output = end.output;
     this.learn(e);
@@ -174,6 +202,22 @@ export class Ledger implements PeerLedger {
     return [...new Set(this.gaps.map((g) => g.cluster))].sort();
   }
 
+  /** The lines of code that the run has seen, as `bareLine` has them: a run that went on in another Pod knows the beginning of earlier results only. */
+  codeLines(): ReadonlySet<string> {
+    return this.copied;
+  }
+
+  private copies(tool: string, args: Record<string, unknown>, text = ""): void {
+    for (const l of codeLines(tool, args, text)) if (l.length >= COPIED_CHARS) this.copied.add(l);
+  }
+
+  /** What the run's code tools brought; undefined when it called none. */
+  codeReads(): { read: boolean; repos: string[]; unseen: string[] } | undefined {
+    const all = [...this.codeBy.values()];
+    if (!all.length) return undefined;
+    return { read: all.some((c) => !c.none), repos: [...new Set(all.flatMap((c) => c.repos))].sort(), unseen: [...new Set(all.flatMap((c) => c.unseen ?? []))].sort() };
+  }
+
   clusterReads(): { gaps: readonly ClusterReadData[]; reads: readonly ClusterReadData[] } {
     return { gaps: this.gaps, reads: this.reads };
   }
@@ -196,16 +240,19 @@ export class Ledger implements PeerLedger {
   }
 }
 
+/** A query's own result: neither another agent's claim nor source code, which says what would happen and not what did. */
+export const isObserved = (e: Pick<Evidence, "trust">): boolean => e.trust === undefined || e.trust === "observed";
+
 /**
- * True when the run consulted a peer (its ledger holds an agent entry) and the answer cites no resolving observed
- * entry: every citation that resolves is a peer agent's claim, or none resolves at all. A verdict resting only on
- * agent claims — or on nothing the run observed — drops to low confidence. With no agent entry it is always false.
+ * True when the run's ledger holds a peer's answer or source code, and the answer cites no resolving observed entry. A
+ * verdict resting on those alone — or on nothing the run observed — drops to low confidence. Without such an entry it
+ * is always false.
  */
-export function onlyAgentEvidence(ledger: Pick<Ledger, "get" | "entries">, ids: readonly string[]): boolean {
-  if (!ledger.entries().some((e) => e.trust === "agent")) return false;
+export function nothingObserved(ledger: Pick<Ledger, "get" | "entries">, ids: readonly string[]): boolean {
+  if (ledger.entries().every(isObserved)) return false;
   return !ids.some((id) => {
     const e = ledger.get(id);
-    return e !== undefined && e.trust !== "agent";
+    return e !== undefined && isObserved(e);
   });
 }
 

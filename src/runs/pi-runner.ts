@@ -3,7 +3,7 @@ import { getCurrentTools, type AssistantMessage, type ToolCall, type ToolResultM
 import { context as otelContext, trace } from "@opentelemetry/api";
 import type { Logger } from "pino";
 import { agentChatRequest, codeResult, executedArgs, resultData, thinkingLevel, toBeforeToolCall, toolOutput, traceToolCalls, type ToolGuard } from "../agent/index.js";
-import { mayRepeat, type RunPart } from "../agent/parts.js";
+import { isConfidential, mayRepeat, type RunPart, wasConfidential } from "../agent/parts.js";
 import { isBudgetExceeded } from "../llm/breaker.js";
 import { ModelUnavailableError, isRequestError } from "../llm/client.js";
 import { isPriced, type LlmModel, type LlmModels, type ModelPolicy } from "../llm/models.js";
@@ -245,8 +245,13 @@ export class PiAgentRunner implements AgentRunner {
     const tools = transcript ? asDeclared(getCurrentTools(transcript), [...shared, ...own]) : [...shared, ...own];
     const names = new Set(tools.map((t) => t.name));
     const peerToolNames = new Set(peerToolList.map((t) => t.name));
+    const keeps = new Set([...shared, ...own].filter(isConfidential).map((t) => t.name));
+    // Once the run holds such a result, no tool that can carry text out. Marked as the call begins: it may fail and say something all the same.
+    let holds = input.confidential === true || (part.earlier ?? []).some((c) => keeps.has(c.name) || wasConfidential(c));
     const guard: ToolGuard = async (call) => {
       if (!names.has(call.name)) return { ok: false, reason: `unknown tool ${call.name}` };
+      if (holds && (peerToolNames.has(call.name) || call.name === EXEC_TOOL)) return { ok: false, reason: "this run has read source code, which other agents and commands may not get. Go on without them." };
+      if (keeps.has(call.name)) holds = true;
       return o.guard ? o.guard({ ...call, packs }) : { ok: true };
     };
     const budget = ctx.budget;

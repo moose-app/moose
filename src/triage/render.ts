@@ -52,6 +52,8 @@ interface Labels {
   followUpPending: string;
   followUpFailed: (reason: string) => string;
   noClusterData: (clusters: string) => string;
+  noCode: string;
+  otherVersion: (read: string) => string;
   incident: (alerts: number) => string;
   incidentMember: (primary: string, alerts: number) => string;
   urgentJoined: (priority: number, alert: string) => string;
@@ -99,6 +101,8 @@ const LABELS: Record<Lang, Labels> = {
     followUpPending: ":mag: looking into it…",
     followUpFailed: (why) => `:warning: I couldn't answer that (${why}). Ask again in a moment.`,
     noClusterData: (c) => `:warning: *Missing cluster data* · no data, or only part of it, from ${c}: this answer does not fully cover its live state`,
+    noCode: ":warning: *Source code not read* · what only the code can tell was not checked",
+    otherVersion: (v) => `:warning: *Code of another version* · not seen running here: ${v}`,
   },
   zh: {
     incident: (n) => `*同一事故：${n} 条告警合并分诊*`,
@@ -138,6 +142,8 @@ const LABELS: Record<Lang, Labels> = {
     followUpPending: ":mag: 正在查看…",
     followUpFailed: (why) => `:warning: 未能回答（${why}），请稍后再问。`,
     noClusterData: (c) => `:warning: *缺少集群数据* · 未能读取或未能完整读取 ${c}，结论未完全覆盖其实时状态`,
+    noCode: ":warning: *未读取源代码* · 只有代码才能说明的部分未核实",
+    otherVersion: (v) => `:warning: *代码版本不同* · 以下版本未见在此运行：${v}`,
   },
 };
 
@@ -152,6 +158,8 @@ const SHOWN_GROUPS = 20;
 const SHOWN_CLUSTER_CHARS = 300;
 
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+/** A path's last part, with the line and the version behind it, says more than the directories before. */
+const cutFront = (s: string, n: number) => (s.length > n ? `…${s.slice(1 - n)}` : s);
 
 const pad = (n: number) => String(n).padStart(2, "0");
 /** `2026-12-06 09:30 UTC` from microseconds. */
@@ -173,6 +181,8 @@ export interface EvidenceRef {
   /** Who answered, when it was a peer agent: shown before the label so its claims read as its own. */
   via?: string;
   fallbackLabel: string;
+  /** For source code, in place of any other label: a path and a version, which code wrote. */
+  codeLabel?: string;
 }
 
 export interface TriageFooter {
@@ -198,6 +208,8 @@ export const CITATION = /[[(（]\s*(E\d{1,3}(?:\s*[,，、;；]\s*E\d{1,3})*)\s*
 const clean = (s: string) => redact(s.replace(/\f/g, " ").replace(CITATION, "\f$&"), { names: true, keepUrls: true }).text.replace(/\f/g, "");
 /** {@link clean}ed, cut to `n` characters and escaped. */
 const show = (s: string, n: number) => esc(cut(clean(s), n));
+/** As `show`, for {@link EvidenceRef.codeLabel}: a long path reads as a random token, so only secrets of a known shape go. */
+const showCode = (s: string, n: number) => esc(cutFront(redact(s, { knownOnly: true }).text, n));
 
 /**
  * Numbers the cited evidence in order of first citation, then any listed but not cited: [E5] becomes [1], a link to
@@ -262,7 +274,7 @@ export function citedIds(out: TriageOutput): string[] {
 function references(c: Citations, refs: ReadonlyMap<string, EvidenceRef>, labels: ReadonlyMap<string, string>, L: Labels) {
   const items = c.order.slice(0, SHOWN_EVIDENCE).map((id, i) => {
     const ref = refs.get(id)!;
-    const text = show(labels.get(id) ?? ref.fallbackLabel, SHOWN_CHARS.label);
+    const text = ref.codeLabel !== undefined ? showCode(ref.codeLabel, SHOWN_CHARS.label) : show(labels.get(id) ?? ref.fallbackLabel, SHOWN_CHARS.label);
     const label = `[${i + 1}] ${ref.via ? `${show(ref.via, SHOWN_CHARS.label)}: ${text}` : text}`;
     return ref.url && ref.url.length + label.length + 3 <= CONTEXT_CHARS ? `<${ref.url}|${label}>` : label;
   });
@@ -290,6 +302,8 @@ export function renderTriage(o: {
   groups?: Record<string, string>[];
   /** Clusters the run got no data from (Ledger.unreadClusters): said by code, whatever the model wrote. */
   unreadClusters?: readonly string[];
+  /** What the run lacks of source code, said by code too: it read none, or read these versions, which did not run. */
+  code?: { none: boolean; unseen: readonly string[] };
 }): Rendered {
   const { out, phase } = o;
   const L = LABELS[o.lang];
@@ -313,6 +327,8 @@ export function renderTriage(o: {
     blocks.push(context(`${head} ${groupsLine(o.groups, CONTEXT_CHARS - head.length - 1)}`));
   }
   if (o.unreadClusters?.length) blocks.push(context(L.noClusterData(show(o.unreadClusters.join(", "), SHOWN_CLUSTER_CHARS))));
+  if (o.code?.none) blocks.push(context(L.noCode));
+  if (o.code?.unseen.length) blocks.push(context(L.otherVersion(show(o.code.unseen.join(", "), SHOWN_CLUSTER_CHARS))));
   blocks.push(linked(summary));
 
   const lines = (inline: boolean) => {
