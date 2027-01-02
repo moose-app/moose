@@ -64,7 +64,7 @@ Slack needs a public URL for `/slack/events`, or use socket mode, which needs no
 
 ## Development
 
-`npm run typecheck && npm test && npm run build`. Run `make hooks` once after cloning: the pre-commit hook runs `gitleaks` on staged changes and blocks commits with secrets (it skips with a warning if gitleaks is missing). CI re-scans the history; config: `.gitleaks.toml`. Conventions: [AGENTS.md](AGENTS.md).
+`npm run format:check && npm run typecheck && npm test && npm run build`. Run `make hooks` once after cloning: the pre-commit hook formats staged TypeScript, JavaScript and CSS with oxfmt (a partially staged file is only checked) and runs `gitleaks` on staged changes, blocking commits with secrets (each step skips with a warning if its tool is missing). CI re-scans the history; config: `.gitleaks.toml`. Conventions: [AGENTS.md](AGENTS.md).
 
 ## License
 

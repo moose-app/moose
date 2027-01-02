@@ -1,6 +1,36 @@
-#!/bin/sh
-# Scan staged changes for secrets before committing.
+#!/usr/bin/env bash
+# Format staged files, then scan the staged changes for secrets.
 # Enabled by `make hooks` (sets core.hooksPath=.githooks).
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+export GIT_LITERAL_PATHSPECS=1
+
+format() {
+  local oxfmt=node_modules/.bin/oxfmt file failed=0
+  local whole=()
+  if [ ! -x "$oxfmt" ]; then
+    echo "pre-commit: oxfmt not found; skipping formatting (npm ci)" >&2
+    return 0
+  fi
+  while IFS= read -r -d '' file; do
+    [[ $file =~ \.([cm]?[jt]s|[jt]sx|css)$ && ! -L $file ]] || continue
+    # `git commit <paths>` commits a temporary index: adding there would leave the real one stale.
+    if git diff --quiet -- "$file" && [[ ${GIT_INDEX_FILE-} != */next-index-* ]]; then
+      whole+=("$file")
+    # Formatting the working file would commit its unstaged changes: check what is staged.
+    elif ! git show ":$file" | "$oxfmt" --stdin-filepath="$file" | cmp -s - <(git show ":$file"); then
+      echo "pre-commit: $file is not formatted, and cannot be formatted for you (unstaged changes, or 'git commit <path>'). Run 'npx oxfmt' on it and stage what you mean to commit." >&2
+      failed=1
+    fi
+  done < <(git diff --cached --name-only --diff-filter=d -z)
+  if [ ${#whole[@]} -gt 0 ]; then
+    "$oxfmt" --no-error-on-unmatched-pattern "${whole[@]}"
+    git add -- "${whole[@]}"
+  fi
+  return "$failed"
+}
+
+format
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "pre-commit: gitleaks not found; skipping secret scan (brew install gitleaks)" >&2
   exit 0
