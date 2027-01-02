@@ -55,6 +55,11 @@ export interface RunJournal {
    * Pod's, or is not to go on, the run's signal aborts. The step's id, if it was stored.
    */
   add(step: Step, o: { activeMs: number; begin?: Beginning }): Promise<string | undefined>;
+  /**
+   * What was said in the thread meanwhile, as one message for the model, which has the number `turn` and is stored: the
+   * next request has it. Undefined when nothing was, or the run is not to be given it. Never rejects, as `add`.
+   */
+  added?(turn: number, o: { activeMs: number }): Promise<AgentMessage | undefined>;
   /** The run starts over on another model: what it stored so far does not count. */
   restart(): Promise<void>;
   /** After a run that ended by itself: whether the log would give back what the model was sent. */

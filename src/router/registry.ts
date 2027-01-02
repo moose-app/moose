@@ -5,7 +5,7 @@ import { actionRoute } from "../actions/route.js";
 import type { ActionService } from "../actions/service.js";
 import type { AdmissionCommands } from "../admission/commands.js";
 import type { ArtifactStore } from "../artifacts/types.js";
-import type { IdentityCommands } from "../identity/commands.js";
+import { LINK_COMMAND, type IdentityCommands } from "../identity/commands.js";
 import { BUILTIN_ROUTES, type Config } from "../config/index.js";
 import type { SlackReader } from "../integrations/slack.js";
 import type { RunManager } from "../runs/index.js";
@@ -75,6 +75,12 @@ export interface RegistryDeps {
 }
 
 /**
+ * Whether no fixed trigger of these routes matches, available or not, nor a one-time code may be in it. Read at each
+ * call: some routes are added later.
+ */
+const claimedByNone = (routes: readonly Route[]) => (t: Task) => !LINK_COMMAND.test(t.text) && !routes.some((r) => r.triggers.some((x) => x.test(t.text)));
+
+/**
  * The route registry, in the order triggers are checked and the LLM reads it: the code skills, triage's two routes,
  * then the configured agent routes. A new route is configuration only (`routes.<name>` with its packs). Other teams'
  * agents come after these: `buildPeerRoutes`.
@@ -127,6 +133,7 @@ export function buildRoutes(d: RegistryDeps): Route[] {
           sessionLog: d.sessionLog,
           deliveries: d.deliveries,
           waiting: d.waiting,
+          free: claimedByNone(routes),
         },
       ),
     );
@@ -167,6 +174,7 @@ export function buildPeerRoutes(d: Omit<RegistryDeps, "skills">, peers: readonly
         ...(d.files && { files: d.files }),
         sessionLog: d.sessionLog,
         deliveries: d.deliveries,
+        free: claimedByNone(taken),
       },
     );
     return {

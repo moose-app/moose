@@ -115,6 +115,7 @@ class BudgetExceededError extends RunError {}
  *
  * With `ctx.journal` each message is stored before anything follows from it, and with its `before` the run goes on from
  * there: on the same model if it can, with the prompt and tool definitions of that time, its budgets as they were left.
+ * Before a request that follows a turn it is given what was said in its thread meanwhile (`journal.added`).
  * A call that waits (`waits`) ends its part as `waiting` once the others of its turn have ended. After a wait it goes on
  * only with all it had: else it waits again, for what is missing.
  */
@@ -389,7 +390,12 @@ export class PiAgentRunner implements AgentRunner {
         },
       }),
       transformContext: async (messages) => compactToBudget(messages, { maxTokens: budget.maxInputTokens, charsPerToken: o.charsPerToken }).messages,
-      finishTurn: (turn) => (turnEnds(turn.toolResults, turn.context.messages) ? { action: "end" } : undefined),
+      finishTurn: async (turn) => {
+        if (turnEnds(turn.toolResults, turn.context.messages)) return { action: "end" };
+        // Not after an answer: that one is not held back for what was said meanwhile, which then has its own turn.
+        if (turn.toolResults.length) await takeAdded();
+        return undefined;
+      },
     });
 
     /** The number of the latest step, and the latest answer's calls. */
@@ -406,7 +412,21 @@ export class PiAgentRunner implements AgentRunner {
           system: agent.state.messages[0] as Transcript["system"],
           versions: { model: `${step.model.provider}/${step.model.id}`, ...skills() },
         };
-      return journal.add({ ...s, ...(lastTurn && { last: lastTurn }) }, { activeMs: now() - (ctx.startedAt ?? now()), ...(begin && { begin }) });
+      return journal.add({ ...s, ...(lastTurn && { last: lastTurn }) }, { activeMs: activeMs(), ...(begin && { begin }) });
+    };
+    const activeMs = () => now() - (ctx.startedAt ?? now());
+    /** The message made of what was said meanwhile: the log has it before the model. */
+    let added: AgentMessage | undefined;
+    /**
+     * Only once the model has answered: until then the run may have to begin again on another one. The last turn has no
+     * tools to follow it up with.
+     */
+    const takeAdded = async (): Promise<void> => {
+      if (!answered || lastTurn || ctx.signal.aborted) return;
+      added = await journal?.added?.(turn + 1, { activeMs: activeMs() });
+      if (!added) return;
+      turn++;
+      agent.steer(added);
     };
     const skills = () => {
       const loaded = packs.flatMap((name) => index.get(name) ?? []);
@@ -491,7 +511,7 @@ export class PiAgentRunner implements AgentRunner {
             heard ||= stands(m);
           }
           // A result is stored as its call ends, before the others of its turn.
-          if (isResult(m) || !stands(m)) break;
+          if (isResult(m) || !stands(m) || m === added) break;
           const blocks = isAnswer(m) && thinking.length > thoughts ? thinking[(thoughts = thinking.length) - 1]!.blocks : undefined;
           const id = await store({ message: m, turn: ++turn, ...(blocks && { thinking: blocks }) });
           if (isAnswer(m)) calledBy(m, id);
@@ -545,6 +565,7 @@ export class PiAgentRunner implements AgentRunner {
         agent.state.messages = [system, ...steps.slice(0, at + 1).map((s) => s.message), ...results];
         if (turnEnds(results, agent.state.messages)) return;
       }
+      await takeAdded();
       await agent.continue();
     };
 
@@ -566,8 +587,8 @@ export class PiAgentRunner implements AgentRunner {
           else await runCall(calls[call!]!, lastAssistant(agent.state.messages)!);
         }
       }
-      // The turn it was cut in counts once its calls have ended.
-      if (calls.length && !lastTurn) stats.steps--;
+      // The turn it was cut in counts once its calls have ended, as they had if a message was added after it.
+      if (calls.length && !lastTurn && before.steps.at(-1)?.message.role !== "user") stats.steps--;
     }
 
     const onAbort = () => agent.abort();

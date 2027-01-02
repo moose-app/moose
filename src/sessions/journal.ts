@@ -4,9 +4,12 @@ import { pgTx } from "../db/index.js";
 import { Interrupted } from "../inbox/context.js";
 import { redactJson } from "../integrations/redact.js";
 import type { Beginning, RunJournal, Step, StoredStep, Transcript } from "../runs/journal.js";
+import { addedPrompt } from "../runs/prompt.js";
 import { isResult, PI_VERSION, sent, thinkingOf } from "../runs/resume.js";
 import type { Json, Tx } from "../store/index.js";
+import type { Task } from "../task.js";
 import { PACKAGE_VERSION } from "../version.js";
+import { addable, addedBy, addTo, wasAddedTo, type Adding, type Queued } from "./adding.js";
 import { Withdrawn } from "./cause.js";
 import { countMismatch, countUnwritten, observeWrite } from "./metrics.js";
 import type { PgSessions } from "./pg.js";
@@ -116,6 +119,8 @@ export interface JournalOptions {
   before?: Transcript | undefined;
   waitUntil?: Date | undefined;
   waited?: RunJournal["waited"] | undefined;
+  /** The run may be given what waits behind its `event`. `by`: whom it is for. */
+  adding?: (Adding & { event: string; by: string | undefined }) | undefined;
   sessions: PgSessions;
   /** For the exact copies. */
   sealer: Sealer;
@@ -161,6 +166,12 @@ export class SessionJournal implements RunJournal {
     return stored;
   }
 
+  added(turn: number, { activeMs }: { activeMs: number }): Promise<Step["message"] | undefined> {
+    const stored = this.last.then(() => this.take(turn, activeMs));
+    this.last = stored;
+    return stored;
+  }
+
   async restart(): Promise<void> {
     const { id, epoch } = this.o.run;
     await this.write("restart", async (tx) => {
@@ -181,10 +192,14 @@ export class SessionJournal implements RunJournal {
         throw new Interrupted("the session log does not take what the run does");
       this.off = true;
     } catch (err) {
-      this.stopped = err instanceof Error ? err : new Error(String(err));
-      this.abort.abort(this.stopped);
+      this.stop(err);
     }
     return undefined;
+  }
+
+  private stop(err: unknown): void {
+    this.stopped = err instanceof Error ? err : new Error(String(err));
+    this.abort.abort(this.stopped);
   }
 
   /** `values` begin with the run's id and epoch. */
@@ -196,11 +211,70 @@ export class SessionJournal implements RunJournal {
     throw new Interrupted("the run was taken over, or has to start again");
   }
 
+  /**
+   * Gives the run the messages that wait behind its event, in one transaction: either it has them and nobody else
+   * handles them, or they keep their turn. A database that does not take this costs the run nothing.
+   */
+  private async take(turn: number, activeMs: number): Promise<Step["message"] | undefined> {
+    const { adding, key, run, sessions } = this.o;
+    if (!adding || this.stopped || this.off) return undefined;
+    const at = { event: adding.event, key, free: (t: Task) => adding.free(t) };
+    const dedupeKey = this.nextKey();
+    let given: { step: Step; messages: Queued[] } | undefined;
+    try {
+      const done = await this.o.attempt("added", async (tx) => {
+        // Mostly there are none: then nothing is locked.
+        if (!given && !(await addable(tx, at)).length) return undefined;
+        const sessionId = (await sessions.holdAll(tx, [key])).get(key);
+        if (sessionId === undefined) return undefined;
+        await this.mine(tx, "active_ms = $3", [run.id, run.epoch, Math.round(activeMs)]);
+        // Nobody heard of the commit of a try before this one. If it is taken, it has been by now: it held the run.
+        if (given && (await wasAddedTo(tx, run.id, given.messages))) return given;
+        const messages = await addable(tx, at, run.id);
+        if (!messages.length) return undefined;
+        const text = addedPrompt(messages.map((m) => addedBy(m.task, adding.by)));
+        given = { messages, step: { message: { role: "user", content: [{ type: "text", text }], timestamp: Date.now() }, turn } };
+        const { body, ...columns } = columnsOf(given.step);
+        await this.insert(tx, sessionId, dedupeKey, { ...columns, body: { ...body, added: messages.map((m) => m.id) } });
+        await addTo(tx, run.id, messages);
+        return given;
+      });
+      if (!done) return undefined;
+      this.o.log.info({ run: run.id, events: done.messages.map((m) => m.id) }, "session log: messages of the thread added to a run");
+      for (const m of done.messages) adding.taken(m.task);
+      return done.step.message;
+    } catch (err) {
+      this.stop(err);
+      return undefined;
+    }
+  }
+
+  private nextKey(): string {
+    const { id, epoch } = this.o.run;
+    return `run:${id}:${epoch}:${++this.count}`;
+  }
+
+  /** The entry of a step. Its id. */
+  private insert(tx: Tx, sessionId: string, dedupeKey: string, { body, data, replay }: ReturnType<typeof columnsOf>): Promise<string> {
+    return this.o.sessions.insert(tx, {
+      sessionId,
+      key: this.o.key,
+      kind: "model",
+      body,
+      visibility: this.o.visibility,
+      dedupeKey,
+      runId: this.o.run.id,
+      askedAt: this.o.askedAt,
+      ...(data !== undefined && { data }),
+      ...(replay !== undefined && { replay: this.o.sealer.seal(replay, dedupeKey) }),
+    });
+  }
+
   private async store(step: Step, { activeMs, begin }: { activeMs: number; begin?: Beginning }): Promise<string | undefined> {
     const { run, key, sessions } = this.o;
-    const { body, data, replay: exact } = columnsOf(step);
-    const dedupeKey = `run:${run.id}:${run.epoch}:${++this.count}`;
-    const replay = exact && this.o.sealer.seal(exact, dedupeKey);
+    const columns = columnsOf(step);
+    const { body, data } = columns;
+    const dedupeKey = this.nextKey();
     const system = begin && JSON.stringify(begin.system);
     const hash = system && createHash("sha256").update(system).digest("hex");
     /** False when the key has another session than `known`: nothing is written. */
@@ -219,18 +293,7 @@ export class SessionJournal implements RunJournal {
         ...(begin ? [hash, JSON.stringify({ moose: PACKAGE_VERSION, pi: PI_VERSION, ...begin.versions })] : []),
       ]);
       if (sessionId === undefined) return undefined;
-      const id = await sessions.insert(tx, {
-        sessionId,
-        key,
-        kind: "model",
-        body,
-        visibility: this.o.visibility,
-        dedupeKey,
-        runId: run.id,
-        askedAt: this.o.askedAt,
-        ...(data !== undefined && { data }),
-        ...(replay !== undefined && { replay }),
-      });
+      const id = await this.insert(tx, sessionId, dedupeKey, columns);
       // Last: runs of other sessions share the row. Once a day is often enough to say that it is in use.
       if (begin) {
         await db.query("INSERT INTO run_prompts (hash, body) VALUES ($1, $2) ON CONFLICT (hash) DO UPDATE SET used_at = now() WHERE run_prompts.used_at < now() - interval '1 day'", [hash, system]);

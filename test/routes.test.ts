@@ -17,7 +17,9 @@ import { REQUESTER_REFUSAL, type SlackIdentity, type SlackMessage, type SlackRea
 import { agentRoute, type AgentRouteSpec } from "../src/router/agent.js";
 import { Router } from "../src/router/index.js";
 import { ASKER_EVENT } from "../src/replies/relayed.js";
+import { inboxRun, type InboxRun } from "../src/inbox/context.js";
 import { Waiting } from "../src/sessions/cause.js";
+import type { RunSpec, SessionLog } from "../src/sessions/log.js";
 import type { RunPart } from "../src/agent/parts.js";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { routerFor } from "./router-fakes.js";
@@ -905,6 +907,36 @@ describe("routes config", () => {
     expect(
       loadWaits(`inbox: { slack: true }\nsessionLog: { enabled: true, runs: resume }\nroutes:\n  ops-check: { description: d, packs: [ops-check] }\n`)().routes["ops-check"]!.waits,
     ).toBeUndefined();
+  });
+});
+
+describe("a message that may be added to a run under way", () => {
+  it("is for no fixed trigger of any route, wherever that route is available and whenever it was added", async () => {
+    const { buildPeerRoutes, buildRoutes } = await import("../src/router/registry.js");
+    const specs: RunSpec[] = [];
+    const sessionLog = { recall: async () => [], start: async (spec: RunSpec) => void specs.push(spec) } as unknown as SessionLog;
+    const runs = { submit: () => ({ ok: false, code: "shutting_down" }) } as unknown as RunManager;
+    const notifier: Notifier = { reply: async () => {}, react: async () => {} };
+    const { routes: configured } = loadConfig(
+      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" },
+      () => "skillPacks: { packs: [p] }\nroutes:\n  ops: { description: d, packs: [p], triggers: ['check prod'] }\n  kb-collect: { triggers: ['file it'] }\n",
+    );
+    const deps = { cfg: { routes: configured }, skills: [createKbCollect()], context: () => undefined, notifier, log: pino({ level: "silent" }), runs: () => runs, sessionLog };
+    const routes = buildRoutes(deps);
+    routes.push(...buildPeerRoutes(deps, [{ name: "net", displayName: "n", description: "d", allowedChannels: [], allowedDmUsers: [], note: "n" }], routes));
+    const task = (text: string): Task => ({ id: "e1", source: "slack", actor: { id: "U1" }, text, reply: { kind: "slack", channel: "C1", threadTs: "100" }, triggerTs: "102" });
+    const context = { channel: "C1", dm: false, user: "U1", messages: [], files: 0, triageChannel: false, boundTriage: false, alertRoot: false };
+    for (const name of ["ops", "net"]) await inboxRun.run({ team: "T1" } as InboxRun, () => routes.find((r) => r.name === name)!.run(task("why?"), context));
+    // As another team's agent that is there later than the routes before it.
+    routes.push({ ...routes[0]!, name: "late", triggers: [/^late$/] });
+    expect(specs.map((s) => s.route)).toEqual(["ops", "net"]);
+    for (const { route, adding } of specs) {
+      const free = (text: string) => adding!.free(task(text));
+      for (const text of ["it was the 14:02 deploy", "and what of the disks?", "can you also fix the other one"]) expect(free(text), `${route}: ${text}`).toBe(true);
+      // `triage` is not available here, nor is `fix` to this person.
+      for (const text of ["session delete", "fix the flaky test", "triage again", "split", "file it", "record this", "check prod", "flow", "late", "identity link ABCD-1234 is this the right one"])
+        expect(free(text), `${route}: ${text}`).toBe(false);
+    }
   });
 });
 

@@ -14,7 +14,7 @@ import { Router } from "../src/router/index.js";
 import { agentRoute, type AgentRouteSpec } from "../src/router/agent.js";
 import type { RunInput, RunManager } from "../src/runs/index.js";
 import { cause } from "../src/sessions/cause.js";
-import type { SessionLog } from "../src/sessions/log.js";
+import type { RunSpec, SessionLog } from "../src/sessions/log.js";
 import { LeaseLost } from "../src/store/index.js";
 import type { Notifier, Task } from "../src/task.js";
 import { MemoryDatabase, MemoryInbox, MemoryReplyOutbox, MemorySessions } from "./doubles/store.js";
@@ -29,7 +29,7 @@ const arrival: Arrival = {
   post: "*Answer of Storage agent*: the bucket is over its quota",
 };
 
-function setup(o: { messages?: SlackMessage[]; spec?: Partial<AgentRouteSpec>; result?: object; refused?: object; deliveries?: object } = {}) {
+function setup(o: { messages?: SlackMessage[]; spec?: Partial<AgentRouteSpec>; result?: object; refused?: object; deliveries?: object; sessionLog?: object } = {}) {
   const submitted: RunInput[] = [];
   const runs = {
     submit: (input: RunInput) => {
@@ -53,6 +53,8 @@ function setup(o: { messages?: SlackMessage[]; spec?: Partial<AgentRouteSpec>; r
         notifier,
         log,
         deliveries: o.deliveries as never,
+        sessionLog: o.sessionLog as never,
+        free: () => true,
         slack: { userIdentity: async () => ({ email: "a@example.com", bot: false, deleted: false, emailConfirmed: true }) } as never,
         emailDomains: ["example.com"],
       }),
@@ -74,6 +76,18 @@ describe("going on with a request once another agent has answered", () => {
     expect(run.notes!.join()).toContain("Storage agent");
     expect(s.reply.mock.calls.map((c) => c.slice(0, 2))).toEqual([[{ kind: "slack", channel: "C1", threadTs: "1.1" }, "It is the quota."]]);
     expect(s.notifier.react).not.toHaveBeenCalled();
+  });
+
+  it("is given nothing that is said meanwhile: it may end without an answer of its own", async () => {
+    const specs: RunSpec[] = [];
+    const sessionLog = { recall: async () => [], start: async (spec: RunSpec) => void specs.push(spec), finish: async () => false };
+    const s = setup({ sessionLog });
+    const run = { team: "T1", signal: new AbortController().signal } as InboxRun;
+    await inboxRun.run(run, async () => {
+      await s.router.handle({ id: "e0", source: "slack", actor: { id: "U1" }, text: "why?", reply: { kind: "slack", channel: "C1", threadTs: "1.1" }, triggerTs: "1.1", botUserId: "UBOT" });
+      await s.router.goOn("e1", arrival);
+    });
+    expect(specs.map((x) => !!x.adding)).toEqual([true, false]);
   });
 
   it("may ask agents again, but waits for no further late answer: two agents cannot keep each other busy", async () => {
