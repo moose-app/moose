@@ -7,7 +7,7 @@ const MAX_ANSWER_CHARS = 2800;
  * A model's answer without its secrets. Call it on the raw text: escaping writes `&`, `<` and `>` as entities that end
  * a value and hide an XML tag, and a cut splits a secret. `names` keeps a long rule name.
  */
-export const redactAnswer = (s: string) => redact(s, { names: true, keepUrls: true, placeholders: true }).text;
+export const redactAnswer = (s: string) => redact(s, { names: true, keepUrls: true }).text;
 
 /** mrkdwn control characters in text the model or the alert wrote. */
 export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

@@ -2,7 +2,6 @@ import { pino } from "pino";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/index.js";
 import { createSlack } from "../src/entries/slack.js";
-import { redact } from "../src/integrations/redact.js";
 import { markdownToMrkdwn, toMrkdwn } from "../src/integrations/mrkdwn.js";
 import { slackReplySender, type ReplySlackApi } from "../src/replies/slack.js";
 import { answerBlocks } from "../src/router/slack-blocks.js";
@@ -64,23 +63,10 @@ describe("a model's answer", () => {
     expect(answerBlocks(name)).toEqual([{ type: "section", text: { type: "mrkdwn", text: name } }]);
   });
 
-  it("keeps a placeholder to fill in", async () => {
-    const answer = "export API_KEY=<your-api-key> --password=<password>. **token=<your-token>** secret=<your-secret>，然后重启 ?token=<your-token>&from=1";
-    const shown = markdownToMrkdwn(answer);
-    expect(shown).not.toContain("[REDACTED]");
-    for (const m of await posted(toMrkdwn(answer), answerBlocks(answer))) {
-      expect(m.text).toBe(shown);
-      expect(m.blocks).toEqual([{ type: "section", text: { type: "mrkdwn", text: shown } }]);
-    }
-    for (const secret of ["password=<hunter2>hunter2", "password=<hunter2hunter2", "password=<Pa>&word123456", "password=<Pa>|word123456"]) expect(toMrkdwn(secret)).toBe("password=[REDACTED]");
-    // Only an answer shows placeholders; a log's value stays redacted.
-    expect(redact("password=<Zq8kfakepw>").text).toBe("password=[REDACTED]");
-  });
-
   it("keeps its links", async () => {
     // Long and mixed, as an encoded query is: only a link may carry it.
     const answer = "see [logs](https://example.com/logs?a=1&b=q8Zr2LmX9vTn4KbW7yHc1JdF6sGp3aQe0RuY5iOx)";
-    const text = answer.replace("&", "&amp;");
+    const text = answer.replaceAll("&", "&amp;");
     for (const m of await posted(toMrkdwn(answer), answerBlocks(answer))) {
       expect(m.text).toBe(text);
       expect(m.blocks).toEqual([{ type: "section", text: { type: "mrkdwn", text } }]);

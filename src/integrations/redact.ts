@@ -123,15 +123,10 @@ const NEXT_ANCHOR = String.raw`(?:\\{1,4}[nrt]){1,2}${ANCHOR}`;
 const ASSIGNED = String.raw`[^\s"'\x60,;]`;
 /** 6 or more characters, or any that such a line break cuts off. An anchor itself is no value. */
 const assignedValue = (c: string) => String.raw`(?!${ANCHOR}|${NEXT_ANCHOR})(?:${c}+?(?=${NEXT_ANCHOR})|${atLeast(c, 6)})`;
-/**
- * `<your-api-key>`: a name to fill in. Punctuation or a query's next parameter may follow it; anything else, as in
- * `<a>&b`, is part of a value.
- */
-const PLACEHOLDER = String.raw`<[A-Za-z_][\w.-]{0,80}>(?=[.,;:!?*_)\]}|]{0,4}(?:[\s"'\x60]|\\[nrt"']|[^\x00-\x7f]|(?![\s\S]))|&[\w.-]{1,40}=)`;
-const assignment = (v: string, skip = "") =>
+const assignment = (v: string) =>
   new RegExp(
     // A backtick opens inline code; with a `${…}` before it closes, it opens a template literal, which is code.
-    String.raw`(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*(?:["']|\x60(?![^\x60\r\n]*\$\{[^{}\x60\r\n]*\}))?)${skip}${v})?`,
+    String.raw`(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*(?:["']|\x60(?![^\x60\r\n]*\$\{[^{}\x60\r\n]*\}))?)${v})?`,
     "gi",
   );
 // Slack writes a typed `&`, `<` or `>` as an entity. `knownOnly` reads each as one character, so that its `;` ends no
@@ -157,8 +152,6 @@ interface Pattern {
   re: RegExp;
   /** Used instead of `re` with `knownOnly`, on text with its Slack entities read; its links are read again. */
   knownRe?: RegExp;
-  /** Used instead of `re` with `placeholders`. */
-  placeholderRe?: RegExp;
   replace?: string;
   needs?: number;
   /** Redacts only parts of the match's second group, through `mark`. */
@@ -198,7 +191,6 @@ const PATTERNS: Pattern[] = [
     re: assignment(assignedValue(ASSIGNED)),
     // A query parameter's value ends at `&`, so that the link keeps its other parameters.
     knownRe: assignment(String.raw`(?:(?<=${QUERY})${QUERY_VALUE}|(?<!${QUERY})${assignedValue(ASSIGNED)})`),
-    placeholderRe: assignment(assignedValue(ASSIGNED), `(?!${PLACEHOLDER})`),
     replace: `$1$2${MARK}`,
     needs: 2,
   },
@@ -381,9 +373,9 @@ export function redactJson(v: Json, name?: string): Json {
  * a long token without digits that reads as words, such as `NodePoolCRUDLatencyBudgetFastBurn`, stays. `knownOnly`
  * removes secrets of a known shape alone, for text that code parses; a model gets it redacted again, without.
  * `keepLines` leaves as many lines as there were, for a file whose lines are numbered: a secret of several lines is
- * followed by the line breaks it had. `placeholders` keeps `key=<name>`, for an answer that shows what to fill in.
+ * followed by the line breaks it had.
  */
-export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; knownOnly?: boolean; placeholders?: boolean; keepLines?: boolean; onMatch?: (pattern: string) => void } = {}): RedactResult {
+export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; knownOnly?: boolean; keepLines?: boolean; onMatch?: (pattern: string) => void } = {}): RedactResult {
   let count = 0;
   let text = input;
   const breaks = (s: string) => s.split("\n").length;
@@ -395,8 +387,7 @@ export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; 
   for (const p of PATTERNS) {
     const known = o.knownOnly ? p.knownRe : undefined;
     if (known) text = readEntities(text);
-    const re = known ?? ((o.placeholders && p.placeholderRe) || p.re);
-    text = text.replace(re, (...args) => {
+    text = text.replace(known ?? p.re, (...args) => {
       if ((p.needs !== undefined && args[p.needs] === undefined) || p.keep?.(String(args[2]))) return String(args[0]);
       const was = String(args[0]);
       if (p.inside) return kept(was, String(args[1]) + p.inside(String(args[1]), String(args[2]), (_, prefix) => (found(p.name), prefix + MARK)));
