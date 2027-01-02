@@ -362,7 +362,7 @@ docker run --rm --read-only --tmpfs /tmp:exec \
   -e EXECUTOR_REQUIRE_SANDBOX=1 moose-executor:test
 ```
 
-`EXECUTOR_REQUIRE_SANDBOX=1` turns the sandbox tests' skip into a failure.
+`EXECUTOR_REQUIRE_SANDBOX=1` turns the skips of the sandbox and libseccomp tests into failures.
 Docker masks `/proc`, so this run uses mode 3. To test mode 1 locally, also
 unmask the system paths and require it:
 

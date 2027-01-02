@@ -633,6 +633,17 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     expect((await post(`/tasks/${id}/notes`, { note: "a\ud800b", nextStep: "\udc00" })).status).toBe(200);
   });
 
+  it("stores no secret of a title, note or next step", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const { id } = await task(`outage ${canary}`);
+    expect((await post(`/tasks/${id}/notes`, { note: `saw ${canary}`, nextStep: `rotate ${canary}` })).status).toBe(200);
+    const rows = JSON.stringify([(await sql("SELECT t::text AS row FROM tasks t")).rows, (await sql("SELECT e::text AS row FROM task_events e")).rows]);
+    expect(rows).toContain("saw [REDACTED]");
+    expect(rows).toContain("rotate [REDACTED]");
+    expect(rows).not.toContain(canary);
+    expect(JSON.stringify((await call(`/tasks/${id}/timeline`)).body)).not.toContain(canary);
+  });
+
   it("retries the newer failure, and never an event that later work superseded", async () => {
     const die = async (sessionId: string) => {
       await event(sessionId);

@@ -6262,7 +6262,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <li>7  one tool-less LLM call writes the draft: summary, description from the task, story or bug template, project, type, one label</li>
           <li>8  code checks the draft against jira.* config (projects, labels, issue types), searches Jira for open duplicates and lists them</li>
           <li>9  reply in thread with the draft and Create / Cancel buttons; the draft waits in Redis (else in the Pod), single-use, one day</li>
-          <li>10  Create (by default only the requester) makes the Jira issue, as a service account, and the link is posted in the thread. Jira is written only by a click</li>
+          <li>10  Create (by default only the requester) makes the Jira issue, as a service account, and the link is posted in the thread. this skill writes Jira only by a click</li>
         </ul>
       </div>
 
@@ -6273,7 +6273,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         </div>
         <ul>
           <li>Every Slack mention is routed from one registry: code skills, triage and triage-followup, agent routes added with config only, and delegate routes from A2A agents with `mode: [delegate]` (an agent run with only `ask_agent` for that agent; its Not for line is in the router prompt)</li>
-          <li>kb-collect and ticket-create call the LLM client, Onyx or Jira and Notifier directly: no agent loop needed; Jira is written only by a click</li>
+          <li>kb-collect and ticket-create call the LLM client, Onyx or Jira and Notifier directly: no agent loop needed; this skill writes Jira only by a click</li>
           <li>The O2 assistant runs a pi Agent per question (RunManager: queue, per-session lock, budgets, drain)</li>
           <li>Every agent tool call passes a code-side guard first: MCP Tool Guard, or the sandbox guard for skill-pack commands</li>
         </ul>

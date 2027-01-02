@@ -337,6 +337,32 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     expect(await say()).toContain("; `held earlier: freeze`");
   });
 
+  it.each([
+    ["shadow", "has ended"],
+    ["pending", "waits for <@UOWNER> until "],
+    ["approved", "waits for a free slot"],
+    ["waiting", "waits for its ticket"],
+    ["rejected", "has ended"],
+    ["expired", "has ended"],
+    ["void", "has ended"],
+    ["succeeded", "has ended"],
+    ["failed", "has ended"],
+    ["unknown", "*is stuck* at "],
+  ])("says where a create_ticket action that is %s stands", async (state, says) => {
+    const f = await event();
+    await action(f, { type: "create_ticket", cluster: "", namespace: null, name: null, targets: [], state }, state === "approved" ? { decided_at: ago("1 second"), due_at: ago("1 second") } : {});
+    expect(await say()).toContain(says);
+  });
+
+  it("does not promise a free slot to a queued action that was tried", async () => {
+    const f = await event();
+    const a = await action(f, { type: "create_ticket", cluster: "", namespace: null, name: null, targets: [], state: "approved" }, { decided_at: ago("1 hour"), due_at: "now() + interval '1 minute'" });
+    expect(await say()).toContain("waits for its next try or the end of what holds it");
+    await step(a, "held", STOPPED);
+    expect(await say()).toContain(`waits for its next try or the end of what holds it; \`held earlier: ${STOPPED}\``);
+    expect(await counted()).toEqual({});
+  });
+
   it("keeps a merged session's job, and its end, as private as its thread", async () => {
     const sessions = await Promise.all([PTS, "9.1", "9.2"].map((ts) => session(sessionKey.slack("T1", "CPRIVATE", ts))));
     const f = randomUUID();
@@ -382,6 +408,14 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     const f = randomUUID();
     await delivery(f, "noter", "30 minutes", { kind: "agent.subject:noter", payload: { event: { name: "run.completed" }, team: "T1", subject: "s1" } });
     expect(await say(`flow ${f}`)).toContain(NONE);
+  });
+
+  it("keeps a secret in a step's own words out of the answer", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    await run(null, { route: `kb ${canary}` });
+    const text = await say();
+    expect(text).toContain("[REDACTED]");
+    expect(text).not.toContain(canary);
   });
 
   it("redacts an error before it cuts it", async () => {

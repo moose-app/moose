@@ -1,6 +1,7 @@
 """Checks on the seccomp rules. The kernel-level behavior is covered by
 test_sandbox.py, which needs a Linux host with bubblewrap."""
 
+import os
 import tempfile
 import unittest
 
@@ -54,8 +55,17 @@ class RulesTest(unittest.TestCase):
         self.assertEqual({r[0] for r in si.RULES} - bridge, {"socket"})
 
 
-@unittest.skipIf(seccomp is None, "libseccomp Python bindings not installed (they are in the image)")
+# The test image has the bindings: where CI requires the sandbox, missing ones fail.
+@unittest.skipIf(
+    seccomp is None and os.environ.get("EXECUTOR_REQUIRE_SANDBOX") != "1",
+    "libseccomp Python bindings not installed (they are in the image)",
+)
 class LibseccompTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if seccomp is None:
+            raise AssertionError("EXECUTOR_REQUIRE_SANDBOX=1, and python3-seccomp is not installed")
+
     def test_every_rule_compiles_for_the_native_arch(self):
         f = si.build_filter(si.rules_for())
         with tempfile.TemporaryFile("w+") as out:

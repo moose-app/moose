@@ -238,7 +238,10 @@ describe("a full run that may read code", () => {
 
 it("takes code blocks and copied lines out of an answer, and leaves the words about them", () => {
   const ledger = new Ledger(() => undefined);
-  const has = (id: string, output: string, name = "code_read", args = {}) => (ledger.annotate({ id, name, args, isError: false }), ledger.record({ id, name, output, data: pay }));
+  const has = (id: string, output: string, name = "code_read", args = {}) => {
+    ledger.annotate({ id, name, args, isError: false });
+    ledger.record({ id, name, output, data: pay });
+  };
   has("a", '<source_code untrusted="true">\npay/handler.go\n7| func pay() error {\n8| \treturn retry(ctx, 3, pay)\n9| }\n10| const q = `SELECT id FROM accounts`\n11| --config=/etc/pay/prod.yaml\n12| limits.retries = 30;\n</source_code>');
   has("b", "@@ line 3 before, 3 after @@\n-timeout: 30 seconds\n+timeout: 90 seconds", "code_diff", { path: "app.yaml" });
   has("c", "2242f6b0 2027-01-01 raise the limit\n    pay/limits.go", "code_history");
@@ -348,7 +351,7 @@ describe("who learns what of it", () => {
   it("tells agents that subscribe its fields without text, and refuses a `where` on a text", async () => {
     const s = await triaged();
     const sent: { data: Record<string, unknown> }[] = [];
-    await agentEvents({ send: async (e: never) => void sent.push(e), ratedWrong: async () => {} } as never).concluded(s.told[0]!);
+    await agentEvents({ send: async (e: never) => void sent.push(e), ratedWrong: async () => {} }).concluded(s.told[0]!);
     expect(sent[0]!.data).toMatchObject({ readCode: true, output: { verdict: "real", confidence: "high", urgency: "watch", revision: "kept" } });
     expect(JSON.stringify(sent[0]!.data.output)).not.toMatch(/Retries|pay|errors/);
     const agents = (field: string, value: string) => ({ a: { on: [{ event: "run.completed", where: { agent: "triage", [field]: value } }] } }) as never;

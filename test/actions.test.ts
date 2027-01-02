@@ -203,7 +203,7 @@ describe("propose_restart", () => {
 
   it("shows of a reason only what may be shown", async () => {
     const propose = vi.fn(async (_p: unknown) => ({ ok: true, existing: false, action: { id: "a1", cluster: "prod-1" } }));
-    const tool = proposeTool({ propose } as unknown as ActionService, { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed } as never, clean: (t) => t.replace("copied", "") });
+    const tool = proposeTool({ propose } as unknown as ActionService, { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed }, clean: (t) => t.replace("copied", "") });
     await tool.execute("c", { namespace: "pay", deployment: "payment-api", reason: "stuck copied", evidence: ["E1"] });
     expect(propose).toHaveBeenCalledWith(expect.objectContaining({ reason: "stuck " }));
   });
@@ -463,6 +463,25 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
     expect((await service.exempt(OTHER, a.id, "users are down")).ok).toBe(true);
     expect(await service.claim("prod-1", "x")).toMatchObject({ id: a.id });
     expect(await events(a.id)).toContain("exempted");
+  });
+
+  it("keeps a secret in a reason, its evidence and a result out of the records and cards", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const { service } = make([{ name: "release", start: "2000-01-01T00:00", end: "2999-01-01T00:00", timeZone: "UTC" }]);
+    const evidence = [{ id: "E1", label: `log ${canary}`, query: `match_all('${canary}')` }];
+    const p = await service.propose({ namespace: "pay", name: "payment-api", requester: ONCALL, reason: `stuck ${canary}`, evidence, channel: "C1", threadTs: "1.0" });
+    if (!p.ok) throw new Error(p.message);
+    const { id, paramsHash } = p.action;
+    expect((await service.approve(id, paramsHash, ONCALL, "C1")).ok).toBe(true);
+    expect((await service.exempt(OTHER, id, `urgent ${canary}`)).ok).toBe(true);
+    expect(await service.claim("prod-1", "x")).toMatchObject({ id });
+    expect(await service.finish(id, "x", "unknown", `lost ${canary}`)).toBe(true);
+    expect((await service.resolve(OWNER, id, "succeeded", `checked ${canary}`)).ok).toBe(true);
+    expect(await events(id)).toEqual(["proposed", "approved", "exempted", "claimed", "unknown", "resolved"]);
+    const rows = await sql("SELECT a::text AS row FROM actions a UNION ALL SELECT u::text FROM action_audit u UNION ALL SELECT w::text FROM write_controls w");
+    const out = JSON.stringify([rows, cards, notices]);
+    expect(out).toContain("[REDACTED]");
+    expect(out).not.toContain(canary);
   });
 
   const card = (a: Action) => cards[Number(a.cardTs) - 1]!.blocks;

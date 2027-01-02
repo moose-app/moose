@@ -50,7 +50,7 @@ jira:                    # ticket-create: draft a Jira ticket from a thread, cre
 #   reloadSec: 30                 # checked for changes this often; a bad change keeps the last good version
 attachments:             # Slack files (PDF, DOCX, XLSX, PPTX, text, HTML) read into the KB
   enabled: true          # false: files are never downloaded (kb-files is disabled; kb-collect ignores them)
-  maxFileMb: 25
+  maxFileMb: 25          # HTML files: at most 10, or this if lower
   maxFiles: 10           # per request; the rest are reported as skipped
   maxTextChars: 600000   # extracted text kept per file
   summarize: true       # one LLM call per file: description, contents and key facts stored with its text
@@ -144,7 +144,8 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     app: { project: group/project }   # targetBranch, denyPaths
 #   gitlabUsers: [1234]           # who may comment `@bot fix`; Slack: writeControls.sre. Env: GITLAB_PUBLISH_TOKEN
 #                                 # (with gitlab.via: in the connector, with `publish`)
-# agents:                         # agents that events start (docs/agents.md); needs database, inbox.triage and an LLM
+# agents:                         # agents that events start (docs/agents.md); needs database, inbox.triage and an LLM.
+#                                 # An alert starts one only if triage.platforms lists its platform and org, triage off too
 #   disk-notes:
 #     description: Notes what filled the disk
 #     on: [{ event: alert.posted, where: { alert.name: DiskFull }, channels: [C0123456789] }]   # or alert.resolved,
@@ -155,6 +156,7 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #     mcp: []                     # names in mcp.servers
 #     workspace: none             # command: the packs' commands may run
 #     reply: none                 # thread: the answer goes to the alert's thread
+#     # actions: { create_ticket: { mode: shadow, project: OPS } }   # docs/actions.md; needs jira and on[].channels
 # Tool-using agent runs (RunManager), started when o2Gateway or jobsApi is enabled.
 # agent:
 #   entries: { o2: [o2-query-assistant] }   # skill packs in the system prompt per entry (must be in skillPacks.packs);

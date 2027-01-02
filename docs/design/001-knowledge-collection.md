@@ -314,4 +314,4 @@ Rules that keep it retrievable:
 - **Metadata values are strings or lists of strings** (Onyx requirement). `tags` come from the summary; `thread_doc` is set only when the file was collected with `kb-collect`, and points at the thread entry `moose-slack-<channel>-<thread_ts>`, which in turn lists its files and their descriptions. The link is informational: search does not follow it, and metadata is not yet used as a search filter.
 - **`schema_version`** (now `2`) lets entries be found and re-generated when this layout changes. Version 1 had no catalogue section and rendered tables as pipe-joined rows.
 - **Redaction** is applied to every section and to the summary before upsert; file names and metadata are not scanned.
-- **Size limits:** extracted text is capped at `attachments.maxTextChars` (`truncated: "true"` when hit); files over `attachments.maxFileMb` are not read.
+- **Size limits:** extracted text is capped at `attachments.maxTextChars` (`truncated: "true"` when hit); files over `attachments.maxFileMb` are not read, nor HTML files over 10 MB (reading HTML takes far more memory than its size).

@@ -370,7 +370,7 @@ html { scroll-padding-top: 64px; }
             <tr><td>Tool guard</td><td>Only allowlisted MCP tools; query time ranges and row limits; secrets scrubbed from results</td><td><code>src/guardrails/tools.ts</code></td></tr>
             <tr><td>Sandbox guard</td><td>Only the commands a run's own packs declare, run in a bubblewrap sandbox in the executor sidecar</td><td><code>src/guardrails/sandbox.ts</code>, <code>executor/</code></td></tr>
             <tr><td>Redaction</td><td>Secrets removed from Slack text, prompts, tool output and traces</td><td><code>src/integrations/redact.ts</code></td></tr>
-            <tr><td>Writes by code</td><td>The model never chooses what is written to the knowledge base or to Jira; code does the Onyx writes, and a Jira ticket is created only by a person's click on Create</td><td><code>src/skills/</code></td></tr>
+            <tr><td>Writes by code</td><td>The model never chooses what is written to the knowledge base or to Jira; code does the Onyx writes, and a Jira ticket is created only by a person's click on Create, or by code for an agent whose definition has <code>actions.create_ticket</code> (off by default, recorded only unless its <code>mode</code> says <code>ask</code> or <code>auto</code>)</td><td><code>src/skills/</code>, <code>src/actions/</code></td></tr>
             <tr><td>Action proposals</td><td>With <code>actions.clusters</code>: <code>restart …</code>, or a triage's <code>propose_restart</code>, posts an approval card; a service's owner or on-call approves (a route may name approvers, which in production only narrows them); every step is in an append-only log. The cluster's own executor, if it has one, restarts it after checking its own allowlists. An approval is void if the approver is no longer an owner or on-call, or the Deployment's Pod template changed since the proposal. With <code>actions.verify</code>, code then checks the rollout, the Pods and the alert's rule, and again later. See <code>docs/actions.md</code></td><td><code>src/actions/</code>, <code>src/action-executor/</code></td></tr>
             <tr><td>Write controls</td><td>With a database, SREs stop writes with <code>stop</code> / <code>resume</code> (read by code, no model): knowledge base, Jira and Confluence writes are refused under <code>stop writes</code> or while the database cannot be read. See <code>docs/write-controls.md</code></td><td><code>src/write-controls/</code></td></tr>
           </tbody>
@@ -448,7 +448,7 @@ html { scroll-padding-top: 64px; }
       <p>Three code skills: save a thread, save its attached files, answer from what was saved. Code drives each one, and the LLM only writes text. Follow them in the <a href="#overview" data-flow="collect">📝 Save a thread</a> and <a href="#overview" data-flow="ask">❓ Ask the KB</a> flows.</p>
       <ul>
         <li><b>On by default</b> once <code>onyx</code> and the LLM are set (<code>ONYX_API_KEY</code>; kb-ask needs the key's search permission). <code>skills.disabled</code> or env <code>MOOSE_DISABLED_SKILLS</code> leaves any of the three out.</li>
-        <li><b>Files:</b> <code>attachments</code> sets the size and count limits; <code>attachments.enabled: false</code> turns kb-files off and kb-collect ignores files.</li>
+        <li><b>Files:</b> <code>attachments</code> sets the size and count limits (HTML files: at most 10 MB); <code>attachments.enabled: false</code> turns kb-files off and kb-collect ignores files.</li>
         <li><b>Private channels</b> are recorded only with <code>slack.allowPrivateChannels</code>; DMs never.</li>
         <li><b>Model:</b> the <code>summary</code> chain in <code>llm.chains</code>, budgets in <code>llm.outputTokens</code> (<code>summary</code>, <code>fileSummary</code>, <code>answer</code>).</li>
         <li><b>Triggers:</b> a built-in route takes extra regex triggers, nothing else.</li>
@@ -463,7 +463,7 @@ routes:
 
     <section class="sub" id="flow-ticket" aria-labelledby="flow-ticket-h">
       <h3 id="flow-ticket-h"><a class="anchor" href="#flow-ticket">Jira tickets: ticket-create</a></h3>
-      <p>A code skill that turns a thread into a Jira ticket. One tool-less LLM call writes the draft; code checks it against configuration, looks for open duplicates and posts it with Create and Cancel buttons. Jira is written only by the click, by code.</p>
+      <p>A code skill that turns a thread into a Jira ticket. One tool-less LLM call writes the draft; code checks it against configuration, looks for open duplicates and posts it with Create and Cancel buttons. This skill writes Jira only by the click, by code. An agent that events start can also propose an issue, which code files within its definition (<code>agents.&lt;name&gt;.actions.create_ticket</code>, <code>docs/actions.md</code>).</p>
       <ul>
         <li><b>Turn on</b> with <code>jira.baseUrl</code> and the Secret keys <code>JIRA_API_TOKEN</code> (plus <code>JIRA_EMAIL</code> with <code>flavor: cloud</code>). Use a service account that can only browse and create in <code>jira.projects</code>.</li>
         <li><b>What the model may pick</b> is limited by code: a project, label or issue type outside the configuration is dropped. A thread from a private channel is used only with <code>slack.allowPrivateChannels</code>, never from a DM.</li>

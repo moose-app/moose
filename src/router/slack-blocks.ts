@@ -1,4 +1,4 @@
-import { markdownToMrkdwn } from "../integrations/mrkdwn.js";
+import { markdownToMrkdwn, redactAnswer } from "../integrations/mrkdwn.js";
 
 /** Slack limits: a section's mrkdwn text, a table's rows and columns, cell characters across a message, total text, and blocks. */
 const MAX_SECTION_CHARS = 3_000;
@@ -331,7 +331,8 @@ const blockTextChars = (b: Block): number =>
  * with a truncation note).
  */
 export function answerBlocks(answer: string): Block[] {
-  const lines = answer.split("\n");
+  // Whole, before a table, fence or section splits it.
+  const lines = redactAnswer(answer).split("\n");
   const blocks: Block[] = [];
   let cellChars = 0;
   let text: string[] = [];

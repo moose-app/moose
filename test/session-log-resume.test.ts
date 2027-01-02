@@ -437,7 +437,7 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
       });
       await say(p, "U8", "cancel", ALERT_TS.replace("775", "776"));
       await say(p, "U7", "cancel");
-      await expect.poll(async () => (await sql(url, "SELECT route, state FROM runs ORDER BY route")).map((r) => `${r.route} ${r.state}`)).toEqual(["kb cancelled", "triage running"]);
+      await expect.poll(async () => (await sql(url, "SELECT route, state FROM runs ORDER BY route")).map((r) => `${String(r.route)} ${String(r.state)}`)).toEqual(["kb cancelled", "triage running"]);
       await say(p, "U7", "cancel");
       await say(p, "UADMIN", "cancel");
       await idle();
@@ -477,9 +477,9 @@ describe.skipIf(!admin)("runs that go on from the session log", { timeout: 40_00
       const told = async (wrote: boolean) => {
         const handled = p.durable.handler(async () => {
           if (wrote) inboxRun.getStore()!.wrote = true;
-          await p.durable.notifier({} as never).reply({ kind: "slack", channel: "C1", threadTs: ASK_TS }, `wrote: ${wrote}`);
+          await p.durable.notifier({} as never).reply({ kind: "slack", channel: "C1", threadTs: ASK_TS }, `wrote: ${String(wrote)}`);
         }, async () => {});
-        const event = { id: randomUUID(), source: "slack", dedupeKey: `w${wrote}`, sessionId: "s", kind: "k", payload: { team: "T1", asked: { keys: [key], by: "U7" } }, attempts: 1, createdAt: new Date(Date.now() - 60_000) };
+        const event = { id: randomUUID(), source: "slack", dedupeKey: `w${String(wrote)}`, sessionId: "s", kind: "k", payload: { team: "T1", asked: { keys: [key], by: "U7" } }, attempts: 1, createdAt: new Date(Date.now() - 60_000) };
         await inFlow({ flowId }, () => handled.run({ sessionId: "s", events: [event], signal: new AbortController().signal, write: (fn: never) => p.db.transaction(fn), complete: async () => {} } as never));
       };
       await sql(url, "INSERT INTO run_stops (flow_id, event, session_id, stopped_by) VALUES ($1, 'c', gen_random_uuid(), 'slack:U7')", [flowId]);

@@ -135,6 +135,27 @@ describe("extract", () => {
     expect(text).toContain("Note: OS subnet is vlan 208");
   });
 
+  it("keeps a formula's computed value of 0 or false", async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("s");
+    ws.addRow(["Service", "Errors", "Paged"]);
+    ws.addRow(["api", { formula: "1-1", result: 0 }, { formula: "1=0", result: false }]);
+    ws.addRow(["web"]);
+    ws.mergeCells("B2:B3");
+    const r = await extract(Buffer.from(await wb.xlsx.writeBuffer()), "z.xlsx", undefined, limits);
+    expect(r.sections[0]!.text).toContain("Service: api | Errors: 0 | Paged: false");
+    expect(r.sections[0]!.text).toContain("Service: web | Errors: 0");
+  });
+
+  it("reads cells that are objects as text: a linked rich text, and a formula saved without its value", async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("s");
+    ws.addRow(["link", "sum"]);
+    ws.addRow([{ text: { richText: [{ text: "the " }, { text: "docs" }] }, hyperlink: "https://example.com" }, { formula: "1+1" }]);
+    const r = await extract(Buffer.from(await wb.xlsx.writeBuffer()), "l.xlsx", undefined, limits);
+    expect(r.sections[0]!.text).toBe("Columns: link | sum\nthe docs");
+  });
+
   it("reads PPTX slides in order, with notes and decoded entities", async () => {
     const r = await extract(await pptx(), "d.pptx", undefined, limits);
     expect(r.sections.map((s) => s.title)).toEqual(["Slide 1", "Slide 2"]);
@@ -314,7 +335,7 @@ describe("extract on large, malformed input", { timeout: 60_000 }, () => {
     ["an unterminated string", "/*\nconst x = [`\n*/\n/*\nconst y = ['\\\n*/"],
   ])("reads data after a failed read of a declaration in %s", async (_, bogus) => {
     const r = await read(script(`${bogus}\nconst ITEMS = ["${pad}"];\nconst MORE = ["second ${pad}"];`));
-    expect(r.text).toContain(`${pad}`);
+    expect(r.text).toContain(pad);
     expect(r.text).toContain(`second ${pad}`);
     expect(r.truncated).toBe(false);
   });
@@ -362,6 +383,7 @@ describe("slack file download", () => {
     await expect(reader(new Response("x")).r.download({ ...file, size: 5000 }, 1000)).rejects.toThrow(/too large/);
     const { r } = reader(new Response("x".repeat(2000)));
     await expect(r.download({ ...file, size: undefined }, 1000)).rejects.toThrow(/too large/);
+    await expect(r.download({ ...file, size: 3 << 20 }, 2 << 20)).rejects.toThrow("the file is too large (the limit is 2 MB)");
   });
 
   it("recognises Slack's login page (missing files:read) and redirects as a refusal", async () => {
@@ -510,6 +532,28 @@ describe("kb-files", () => {
     await createKbFiles().run(task({ thread: undefined, reply: { kind: "slack", channel: "C1", threadTs: "102" } }), f.ctx);
     expect(f.slack.thread).toHaveBeenCalledWith("C1", "102");
     expect(f.docs).toHaveLength(1);
+  });
+
+  it("downloads HTML under a lower limit than other files", async () => {
+    const files = [att("F1", "a.html"), att("F2", "b", { mimetype: "text/html" }), att("F3", "c.pdf"), att("F4", "d.txt")];
+    const limits = async (maxFileMb: number) => {
+      const f = fakes({ messages: [msg("100", files)] });
+      Object.assign(f.ctx.attachments, { maxFiles: files.length, maxFileBytes: maxFileMb << 20 });
+      await createKbFiles().run(task(), f.ctx);
+      return vi.mocked(f.slack.download).mock.calls.map(([, max]) => max / (1 << 20));
+    };
+    expect(await limits(25)).toEqual([10, 10, 25, 25]);
+    expect(await limits(5)).toEqual([5, 5, 5, 5]);
+  });
+
+  it("refuses an HTML file over 10 MB and says the limit", async () => {
+    const f = fakes({ messages: [msg("100", [att("F1", "big.html", { size: (10 << 20) + 1 })])] });
+    f.ctx.attachments.maxFileBytes = 25 << 20;
+    const web = { conversations: {}, users: {}, chat: {} } as unknown as SlackWebApi;
+    f.ctx.slack.download = createSlackReader(web, { token: "t", fetchImpl: vi.fn() }).download;
+    await createKbFiles().run(task(), f.ctx);
+    expect(f.docs).toHaveLength(0);
+    expect(JSON.stringify(f.sent)).toContain("big.html: skipped, the file is too large (the limit is 10 MB)");
   });
 
   it("reports skipped files with reasons and does not abort the rest", async () => {
@@ -665,6 +709,40 @@ describe("kb-collect with attachments", () => {
     await createKbCollect().run(task({ text: "record" }), off.ctx);
     expect(off.slack.download).not.toHaveBeenCalled();
     expect(off.docs).toHaveLength(1);
+  });
+});
+
+describe("knowledge skills: secrets", () => {
+  const canary = `glpat-${"c4n4".repeat(6)}`;
+  const summary = JSON.stringify({ title: "T", type: "incident", summary: "s", problem: "p", root_cause: "c", resolution: "r", follow_ups: [], services: [], tags: [], confidence: "high" });
+
+  it("kb-collect keeps a secret of the request, a person's message and a bot's from the model and the knowledge base", async () => {
+    const f = fakes({
+      messages: [
+        msg("100", [], `error: the token is ${canary}`),
+        { ...msg("101", [], `ALERT ${canary} is firing`), userName: "alerts", bot: true },
+        msg("102", [], "<trigger>"),
+      ],
+      llmReply: JSON.stringify({ ...JSON.parse(summary), evidence: [1] }),
+    });
+    await createKbCollect().run(task({ text: `record this ${canary}` }), f.ctx);
+    expect(f.docs.length).toBeGreaterThan(0);
+    const out = JSON.stringify([vi.mocked(f.llm.chat).mock.calls, f.docs]);
+    expect(out).toContain("the token is [REDACTED]");
+    expect(JSON.stringify(f.docs)).toContain("the token is [REDACTED]");
+    expect(out).toContain("ALERT [REDACTED] is firing");
+    expect(out).toContain("record this [REDACTED]");
+    expect(out).not.toContain(canary);
+  });
+
+  it("kb-files keeps a secret of the message that came with a file out of the entry", async () => {
+    const f = fakes({ messages: [msg("100", [att("F1", "graph.txt")], `see ${canary}`), msg("102", [], "<trigger>")], downloads: { F1: Buffer.from("latency chart data") } });
+    f.ctx.attachments.summarize = true;
+    await createKbFiles().run(task(), f.ctx);
+    expect(f.docs).toHaveLength(1);
+    const out = JSON.stringify([vi.mocked(f.llm.chat).mock.calls, f.docs]);
+    expect(out).toContain("see [REDACTED]");
+    expect(out).not.toContain(canary);
   });
 });
 
@@ -869,7 +947,7 @@ describe("a refused write partway", () => {
     const cancelledFrom = (n: number) => {
       const f = make(99);
       let calls = 0;
-      vi.mocked(f.onyx!.upsert).mockImplementation(async () => {
+      vi.mocked(f.onyx.upsert).mockImplementation(async () => {
         if (++calls >= n) throw new Withdrawn("cancelled");
         return { alreadyExisted: false };
       });

@@ -503,6 +503,48 @@ describe.skipIf(!admin)("code review on PostgreSQL", () => {
     expect(s.inline()).toHaveLength(1);
   });
 
+  const canary = `glpat-${"c4n4".repeat(6)}`;
+
+  it("keeps a secret of a model's finding and its fix out of the row and the comments", async () => {
+    const s = setup();
+    await s.push();
+    await s.run([finding("Leak", 2, 2, { issue_content: `uses ${canary}`, existing_code: "    user = req.body.user", improved_code: `    user = "${canary}"` })]);
+    const [row] = await rows<{ content: string }>("SELECT content FROM review_findings");
+    expect(row!.content).toBe("uses [REDACTED]");
+    expect(s.inline()).toHaveLength(1);
+    expect(s.bodies().join("\n")).toContain("uses [REDACTED]");
+    expect(s.bodies().join("\n")).not.toContain(canary);
+    // A redacted fix would change the code it replaces: none is offered.
+    expect(s.bodies().join("\n")).not.toContain("```suggestion");
+  });
+
+  it("keeps a finding open on a line that holds a secret, which the row stores redacted", async () => {
+    const s = setup();
+    const code = `token = "${canary}"\n`;
+    await s.push(code);
+    await s.run([finding("Hard-coded token", 1)]);
+    await s.push(code);
+    await s.run([]);
+    expect(await s.states()).toEqual(["Hard-coded token:posted"]);
+    expect(JSON.stringify(await rows("SELECT * FROM review_findings"))).not.toContain(canary);
+  });
+
+  it("gives the engine no secret of an incident's title or a plan's log", async () => {
+    await rows(
+      `INSERT INTO incident_records (session_id, team, channel, thread_ts, state, requester, doc, page, published_at)
+       VALUES ($1, 'T', 'C', '1', 'published', 'U', $2, '{"url":"https://wiki.example.com/1"}', now())`,
+      [randomUUID(), JSON.stringify({ title: `billing outage ${canary}`, sections: {} })],
+    );
+    const s = setup({ mode: "manual" });
+    s.gl.planStatus = "success";
+    s.api.jobTrace = async () => `Plan: token ${canary}`;
+    await s.ask();
+    const [job] = await rows<{ context: string }>("SELECT spec->>'context' AS context FROM workspace_jobs");
+    expect(job!.context).toContain("billing outage [REDACTED]");
+    expect(job!.context).toContain("Plan: token [REDACTED]");
+    expect(job!.context).not.toContain(canary);
+  });
+
   describe("the summary comment's status line", () => {
     type S = ReturnType<typeof setup>;
     const short = (s: S) => s.gl.head.slice(0, 8);

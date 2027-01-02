@@ -10,6 +10,8 @@ import { NOTE_VIEW } from "../triage/render.js";
 import type { EventVia, TriageCommand } from "../triage/service.js";
 import { parseAlertMessage, type AlertMessage } from "../triage/text.js";
 import { redact } from "../integrations/redact.js";
+import { redactMessage } from "../replies/slack.js";
+import type { Json } from "../store/index.js";
 import type { Notifier, ReplyTarget, Task } from "../task.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { inboxRun } from "../inbox/context.js";
@@ -110,8 +112,12 @@ export function createSlack(
       : undefined;
   };
 
+  // As queued replies are before they are posted; their links came with the answer or were built by code.
+  const cleaned = (text: string, blocks?: unknown[]) => redactMessage({ text, ...(blocks && { blocks: blocks as Json[] }), keepLinks: true });
+
   const direct: Notifier = {
-    async reply(t: ReplyTarget, text: string, blocks?: unknown[], mark?: string) {
+    async reply(t: ReplyTarget, raw: string, rawBlocks?: unknown[], mark?: string) {
+      const { text, blocks } = cleaned(raw, rawBlocks);
       const metadata = mark && { metadata: { event_type: mark, event_payload: {} } };
       if (blocks) {
         try {
@@ -125,7 +131,8 @@ export function createSlack(
       }
       await app.client.chat.postMessage({ channel: t.channel, thread_ts: t.threadTs, text, ...metadata });
     },
-    async ephemeral(t: ReplyTarget, user: string, text: string, blocks?: unknown[]) {
+    async ephemeral(t: ReplyTarget, user: string, raw: string, rawBlocks?: unknown[]) {
+      const { text, blocks } = cleaned(raw, rawBlocks);
       if (blocks) {
         try {
           await app.client.chat.postEphemeral({ channel: t.channel, user, thread_ts: t.threadTs, text, blocks: blocks as never });

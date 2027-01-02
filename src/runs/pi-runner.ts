@@ -11,8 +11,8 @@ import type { Effort } from "../config/index.js";
 import { answerLang } from "../lang.js";
 import type { PeerConsult, RunConsult } from "../peers/contract.js";
 import { endChatSpan, startChatSpan, ToolSpans, traceparentOf } from "../telemetry/spans.js";
-import { EXEC_TOOL } from "../sandbox/exec.js";
 import { packsVersion, SkillPackIndex, skillPackTools, type SkillPack } from "../skillpacks/index.js";
+import { commandLost, EXEC_TOOL } from "../sandbox/index.js";
 import { compactToBudget } from "./budget.js";
 import type { LastTurn, Step, Transcript } from "./journal.js";
 import { MAX_INVALID_SUBMITS, SUBMIT_TOOL, submitOutputTool } from "./output.js";
@@ -389,7 +389,8 @@ export class PiAgentRunner implements AgentRunner {
     const skills = () => {
       const loaded = packs.flatMap((name) => index.get(name) ?? []);
       const version = packsVersion(loaded);
-      return version && { skills: version, packs: loaded.map((p) => p.name).join(",") };
+      const digests = loaded.flatMap((p) => (p.digest ? [`${p.name}@${p.digest}`] : [])).sort().join(",");
+      return version && { skills: version, packs: loaded.map((p) => p.name).join(","), ...(digests && { digests }) };
     };
     const storeResult = async (call: Pick<ToolCall, "id" | "name">, o: Parameters<typeof resultMessage>[1]): Promise<ToolResultMessage> => {
       const message = resultMessage(call, o, input.keep?.save(call.id));
@@ -495,6 +496,8 @@ export class PiAgentRunner implements AgentRunner {
         const refused = (text: string) => ({ result: { content: [{ type: "text" as const, text }], details: undefined }, isError: true });
         const tool = toolOf(c);
         await emit({ type: "tool_execution_start", toolCallId: c.id, toolName: c.name, args: c.arguments });
+        // Without a result the command of a lost Pod has an unknown end.
+        if (c.name === EXEC_TOOL && answer.stopReason !== "length") commandLost(c.id, c.arguments, input.commandRan);
         const done = answer.stopReason === "length" ? refused(cutOff(c.name)) : tool && !mayRepeat(tool, c.arguments) ? refused(UNKNOWN_OUTCOME) : await runCall(c, answer);
         await emit({ type: "tool_execution_end", toolCallId: c.id, toolName: c.name, ...done });
         results.set(i, resultMessage(c, done, undefined));

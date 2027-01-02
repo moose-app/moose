@@ -79,7 +79,7 @@ async function roundTrip(url: string, calls: NonNullable<ReturnType<typeof creat
     }
   }
   expect(id, "the executor got the call").toBeDefined();
-  const done = await post(url, `/runners/v1/calls/results/${id}`, result);
+  const done = await post(url, `/runners/v1/calls/results/${String(id)}`, result);
   expect(done.status).toBe(200);
   await done.body?.cancel();
   return answer;

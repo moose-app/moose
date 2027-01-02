@@ -224,7 +224,8 @@ ${more}`,
     mkdirSync(join(dir, "guide"));
     writeFileSync(join(dir, "guide", "SKILL.md"), "---\nname: guide\ndescription: d\n---\nAnswer.\n");
     const on = "description: d, on: [{ event: alert.posted }]";
-    const bot = await start(true, `inbox: { triage: true }\nskillPacks: { dir: "${dir}", packs: [guide, absent] }\nagents: { helper: { ${on}, packs: [guide], reply: thread }, broken: { ${on}, packs: [absent] } }\n`);
+    const platforms = `mcp: { servers: [{ name: o2, url: "http://127.0.0.1:1/mcp", allowTools: [SearchSQL] }] }\ntriage: { platforms: [{ baseUrl: "https://o2.example.com", orgs: { default: o2 } }] }`;
+    const bot = await start(true, `inbox: { triage: true }\n${platforms}\nskillPacks: { dir: "${dir}", packs: [guide, absent] }\nagents: { helper: { ${on}, packs: [guide], reply: thread }, broken: { ${on}, packs: [absent] } }\n`);
     expect(bot.out()).toMatch(/"agent":"broken".*agent is off/);
     await bot.alert();
     // In the alert's thread: this bot may also post the answer that the one of the test before left in the outbox.

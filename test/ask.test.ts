@@ -126,6 +126,12 @@ describe("an answer as posted", () => {
       .filter((t) => t.type === "fence" && t.info !== "")
       .map((t) => t.info);
 
+  it("holds no secret before any sender sees it, in its text or a file's name", () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    expect(safeAnswer(`token ${canary}`).text).toBe("token [REDACTED]");
+    expect(safeName(`notes ${canary}.txt`)).not.toContain("c4n4c4n4");
+  });
+
   it("holds no info string, whatever the sender's redaction rewrites", async () => {
     // Each ends with a backtick that the second pass of redaction removes, or may.
     const tails = [

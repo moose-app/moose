@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { type AddressInfo, createServer, type Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -185,7 +184,7 @@ describe("the sync's mirror and state", () => {
   });
 
   it("follows a moved tag and a deleted branch", async () => {
-    const { root, cfg, remote } = setup();
+    const { cfg, remote } = setup();
     const c1 = remote.commit("one", "2026-12-20T10:00:00Z", ["a.txt", "one\n"]);
     git(remote.work, {}, "tag", "v1");
     git(remote.work, {}, "branch", "feature");
@@ -469,7 +468,7 @@ describe("the sync's socket and run loop", () => {
   });
 
   it("removes leftover lock files and temp packs at start", async () => {
-    const { root, cfg, remote } = setup();
+    const { cfg, remote } = setup();
     remote.commit("one", "2026-12-20T10:00:00Z", ["a.txt", "one\n"]);
     remote.push("origin", "main");
     const mirror = join(cfg.mirrors, "payment-api.git");
@@ -515,7 +514,7 @@ describe("the sync's socket and run loop", () => {
     mkdirSync(cfg.mirrors, { recursive: true });
     writeFileSync(join(cfg.mirrors, ".synced"), "");
     const failures: string[] = [];
-    const log = { ...quiet, error: (o: Record<string, unknown>, msg?: string) => void failures.push(`${String(o.repo)}: ${msg}: ${String(o.error)}`) };
+    const log = { ...quiet, error: (o: Record<string, unknown>, msg?: string) => void failures.push(`${String(o.repo)}: ${String(msg)}: ${String(o.error)}`) };
     const stop = new AbortController();
     const sync = createSync({ cfg, log, signal: stop.signal });
     const running = sync.run();

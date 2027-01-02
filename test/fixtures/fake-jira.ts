@@ -34,6 +34,8 @@ export async function fakeJira(flavor: JiraSettings["flavor"]) {
     faults: [] as Fault[],
     /** Answers every search with this status. */
     searchStatus: 200,
+    /** Answers every request with 403, as an allowlist or a proxy does. */
+    forbidden: false,
     /** New issues are not found by a search. */
     lag: false,
     pageSize: 100,
@@ -60,6 +62,10 @@ export async function fakeJira(flavor: JiraSettings["flavor"]) {
       const url = new URL(req.url!, "http://x");
       const auth = cloud ? `Basic ${Buffer.from(`bot@example.com:${TOKEN}`).toString("base64")}` : `Bearer ${TOKEN}`;
       if (req.headers.authorization !== auth) return answer({ errorMessages: ["who?"] }, 401);
+      if (jira.forbidden) {
+        answer({}, 403);
+        return;
+      }
       const path = url.pathname.replace(api, "");
       const write = (run: () => unknown) => {
         jira.writes++;

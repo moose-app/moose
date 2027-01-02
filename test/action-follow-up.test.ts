@@ -369,6 +369,19 @@ services:
     expect(await followUps.runOne()).toBe(false);
   });
 
+  it("keeps a secret in what the checks read out of the audit log", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const { service, followUps } = make();
+    const id = await ran(service);
+    cluster = { status: "ok", detail: `2 Pods updated ${canary}`, pods: [`api-1 ${canary}`] };
+    await later(5);
+    expect(await followUps.runOne()).toBe(true);
+    expect(await events(id)).toContain("verified");
+    const rows = JSON.stringify(await sql("SELECT a::text AS row FROM action_audit a"));
+    expect(rows).toContain("[REDACTED]");
+    expect(rows).not.toContain(canary);
+  });
+
   it("leaves a day-old result unchecked", async () => {
     const { service, followUps } = make();
     await ran(service);

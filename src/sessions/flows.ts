@@ -152,7 +152,8 @@ const SOURCES = {
       WHEN t.state = 'executing' AND t.claimed_at <= now() - interval '${LEASE_MS} milliseconds' THEN 'lease_lost' END`,
     until: "CASE WHEN t.state = 'pending' OR (t.state = 'approved' AND t.approver IS NOT NULL) THEN t.expires_at END",
     error: `CASE WHEN t.state IN ('failed', 'unknown') THEN (SELECT detail FROM action_audit WHERE action_id = t.id AND event NOT IN ('refused', 'verified', 'rechecked') ORDER BY seq DESC LIMIT 1) WHEN t.state = 'approved' THEN 'held earlier: ' || regexp_replace(${HOLD}, '^(by reaction; )?held: ', '') END`,
-    more: `t.type, t.channel, t.ticket_id, k.issue_key, t.state = 'approved' AND ${HELD} AS held`,
+    // A `due_at` ahead: the queue tried it, and it still waits.
+    more: `t.type, t.channel, t.ticket_id, k.issue_key, t.state = 'approved' AND (${HELD} OR coalesce(t.due_at > now(), false)) AS held`,
     candidates: ["t.state IN ('pending', 'approved', 'executing', 'unknown')"],
   },
   workspace_jobs: {

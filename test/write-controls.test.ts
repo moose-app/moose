@@ -127,6 +127,19 @@ describe("stop and resume", () => {
     expect(s.posts).toEqual([expect.stringContaining("exempted action `a1`")]);
   });
 
+  it("stores no secret in the reason of a resume or an exemption", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const s = setup();
+    await s.service.stop(A, { level: "actions", scope: {}, reason: `halt ${canary}` });
+    await s.service.resume(A, await s.stopId(), `fixed ${canary}`);
+    await s.service.approveExemption(B, { actionId: "a1", requester: A, reason: `hotfix ${canary}` });
+    const out = JSON.stringify([s.db, s.posts], (_k, v: unknown) => (v instanceof Map ? [...v] : v));
+    expect(out).toContain("hotfix [REDACTED]");
+    expect(out).toContain("halt [REDACTED]");
+    expect(out).toContain("fixed [REDACTED]");
+    expect(out).not.toContain(canary);
+  });
+
   it("keeps a reason from mentioning the channel or carrying a token", async () => {
     const s = setup();
     await s.service.stop(A, { level: "actions", scope: {}, reason: "<!channel> ghp_abcdefghijklmnopqrstuvwxyz0123456789" });

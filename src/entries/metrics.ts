@@ -87,6 +87,8 @@ export interface MetricsOptions {
   sessionLog?: { render(): string[] };
   /** Present when ruleTickets is on. */
   ruleTickets?: { render(): string[] };
+  /** Present with actions. */
+  actions?: { metrics(): string[] };
   /** What is plugged in, last: other teams' agents and extensions (src/app/extensions.ts). */
   extensions?: { render(): string[] };
 }
@@ -124,6 +126,7 @@ export function createMetrics(o: MetricsOptions): () => string {
       ...(o.forge?.render() ?? []),
       ...(o.sessionLog?.render() ?? []),
       ...(o.ruleTickets?.render() ?? []),
+      ...(o.actions?.metrics() ?? []),
       ...(o.extensions?.render() ?? []),
       "",
     ].join("\n");

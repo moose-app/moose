@@ -120,7 +120,10 @@ export function git(args: string[], o: GitOptions = {}): Promise<Buffer> {
 
     child.stdout.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size > maxBuffer) return end(new GitError(`${name} wrote more than ${maxBuffer} bytes`, null, ""));
+      if (size > maxBuffer) {
+        end(new GitError(`${name} wrote more than ${maxBuffer} bytes`, null, ""));
+        return;
+      }
       out.push(chunk);
     });
     child.stderr.setEncoding("utf8").on("data", (text: string) => {
@@ -128,9 +131,12 @@ export function git(args: string[], o: GitOptions = {}): Promise<Buffer> {
     });
     child.once("error", (err) => settle(new GitError(`${name} could not start: ${err.message}`, null, "")));
     child.once("close", (code, signal) => {
-      if (ended || code === 0) return settle(ended);
+      if (ended || code === 0) {
+        settle(ended);
+        return;
+      }
       const said = scrub(o.auth?.token, stderr).trim();
-      settle(new GitError(`${name} failed (${code === null ? `signal ${signal}` : `exit ${code}`}): ${said || "no output"}`, code, said));
+      settle(new GitError(`${name} failed (${code === null ? `signal ${String(signal)}` : `exit ${code}`}): ${said || "no output"}`, code, said));
     });
     // It may end before it has read all.
     child.stdin.on("error", () => {});

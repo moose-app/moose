@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
@@ -145,11 +147,47 @@ export interface SkillPack {
   sandbox?: SandboxSpec;
   /** Front matter `metadata.version`. */
   version?: string;
+  /** Of all its files as loaded (`packDigest`); absent when it has no `sandbox`, or a file could not be read. */
+  digest?: string;
+  /** The same of its files as they are now. */
+  redigest?: () => Promise<string | undefined>;
   /**
    * Front matter `pipeline`: a step pack, whose commands only the pipeline engine runs (never `run_skill_command`),
    * under its `sandbox` declaration.
    */
   pipeline?: PipelineSpec;
+}
+
+// `sha256:` of the lines `<sha256>  <path>` of every file of a pack, sorted by path, links followed and names that start
+// with `..` (a ConfigMap's own) left out; docs/actions.md gives the shell command. Undefined when a file cannot be read,
+// or leads out of `root`.
+async function packDigest(root: string, pack: string): Promise<string | undefined> {
+  const files: string[] = [];
+  const walk = async (sub: string, depth: number): Promise<void> => {
+    // A link to a directory above it.
+    if (depth > 16) throw new Error("too deep");
+    for (const name of await readdir(path.join(root, pack, sub))) {
+      if (name.startsWith("..")) continue;
+      const rel = sub ? `${sub}/${name}` : name;
+      const real = await realpath(path.join(root, pack, rel));
+      if (!real.startsWith(root + path.sep)) throw new Error("outside the skill pack dir");
+      const st = await stat(real);
+      if (st.isDirectory()) await walk(rel, depth + 1);
+      else if (st.isFile()) files.push(rel);
+    }
+  };
+  try {
+    await walk("", 0);
+    const all = createHash("sha256");
+    for (const rel of files.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))) {
+      const one = createHash("sha256");
+      for await (const chunk of createReadStream(path.join(root, pack, rel))) one.update(chunk as Buffer);
+      all.update(`${one.digest("hex")}  ${rel}\n`);
+    }
+    return `sha256:${all.digest("hex")}`;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Loaded packs. Reads come from this in-memory index only, so a model-chosen path never reaches the filesystem. */
@@ -325,7 +363,10 @@ export async function loadSkillPacks(o: SkillPackOptions): Promise<{ index: Skil
       warnings.push(`skill pack ${name}: none of its listed references could be read, skipped`);
       continue;
     }
-    packs.set(name, { name, description, ...(body !== undefined && { body }), refs, ...(sandbox && { sandbox }), ...(version && { version }), ...(pipeline && { pipeline }) });
+    const redigest = sandbox && (() => packDigest(root, name));
+    const digest = await redigest?.();
+    if (redigest && !digest) warnings.push(`skill pack ${name}: no digest, since a file of it cannot be read; no \`requires\` can pin it`);
+    packs.set(name, { name, description, ...(body !== undefined && { body }), refs, ...(sandbox && { sandbox }), ...(version && { version }), ...(pipeline && { pipeline }), ...(digest && { digest }), ...(redigest && { redigest }) });
   }
   return { index: new SkillPackIndex(packs), warnings };
 }

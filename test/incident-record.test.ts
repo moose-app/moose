@@ -40,6 +40,13 @@ it("keeps only statements that cite known evidence, with no links or ids of the 
   expect(got.dropped).toBe(2);
 });
 
+it("keeps a secret that the model writes out of its statements", async () => {
+  const canary = `glpat-${"c4n4".repeat(6)}`;
+  const reply = JSON.stringify({ impact: [{ text: `token ${canary} leaked`, evidence: ["M1"] }] });
+  const got = await draftSections(llm(() => reply), { lines: [] }, new Set(["M1"]));
+  expect(got.sections.impact[0]!.text).toBe("token [REDACTED] leaked");
+});
+
 it("takes an answer in another shape as no draft", async () => {
   for (const reply of ["{}", JSON.stringify({ record: { impact: [{ text: "x", evidence: ["M1"] }] } })]) {
     await expect(draftSections(llm(() => reply), { lines: [] }, new Set(["M1"]))).rejects.toThrow("no statement");
@@ -255,6 +262,20 @@ describe.skipIf(!admin)("incident records on PostgreSQL", () => {
     during = (tx) => sessions.unmerge(tx, { mergeId, actor: "u" });
     expect(await run()).toContain("record changed");
     expect(await rows()).toEqual([]);
+  });
+
+  it("keeps a secret of the triage's answer from the model, and one of an error out of the log", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    memory = { v: 1, record: "triage/x", alert: { baseUrl: "http://o2.example.com", org: "default" } as never, answer: { summary: `saw ${canary}`, cause: "deploy", actions: [], evidence: [] } as never, evidence: [] };
+    const logged = vi.spyOn(quiet, "warn");
+    await say("write this up");
+    expect(prompts[0]).toContain("saw [REDACTED]");
+    expect(prompts[0]).not.toContain(canary);
+    fail.kb = new Error(`upsert refused: ${canary}`);
+    await say("writeup publish 1");
+    expect(JSON.stringify(logged.mock.calls)).toContain("upsert refused: [REDACTED]");
+    expect(JSON.stringify(logged.mock.calls)).not.toContain(canary);
+    logged.mockRestore();
   });
 
   it("drafts from the thread's messages and the triage's queries, with code's times and links", async () => {

@@ -28,6 +28,11 @@ agents:
 - **Which posts are alerts:** those with OpenObserve's `o2_alert` metadata, and texts as `triage.textAlerts` says, which
   applies with triage off too. The Slack app needs the `message_metadata_posted` and `message_metadata_updated` events.
   Posts in private channels count only with `slack.allowPrivateChannels`.
+- **Only alerts of `triage.platforms` start an agent,** also with triage off: list each platform by the `base_url` its alerts
+  carry, with the orgs (docs/design/006). Each org names a server of its own in `mcp.servers`, which cannot have `auth: requester`,
+  also with triage off and for an agent that uses none: two orgs cannot share one. Another's alert starts nothing, and nothing that would follow it:
+  `agent delivery dropped` with `outcome: unconfigured_platform` in the log names the agent. Both count Slack events, so one
+  that Slack sends again, or a further update of a resolved alert, counts again.
 - **One reply per alert:** the start is refused when two agents with `reply: thread` can get the same event, or one where
   triage replies.
 - **`alert.resolved`** comes once per firing and channel, and a reply goes to the alert's thread. Of a text it comes once per post.
@@ -43,7 +48,10 @@ agents:
   in the log.
 - **An alert is untrusted, its sender too:** any app that can post in the channel can send one. Give an agent only the servers and
   commands that it may use on anyone's word, none that writes.
-- **Not built yet:** `actions`, the other workspaces. They stop the start.
+- **`actions`** lets an agent propose a write that code checks and does: only `create_ticket`
+  ([actions.md](actions.md#creating-a-ticket)). Each of its events needs `channels`. A second agent in a chain has no conclusion to check again, and runs in a DM
+  send no `run.completed`.
+- **Not built yet:** the other workspaces. They stop the start.
 
 ## After another agent's run
 
@@ -82,8 +90,10 @@ agents:
 | You see | Then |
 |---|---|
 | `agent is off: these skill packs did not load` | The other agents run. Its events wait, for any time, and run once a Pod has the pack. Until then `moose_inbox_oldest_queued_seconds` grows |
+| `agent is off: these skill packs have another digest` | A pack that `actions.create_ticket.requires` pins changed. Its events wait. Review the pack, then change `digest` |
 | `moose_agent_deliveries_total{outcome="failed"}` | The run failed four times, within about 36 minutes. The log says why; nothing is said in the thread |
 | `outcome="over_limit"` | `maxRunsPerDay` is used up |
+| `outcome="unconfigured_platform"`, or `no alert starts these agents` at start | The alert's platform or org is not in `triage.platforms`. List it there |
 | `outcome="expired"` | A delayed event was found more than 6 hours late, as after a long outage |
 | `outcome="removed"` | Events, also delayed ones, of an agent that no Pod has had in its configuration for 24 hours |
 | `outcome="private_channel"`, `"superseded"`, `"deleted"` | The channel is private, or for `run.completed` a DM or one that Slack does not describe; the same alert came with metadata; the thread's stored content was deleted (with `sessionLog`), or the message that the agent would reply to |

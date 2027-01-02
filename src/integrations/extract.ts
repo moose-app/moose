@@ -63,6 +63,8 @@ export function detectKind(name: string, mimetype?: string): FileKind {
 }
 
 const SECTION_CHARS = 6000;
+// HTML takes far more memory to read than its size: `attachments.maxFileMb` is capped at this for it.
+export const MAX_HTML_BYTES = 10 * 1024 * 1024;
 // OOXML files are zip archives; refuse ones that would inflate absurdly before a parser touches them.
 const MAX_UNZIPPED_BYTES = 250 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 5000;
@@ -507,8 +509,9 @@ function cellText(v: ExcelJS.CellValue): string {
   if (typeof v === "object") {
     if ("result" in v) return cellText(v.result as ExcelJS.CellValue); // formula: the computed value
     if ("richText" in v) return v.richText.map((r) => r.text).join("");
-    if ("text" in v) return String(v.text); // hyperlink
+    if ("text" in v) return cellText(v.text); // hyperlink: its text may be rich
     if ("error" in v) return String(v.error);
+    return ""; // an object of some other kind: say nothing rather than [object Object]
   }
   return String(v);
 }
@@ -579,7 +582,7 @@ async function xlsxSections(buf: Buffer, maxChars: number): Promise<ExtractedSec
       if (budget <= 0) return;
       const cells: string[] = [];
       row.eachCell({ includeEmpty: true }, (c, col) => {
-        cells[col - 1] = cellText(c.value).replace(/\s+/g, " ").trim();
+        cells[col - 1] = cellText(c.master.type === ExcelJS.ValueType.Formula ? c.master.result : c.value).replace(/\s+/g, " ").trim();
       });
       const line = rr.line(cells);
       if (line === undefined) return;

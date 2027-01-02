@@ -52,10 +52,9 @@ export async function startRun(o: {
   const journal = logged?.journal;
   // A call under way stores nothing until it ends: a stop has to reach it all the same.
   const stop = new AbortController();
-  const watch = logged && setInterval(async () => {
-    const why = await log!.cancelled(logged);
+  const watch = log && logged && setInterval(() => void log.cancelled(logged).then((why) => {
     if (why && !stop.signal.aborted) stop.abort(new Withdrawn(why));
-  }, log!.watchMs);
+  }), log.watchMs);
   watch?.unref();
   const interrupted = async (): Promise<never> => {
     // The run may be over for good: stopped, or its session's content deleted.

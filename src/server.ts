@@ -1,11 +1,13 @@
 import { hostname } from "node:os";
 import { webApi } from "@slack/bolt";
 import type { Logger } from "pino";
-import { createActions, type ActionSlack } from "./actions/index.js";
+import { createActions, type ActionService, type ActionSlack } from "./actions/index.js";
+import { CREATE_TICKET, createTicketType, ticketSettled } from "./actions/create-ticket.js";
+import { acceptTicket, ticketRun } from "./actions/ticket-tool.js";
 import { createActionQueue } from "./entries/action-queue.js";
 import { AGENT_TIMER, AgentDeliveries } from "./agents/deliveries.js";
 import { subjectRecords } from "./agents/subjects.js";
-import { followIssues, outputIssues } from "./agents/outputs.js";
+import { followIssues, outputIssues, requiresIssues } from "./agents/outputs.js";
 import type { Extension } from "./app/extension.js";
 import { createA2a } from "./a2a/index.js";
 import { bounded, builtIn, checkExtensions, Extensions } from "./app/extensions.js";
@@ -284,9 +286,13 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       },
     });
   opened.push(() => replies?.stop(0));
-  // Jira issues created once (docs/design/032 §4). Nothing asks for one yet.
-  const ticketCreation = database && jira && new Tickets({ db: database, jira, log, settled: {} }).start();
-  opened.push(() => ticketCreation?.stop());
+  // Agents that may propose a ticket; config validation has made sure of the database and Jira.
+  const ticketAgents = Object.fromEntries(Object.entries(cfg.agents ?? {}).flatMap(([name, a]) => (a.actions?.create_ticket ? [[name, a.actions.create_ticket]] : [])));
+  const filing = Object.keys(ticketAgents).length > 0;
+  // Made below, before anything here is due.
+  let actions: ActionService | undefined;
+  // Jira issues created once (docs/design/032 §4), for `create_ticket`. Without an agent that files, its rows are left alone.
+  const issues = database && jira && new Tickets({ db: database, jira, log, settled: filing ? { [CREATE_TICKET]: ticketSettled(() => actions!) } : {} });
   // What happens in a session (docs/design/033-session-log.md): written by whatever it is given to below.
   const sessionLog = createSessionLog({ cfg, db: database, key: cfg.secrets.sessionLogKey, slack: () => slackReader, gitlab: gitlabApi, github: githubApi, log, onErase: eraseTriageRows });
   let gitlab: GitlabEntry | undefined;
@@ -301,8 +307,10 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   const timerHandlers: Record<string, TimerHandler> = {};
 
   // Agents that events start (docs/agents.md): handed out by the entry, run by a worker of their own.
-  const deliveries =
-    database && new AgentDeliveries({ cfg, db: database, inbox: inbox!.inbox, runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slackReader, sessions: new PgSessions(), sessionLog, team: () => workspace(), current: withPrimary, log });
+  const proposing = filing && { agents: ticketAgents, platforms: cfg.triage.platforms, log };
+  const deliveries: AgentDeliveries | undefined =
+    database &&
+    new AgentDeliveries({ cfg, db: database, inbox: inbox!.inbox, runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slackReader, sessions: new PgSessions(), sessionLog, team: () => workspace(), current: withPrimary, ...(proposing && { actions: (run) => ticketRun(() => actions, proposing, run) }), log });
   if (deliveries) timerHandlers[AGENT_TIMER] = deliveries.delayed;
   timerHandlers[RUN_TIMER] = (tx, t) => woke(tx, { kind: "timer", id: t.id });
   /** Has runs that could not go on after a wait look again. */
@@ -413,6 +421,10 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     db: database,
     writeControls,
     catalog,
+    ...(filing && {
+      types: [createTicketType({ db: database!, tickets: issues!, jira: jira!, outbox: new PgReplyOutbox(), agents: ticketAgents, accept: acceptTicket(deliveries!, cfg.triage.platforms) })],
+      agents: Object.fromEntries(Object.entries(ticketAgents).map(([name, s]) => [name, { actions: { [CREATE_TICKET]: { mode: s.mode, approvers: s.approvers } } }])),
+    }),
     slack: () => slackEntry.app.client as unknown as ActionSlack,
     poster: () => cardPoster,
     groups: () => groupReader,
@@ -420,7 +432,9 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     log,
     verify: { reader: () => clusterReader, hub: () => mcp },
   });
-  const actions = restarts?.service;
+  actions = restarts?.service;
+  const ticketCreation = issues?.start();
+  opened.push(() => ticketCreation?.stop());
   let followUps: Poller | undefined;
   const skills = skillsFor(cfg, !!catalog);
   log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
@@ -794,6 +808,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         ...followIssues(agents, ["triage", ...Object.keys(cfg.routes), ...agentNames, ...Object.keys(cfg.a2a.agents)], inChannels),
         // An answer that source code may have shaped is told without its texts: a `where` on one would never match.
         ...outputIssues(agents, (agent) => (agent !== "triage" ? undefined : cfg.investigate ? CODE_FREE_SCHEMA : FULL_SCHEMA)),
+        ...requiresIssues(agents, (p) => index.get(p)),
       ];
       if (whereIssues.length) throw new Error(`invalid agents: ${whereIssues.join("; ")}`);
       const versions = entryVersions(cfg, index);
@@ -938,6 +953,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         ...(hasForgeMetrics && { forge: forgeMetrics() }),
         ...(cfg.sessionLog.runs !== "off" && { sessionLog: { render: renderSessionLogMetrics } }),
         ...(ruleTickets && { ruleTickets }),
+        ...(actions && { actions }),
         extensions,
         draining: () => shuttingDown,
       });
@@ -949,7 +965,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
 
   // Without agent runs the port has these APIs alone: stopping writes and reading tasks need no model.
   if (!port && Object.keys(apiRoutes).length > 0) {
-    const metrics = createMetrics({ ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...(flows && { flows }), ...(hasForgeMetrics && { forge: forgeMetrics() }), extensions, draining: () => shuttingDown });
+    const metrics = createMetrics({ ...(actions && { actions }), ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...(flows && { flows }), ...(hasForgeMetrics && { forge: forgeMetrics() }), extensions, draining: () => shuttingDown });
     port = createPortServer({ routes: apiRoutes, log, name: "api", metrics });
     await port.listen(cfg.o2Gateway.port);
     log.info({ port: cfg.o2Gateway.port, paths: Object.keys(apiRoutes) }, "api listening");

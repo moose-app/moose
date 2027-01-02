@@ -22,7 +22,7 @@ export async function loadConfiguredSkillPacks(cfg: Config, log: Pick<Logger, "i
   if (!sp.dir) return new SkillPackIndex();
   const { index, warnings } = await loadSkillPacks({ dir: sp.dir, packs: sp.packs, refs: sp.refs, maxFileBytes: Math.floor(sp.maxFileKb * 1024) });
   for (const w of warnings) log.warn({ dir: sp.dir }, `skill packs: ${w}`);
-  log.info({ packs: index.list().map((p) => ({ name: p.name, refs: p.refs.size })) }, "skill packs loaded");
+  log.info({ packs: index.list().map((p) => ({ name: p.name, refs: p.refs.size, ...(p.digest && { digest: p.digest }) })) }, "skill packs loaded");
   return index;
 }
 
@@ -76,7 +76,7 @@ export function createRunManager(
           const exec = input.commands === false ? undefined : runsCommands;
           // sandbox.dataFiles (034 §6), only where a command can read them; one set per run.
           const files = exec && cfg.sandbox.dataFiles && exec.runnable(packs).length ? new RunFiles(input.event) : undefined;
-          const run = exec && skillExecTool(exec, packs, a.toolOutputChars, files);
+          const run = exec && skillExecTool(exec, packs, a.toolOutputChars, files, input.commandRan);
           // The run's own view of the MCP servers (o2Gateway.auth user: the page org's, as the user), closed with it.
           const servers = await mcp?.forRun(input.mcp, signal);
           if (servers) onEnd(servers.close);

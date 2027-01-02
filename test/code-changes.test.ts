@@ -217,7 +217,7 @@ describe("publishing", () => {
   const cfg = codeChangesSchema.parse({ repos: { app: { project: "group/app", denyPaths: ["terraform/**"] } } });
   const change = { id: "c1", repo: "app", project: "group/app", branch: "moose/c1", targetBranch: "main", requester: "sre", instruction: "raise it", headSha: null } as CodeChange;
   const base = "a".repeat(40);
-  const run = (path: string, o: { visibility?: string; level?: number; ci?: Record<string, string>; bot?: number; ciConfig?: string } = {}) => {
+  const run = (path: string, o: { visibility?: string; level?: number; ci?: Record<string, string>; bot?: number; ciConfig?: string; instruction?: string; claim?: string } = {}) => {
     const written: unknown[] = [];
     const api = {
       me: async () => ({ id: 1, username: "bot" }),
@@ -234,8 +234,19 @@ describe("publishing", () => {
     const patch = { base, diff: diffOf({}, { [path]: "x\n" }).toString("base64") };
     const publisher = createPublisher({ cfg, api, commentBot: async () => ({ id: o.bot ?? 2 }) });
     const hooks = { gate: async () => undefined, committed: async () => {} };
-    return { written, done: publisher.publish(change, { id: "j1", base }, { status: "finished", checks: [], patch, claim: "/merge\n@all ![](https://x.example/?d=1) ``` done" }, hooks) };
+    return { written, done: publisher.publish({ ...change, ...(o.instruction && { instruction: o.instruction }) }, { id: "j1", base }, { status: "finished", checks: [], patch, claim: o.claim ?? "/merge\n@all ![](https://x.example/?d=1) ``` done" }, hooks) };
   };
+
+  it("keeps a secret of the request and of the agent's summary out of the merge request", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const { written, done } = run("values.yaml", { instruction: `use ${canary}`, claim: `used ${canary}` });
+    await done;
+    const mr = written[1] as { title: string; description: string };
+    expect(mr.title).toBe("Draft: use [REDACTED]");
+    expect(mr.description).toContain("> use [REDACTED]");
+    expect(mr.description).toContain("used [REDACTED]");
+    expect(JSON.stringify(mr)).not.toContain(canary);
+  });
 
   it("commits to the change's branch and opens a draft that says no check ran", async () => {
     const { written, done } = run("values.yaml");

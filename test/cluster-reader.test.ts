@@ -237,6 +237,17 @@ describe("redaction before the cut, and in label maps", () => {
     expect(JSON.stringify(r)).not.toContain("hun");
   });
 
+  it("keeps a secret out of a result's keys, note and error message", () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const data = cleanResult({ ok: true, data: { items: [{ [`k ${canary}`]: "v" }], note: `note ${canary}` } });
+    const failed = cleanResult({ ok: false, message: `forbidden: ${canary}` } as never);
+    for (const r of [data, failed]) {
+      expect(JSON.stringify(r)).toContain("[REDACTED]");
+      expect(JSON.stringify(r)).not.toContain(canary);
+    }
+    expect(JSON.stringify(data).match(/\[REDACTED\]/g)).toHaveLength(2);
+  });
+
   it("judges a label's value next to its key, and exempts no name in labels or selectors", () => {
     const random = "k3j9x2m8q7w4e5r6t1y0u9i8o7p6a5s4";
     const map = { password: "hunter2hunter", "app.example.com/api-key": SECRET, name: random, app: "api" };

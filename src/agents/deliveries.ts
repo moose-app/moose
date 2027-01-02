@@ -83,7 +83,7 @@ class Stopped extends Error {
     super(`stopped: ${outcome}`);
   }
 }
-type Outcome = "done" | "failed" | "over_limit" | "private_channel" | "superseded" | "deleted" | "cancelled" | "removed" | "expired" | "overturned";
+type Outcome = "done" | "failed" | "over_limit" | "private_channel" | "superseded" | "deleted" | "cancelled" | "removed" | "expired" | "overturned" | "unconfigured_platform";
 
 const question = (reply: "none" | "thread") =>
   [
@@ -92,8 +92,22 @@ const question = (reply: "none" | "thread") =>
     reply === "thread" ? "Your answer is posted in the event's Slack thread." : "Your answer is only recorded; nobody is sent it.",
   ].join(" ");
 
+/** A run of an agent that has `actions`, for the tools that propose them. */
+export interface AgentRun {
+  agent: string;
+  event: PostedEvent;
+  /** That of the conclusions, when the event is one: `toActOn` answers for it. */
+  subject?: string | undefined;
+  channel: string;
+  threadTs: string;
+  /** A proposal was refused because the conclusion no longer holds: the run then leaves its subject open. */
+  overturned: () => void;
+}
+
 export interface AgentDeliveriesOptions {
-  cfg: Pick<Config, "slack" | "agent" | "agents">;
+  cfg: Pick<Config, "slack" | "agent" | "agents" | "triage">;
+  /** What the run of an agent with `actions` gets besides: its tools, and what they keep of it. */
+  actions?: (run: AgentRun) => Pick<RunInput, "runTools" | "keep" | "commandRan">;
   db: Transactor;
   inbox: PgInbox;
   /** Read on each delivery: they start after the entry. */
@@ -133,10 +147,28 @@ export class AgentDeliveries {
 
   /** The agents that get `event`. */
   matching(event: PostedEvent): string[] {
+    return this.knownSource(event) ? this.subscribers(event) : [];
+  }
+
+  /** For an entry, once per post: whether any agent gets it. Says which do not for its platform. */
+  takes(event: PostedEvent): boolean {
+    const names = this.subscribers(event);
+    if (this.knownSource(event)) return names.length > 0;
+    for (const name of names) this.end(name, event.name, "unconfigured_platform", { event: event.key });
+    return false;
+  }
+
+  private subscribers(event: PostedEvent): string[] {
     if (event.depth > MAX_DEPTH) return [];
     return Object.entries(this.agents)
       .filter(([name, a]) => !event.by?.includes(name) && a.on.some((on) => matches(on, event)))
       .map(([name]) => name);
+  }
+
+  /** An alert from a platform or org that `triage.platforms` does not list may be anyone's: it starts no agent. */
+  private knownSource({ data }: PostedEvent): boolean {
+    const alert = data.alert;
+    return !isObj(alert) || this.o.cfg.triage.platforms.some((p) => p.baseUrl === alert.url && typeof alert.org === "string" && Object.hasOwn(p.orgs, alert.org));
   }
 
   /** False when its channel is private and not for agents: then none of it is stored. If Slack does not say in time, `run` asks. */
@@ -350,10 +382,14 @@ export class AgentDeliveries {
       erased: async (_tx, e) => this.withdrawn(e, "deleted"),
       cancelled: (e) => this.withdrawn(e, "cancelled"),
     });
+    const onAlerts = Object.keys(this.agents).filter((name) => this.agents[name]!.on.some((on) => on.event.startsWith("alert.")));
+    if (onAlerts.length && !cfg.triage.platforms.length) log.warn({ agents: onAlerts }, "no alert starts these agents: triage.platforms lists no platform");
     for (const [name, a] of Object.entries(this.agents)) {
       // A step pack is for the routine engine alone.
       const missing = a.packs.filter((p) => packs.get(p)?.body === undefined || packs.get(p)?.pipeline);
+      const changed = (a.actions?.create_ticket?.requires ?? []).filter((r) => packs.get(r.pack)?.digest !== r.digest).map((r) => ({ pack: r.pack, pinned: r.digest, digest: packs.get(r.pack)?.digest }));
       if (missing.length) log.error({ agent: name, packs: missing }, "agent is off: these skill packs did not load. Its events wait for a Pod where they do");
+      else if (changed.length) log.error({ agent: name, changed }, "agent is off: these skill packs have another digest than `requires` pins. Its events wait; review the pack, then change the digest");
       else for (const kind of [deliveryKind(name), `${SUBJECT_KIND}${name}`]) worker.handle(kind, { ...handles, backoffMs: o.backoffMs ?? DELIVERY_BACKOFF_MS }, name);
     }
     return worker;
@@ -380,9 +416,12 @@ export class AgentDeliveries {
       if (!given) throw new Stopped("overturned");
       return { s, given };
     };
+    // A proposal refused for its conclusion leaves the subject open: a newer one that matches starts the wait again. Any
+    // other refusal ends it, as an answer does.
+    let refused = false;
     const ending = async (tx: Tx) => {
       const { delivery: _, ...s } = (await check(tx)).s;
-      await this.subjects.save(tx, name, subject, { ...s, ended: true });
+      await this.subjects.save(tx, name, subject, { ...s, ended: !refused });
     };
     let outcome: Outcome | null;
     try {
@@ -392,7 +431,7 @@ export class AgentDeliveries {
         if (err instanceof Stopped) return false;
         throw err;
       });
-      outcome = await cause.run({ ...cause.getStore()!, keys: given.keys, by: given.by, at: given.at! }, () => this.act(e, name, given, { stands, ending }));
+      outcome = await cause.run({ ...cause.getStore()!, keys: given.keys, by: given.by, at: given.at! }, () => this.act(e, name, given, { stands, ending, subject, overturned: () => void (refused = true) }));
     } catch (err) {
       if (!(err instanceof Stopped)) throw err;
       outcome = err.outcome;
@@ -411,9 +450,16 @@ export class AgentDeliveries {
    * How it ended. `ending` is written with the answer, and throws if that is not to be given after all; `stands` is false
    * then.
    */
-  private async act(e: InboxEvent, name: string, { event, team, keys }: Given, { stands, ending }: { stands?: (tx: Tx) => Promise<boolean>; ending?: (tx: Tx) => Promise<void> } = {}): Promise<Outcome> {
+  private async act(
+    e: InboxEvent,
+    name: string,
+    { event, team, keys }: Given,
+    { stands, ending, subject, overturned = () => {} }: { stands?: (tx: Tx) => Promise<boolean>; ending?: (tx: Tx) => Promise<void>; subject?: string; overturned?: () => void } = {},
+  ): Promise<Outcome> {
     const a = this.agents[name]!;
     const { channel } = event;
+    // Also for one stored before its platform left the configuration.
+    if (!this.knownSource(event)) return "unconfigured_platform";
     if (!(await this.readable(event))) return "private_channel";
     // Undefined: the message was deleted. Asked of Slack at most once.
     let asking: ReturnType<typeof this.threadOf> | undefined;
@@ -439,6 +485,7 @@ export class AgentDeliveries {
       commands: a.workspace === "command",
       ...(a.chain && { chain: a.chain }),
       ...(a.budget && { budget: { ...(a.budget.maxSteps && { maxSteps: a.budget.maxSteps }), ...(a.budget.wallClockSec && { wallClockSec: a.budget.wallClockSec }) } }),
+      ...(a.actions && this.o.actions?.({ agent: name, event, subject, channel, threadTs, overturned })),
     };
     const run = await this.runName(e, event);
     const by = cause.getStore()?.by;
