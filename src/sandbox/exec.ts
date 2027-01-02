@@ -199,7 +199,7 @@ export function skillExecTool(executor: SkillExecutor, packs: readonly string[],
         await record(-1, "");
         return { content: [{ type: "text", text: e.message }], details: waitDetails(e.wait), isError: true };
       }
-      await record(r.timedOut || r.signal ? -1 : r.exitCode!, r.truncated?.stdout ? "" : r.stdout);
+      await record(r.timedOut || r.signal ? -1 : r.exitCode, r.truncated?.stdout ? "" : r.stdout);
       const status = r.timedOut ? "timed out" : r.signal ? `killed by ${r.signal}` : `exit code ${r.exitCode}`;
       const parts = [`[${status}]`];
       if (r.stdout) parts.push(`stdout:\n${r.stdout}${r.truncated?.stdout ? "\n[stdout truncated by the executor]" : ""}`);

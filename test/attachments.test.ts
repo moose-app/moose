@@ -135,6 +135,27 @@ describe("extract", () => {
     expect(text).toContain("Note: OS subnet is vlan 208");
   });
 
+  it("keeps a formula's computed value of 0 or false", async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("s");
+    ws.addRow(["Service", "Errors", "Paged"]);
+    ws.addRow(["api", { formula: "1-1", result: 0 }, { formula: "1=0", result: false }]);
+    ws.addRow(["web"]);
+    ws.mergeCells("B2:B3");
+    const r = await extract(Buffer.from(await wb.xlsx.writeBuffer()), "z.xlsx", undefined, limits);
+    expect(r.sections[0]!.text).toContain("Service: api | Errors: 0 | Paged: false");
+    expect(r.sections[0]!.text).toContain("Service: web | Errors: 0");
+  });
+
+  it("reads cells that are objects as text: a linked rich text, and a formula saved without its value", async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("s");
+    ws.addRow(["link", "sum"]);
+    ws.addRow([{ text: { richText: [{ text: "the " }, { text: "docs" }] }, hyperlink: "https://example.com" }, { formula: "1+1" }]);
+    const r = await extract(Buffer.from(await wb.xlsx.writeBuffer()), "l.xlsx", undefined, limits);
+    expect(r.sections[0]!.text).toBe("Columns: link | sum\nthe docs");
+  });
+
   it("reads PPTX slides in order, with notes and decoded entities", async () => {
     const r = await extract(await pptx(), "d.pptx", undefined, limits);
     expect(r.sections.map((s) => s.title)).toEqual(["Slide 1", "Slide 2"]);
@@ -314,7 +335,7 @@ describe("extract on large, malformed input", { timeout: 60_000 }, () => {
     ["an unterminated string", "/*\nconst x = [`\n*/\n/*\nconst y = ['\\\n*/"],
   ])("reads data after a failed read of a declaration in %s", async (_, bogus) => {
     const r = await read(script(`${bogus}\nconst ITEMS = ["${pad}"];\nconst MORE = ["second ${pad}"];`));
-    expect(r.text).toContain(`${pad}`);
+    expect(r.text).toContain(pad);
     expect(r.text).toContain(`second ${pad}`);
     expect(r.truncated).toBe(false);
   });
@@ -869,7 +890,7 @@ describe("a refused write partway", () => {
     const cancelledFrom = (n: number) => {
       const f = make(99);
       let calls = 0;
-      vi.mocked(f.onyx!.upsert).mockImplementation(async () => {
+      vi.mocked(f.onyx.upsert).mockImplementation(async () => {
         if (++calls >= n) throw new Withdrawn("cancelled");
         return { alreadyExisted: false };
       });

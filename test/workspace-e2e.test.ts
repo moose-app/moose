@@ -91,7 +91,7 @@ describe.skipIf(!process.env.CI && !(has("git") && has("rg")))("Moose and an inv
       {
         "svc/pay.go": `package svc\n\nfunc Pay() error {\n\treturn retry(3)\n}\n`,
         "svc/client.go": `package svc\n\nvar password = "${SECRET}"\n\nfunc client() { retry(1) }\n`,
-        "svc/many.go": `${"// zq8 again\n\n\n\n\n\n".repeat(30)}`,
+        "svc/many.go": "// zq8 again\n\n\n\n\n\n".repeat(30),
         ".env": `PASSWORD=${SECRET}\n`,
       },
       "v1.0.0",

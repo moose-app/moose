@@ -385,7 +385,10 @@ export class HttpJiraClient implements JiraApi {
       if (err instanceof JiraError && err.status === 404) return undefined;
       // 403: an issue this account may not see. A proxy, an allowlist or a CAPTCHA answers it to every request, and then
       // `me` throws too.
-      if (err instanceof JiraError && err.status === 403) return void (await this.me());
+      if (err instanceof JiraError && err.status === 403) {
+        await this.me();
+        return;
+      }
       throw err;
     }
     const f = r.fields;

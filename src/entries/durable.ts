@@ -294,7 +294,7 @@ export function createDurableEntries(o: DurableOptions) {
           if (why && !(why === "cancelled" && pending && (await ctx.write((tx) => pending(tx, e))))) {
             o.log.info({ kind: e.kind, dedupeKey: e.dedupeKey, why }, "inbox: event left out; stopped, or its session's content was deleted after it arrived");
             // Whoever stopped it was told.
-            if (why === "erased") await ctx.write((tx) => erased!(tx, e));
+            if (why === "erased") await ctx.write((tx) => erased(tx, e));
             else cancelled?.(e);
             return o.wake();
           }

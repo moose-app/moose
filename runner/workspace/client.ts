@@ -21,7 +21,7 @@ async function post(socketPath: string, path: string, body: unknown, signal: Abo
   req.on("error", () => {});
   if (res.statusCode === 200) return res;
   res.destroy();
-  throw new CallFailed("unavailable", `${path}: HTTP ${res.statusCode}`);
+  throw new CallFailed("unavailable", `${path}: HTTP ${String(res.statusCode)}`);
 }
 
 /** Every failure as a CallFailed: what a socket says of itself is `unavailable`, or `timeout` once the signal is up. */

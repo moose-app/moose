@@ -51,7 +51,7 @@ export function ticketRun(service: () => ActionService | undefined, o: TicketRun
       if (c.kept.overturned) run.overturned();
       else made = true;
     }
-    const reply = (text: string, isError = false, kept?: Json | undefined) => ({
+    const reply = (text: string, isError = false, kept?: Json) => ({
       content: [{ type: "text" as const, text }],
       details: kept === undefined ? undefined : { [KEPT]: kept },
       ...(isError && { isError }),

@@ -203,7 +203,7 @@ describe("propose_restart", () => {
 
   it("shows of a reason only what may be shown", async () => {
     const propose = vi.fn(async (_p: unknown) => ({ ok: true, existing: false, action: { id: "a1", cluster: "prod-1" } }));
-    const tool = proposeTool({ propose } as unknown as ActionService, { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed } as never, clean: (t) => t.replace("copied", "") });
+    const tool = proposeTool({ propose } as unknown as ActionService, { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed }, clean: (t) => t.replace("copied", "") });
     await tool.execute("c", { namespace: "pay", deployment: "payment-api", reason: "stuck copied", evidence: ["E1"] });
     expect(propose).toHaveBeenCalledWith(expect.objectContaining({ reason: "stuck " }));
   });

@@ -33,7 +33,7 @@ const EVENT = "alert.posted:C2:1796549775.000001";
 const llm = () =>
   createServer((req, res) => {
     let raw = "";
-    req.on("data", (d) => (raw += d));
+    req.on("data", (d) => (raw += String(d)));
     req.on("end", () => {
       const turn = (JSON.parse(raw) as { messages: { role: string }[] }).messages.filter((m) => m.role === "tool").length;
       const done = turn > 1;
@@ -51,7 +51,7 @@ const llm = () =>
 const executor = () =>
   createServer((req, res) => {
     let raw = "";
-    req.on("data", (d) => (raw += d));
+    req.on("data", (d) => (raw += String(d)));
     req.on("end", () => {
       const ran = raw && { id: (JSON.parse(raw) as { id: string }).id, exitCode: 0, signal: null, timedOut: false, durationMs: 1, stdout: JSON.stringify({ check: "passed", event: EVENT }), stderr: "", truncated: { stdout: false, stderr: false }, egress: [] };
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(ran || { exec: { available: true } }));
@@ -121,7 +121,7 @@ agents:
     packs: [q]
     on: [{ event: alert.posted, channels: [C2] }]
     workspace: command
-    actions: { create_ticket: { mode: auto, project: OPS, labels: [alert-rule], requires: [{ pack: q, digest: "${digest}", argv: [replay, check] }] } }
+    actions: { create_ticket: { mode: auto, project: OPS, labels: [alert-rule], requires: [{ pack: q, digest: "${String(digest)}", argv: [replay, check] }] } }
 `,
     );
     shutdown = await startServer({ cfg, log: pino({ level: "silent" }) });
