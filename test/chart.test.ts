@@ -207,6 +207,32 @@ describe.skipIf(!helm)("chart: the relay port", () => {
     expect(paths(docs)).toEqual(["/runners/v1/", "/example/v1/"]);
   });
 
+  const workspace = [
+    "config.investigate.keyFromEnv=WORKSPACE_KEY",
+    "config.investigate.repos.payment-api.description=Payments API",
+    "config.investigate.repos.payment-api.link=https://gitlab.example.com/payments/payment-api",
+    "config.investigate.repos.payment-api.channels[0]=C0000000A",
+    "config.investigate.repos.payment-api.at=alert",
+  ];
+
+  it("opens the relay port for an investigation workspace alone, at its own path", () => {
+    const docs = render("peerRelay.extensionPaths=null", ...workspace);
+    expect(docs.find((d) => d.kind === "Service" && d.metadata.name.endsWith("-relay"))!.spec.ports).toEqual([{ name: "relay", port: 80, targetPort: "relay" }]);
+    expect(docs.find((d) => d.kind === "Deployment")!.spec.template.spec.containers[0].ports).toContainEqual({ name: "relay", containerPort: 3002 });
+    expect(docs.find((d) => d.kind === "NetworkPolicy")!.spec.ingress).toContainEqual({
+      from: [{ namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "ingress" } } }],
+      ports: [{ port: 3002, protocol: "TCP" }],
+    });
+    expect(paths(docs)).toEqual(["/runners/v1/calls/"]);
+  });
+
+  it("puts the workspace's path beside the runners' path, and leaves runners alone without it", () => {
+    const runner = "config.jobQueue.runners.example-review";
+    const runs = [`${runner}.keyFromEnv=EXAMPLE_RUNNER_KEY`, `${runner}.kinds[0]=review`];
+    expect(paths(render("peerRelay.extensionPaths=null", ...runs))).toEqual(["/runners/v1/"]);
+    expect(paths(render("peerRelay.extensionPaths=null", ...runs, ...workspace))).toEqual(["/runners/v1/", "/runners/v1/calls/"]);
+  });
+
   it("lists a path once", () => {
     expect(paths(render("peerRelay.extensionPaths[0]=/peers/v1/", "peerRelay.extensionPaths[1]=/peers/v1/"))).toEqual(["/peers/v1/"]);
   });

@@ -57,6 +57,8 @@ import { createO2Entry } from "./entries/o2.js";
 import { GithubApi } from "./integrations/github.js";
 import { GitlabApi } from "./integrations/gitlab.js";
 import { createConnectors } from "./entries/connector-queue.js";
+import { createCodeCalls } from "./investigate/calls.js";
+import { CALLS_PATH } from "./investigate/protocol.js";
 import { githubReplySender } from "./replies/github.js";
 import { gitlabReplySender } from "./replies/gitlab.js";
 import { jiraReplySender } from "./replies/jira.js";
@@ -249,6 +251,9 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     connectors?.stop();
     connectors?.close();
   });
+  // The investigation workspace (docs/design/036): read-only code calls from alert triages.
+  const codeCalls = createCodeCalls({ cfg, redis, isDraining: () => shuttingDown, log });
+  opened.push(() => codeCalls?.stop());
   // Config validation has made sure GitLab comes with the database.
   const gitlabApi =
     cfg.gitlab &&
@@ -325,7 +330,8 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       ...(agentNames.length && { agents: { deliveries: deliveries!, triage: cfg.triage } }),
       log,
     });
-  const forgeMetrics = () => ({ render: () => [...(gitlab?.render() ?? []), ...(github?.render() ?? []), ...(review?.render() ?? []), ...(connectors?.render() ?? [])] });
+  const forgeMetrics = () => ({ render: () => [...(gitlab?.render() ?? []), ...(github?.render() ?? []), ...(review?.render() ?? []), ...(connectors?.render() ?? []), ...(codeCalls?.render() ?? [])] });
+  const hasForgeMetrics = gitlab || github || connectors || codeCalls;
   const inboxMetrics = { render: () => [...inbox!.worker.render([...(durable ? [durable.worker] : []), ...(agentWorker ? [agentWorker] : [])]), ...(agentNames.length ? deliveries!.render() : [])] };
 
   // The task center: the Slack command, and the API the console and other callers read.
@@ -601,6 +607,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     const passes: (Promise<unknown> | undefined)[] = [followUps?.stop(), actions?.swept];
     jobQueue?.stop();
     connectors?.stop();
+    codeCalls?.stop();
     passes.push(...(retention ?? []).map((r) => r.stop()));
     catalog?.stop();
     port?.drain();
@@ -760,7 +767,8 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   const actionQueue = actions && Object.keys(executorKeys).length > 0 ? createActionQueue({ keys: executorKeys, actions, isDraining: () => shuttingDown, log }) : undefined;
   const executorRoutes: Record<string, Route> = actionQueue ? { "/executors/v1/": actionQueue.route } : {};
   const connectorRoutes: Record<string, Route> = connectors ? { "/connectors/v1/": connectors.route } : {};
-  const dialInRoutes = { ...clusterRoutes, ...jobRoutes, ...executorRoutes, ...connectorRoutes, ...extensions.relayRoutes };
+  const codeCallRoutes: Record<string, Route> = codeCalls ? { [`${CALLS_PATH}/`]: codeCalls.route } : {};
+  const dialInRoutes = { ...clusterRoutes, ...jobRoutes, ...executorRoutes, ...connectorRoutes, ...codeCallRoutes, ...extensions.relayRoutes };
   if (Object.keys(dialInRoutes).length > 0) {
     // While the bot stops, each route says itself what it still takes: results of work under way go on until close.
     relayPort = createPortServer({ routes: dialInRoutes, log, name: "relay", drainAnswers503: false });
@@ -777,6 +785,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   }
   if (actionQueue) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(executorKeys) }, "action executors may connect");
   if (connectors) log.info({ port: cfg.peerRelay.port, connectors: Object.keys(cfg.connectors), via: cfg.gitlab?.via }, "connectors may connect");
+  if (codeCalls) log.info({ port: cfg.peerRelay.port, repos: Object.keys(cfg.investigate!.repos) }, "the investigation workspace's executor may connect");
   if (clusterReader) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(cfg.clusterReaders.clusters), entries: cfg.clusterReaders.entries }, "cluster readers may connect");
 
   if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg, extensions.peerRoutes) || agentNames.length > 0) {
@@ -932,7 +941,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         // Two workers, one set of series: counters summed.
         ...(inbox && { inbox: inboxMetrics }),
         ...(flows && { flows }),
-        ...((gitlab || github) && { forge: forgeMetrics() }),
+        ...(hasForgeMetrics && { forge: forgeMetrics() }),
         ...(cfg.sessionLog.runs !== "off" && { sessionLog: { render: renderSessionLogMetrics } }),
         ...(ruleTickets && { ruleTickets }),
         ...(actions && { actions }),
@@ -947,7 +956,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
 
   // Without agent runs the port has these APIs alone: stopping writes and reading tasks need no model.
   if (!port && Object.keys(apiRoutes).length > 0) {
-    const metrics = createMetrics({ ...(actions && { actions }), ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...(flows && { flows }), ...((gitlab || github) && { forge: forgeMetrics() }), extensions, draining: () => shuttingDown });
+    const metrics = createMetrics({ ...(actions && { actions }), ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...(flows && { flows }), ...(hasForgeMetrics && { forge: forgeMetrics() }), extensions, draining: () => shuttingDown });
     port = createPortServer({ routes: apiRoutes, log, name: "api", metrics });
     await port.listen(cfg.o2Gateway.port);
     log.info({ port: cfg.o2Gateway.port, paths: Object.keys(apiRoutes) }, "api listening");

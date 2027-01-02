@@ -132,6 +132,12 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   via: site1                    # a GitLab only a connector reaches (docs/gitlab.md): no GitLab token here
 # connectors:                     # private network connectors, dialing out to peerRelay.port (docs/design/027)
 #   site1: { keyFromEnv: MOOSE_CONNECTOR_SITE1_KEY }   # >= 32 chars, its own; nextKeyFromEnv optional, for rotation
+# investigate:                    # read-only code investigation from alert triages (docs/design/036); keyFromEnv is its own
+#   keyFromEnv: MOOSE_INVESTIGATE_KEY   # >= 32 chars; nextKeyFromEnv optional, for rotation
+#   versions: { metric: kube_pod_container_info, cluster: cluster, image: image }   # which versions ran
+#   repos:                        # by the workspace's repository name
+#     payment-api: { description: Payments API, link: "https://gitlab.example.com/payments/payment-api", channels: [C0123456789], images: [registry.example.com/payments/payment-api] }   # tag: "release-{version}"
+#     cluster-config: { description: Per-cluster config, link: "https://gitlab.example.com/payments/cluster-config", channels: [C0123456789], at: alert, paths: { payments-prod: [clusters/payments-prod, monitoring] } }
 # codeChanges:                    # `fix …` -> coding job -> draft merge request (docs/code-changes.md).
 #   repos:                        # by the coding runner's repository name
 #     app: { project: group/project }   # targetBranch, denyPaths
@@ -264,8 +270,8 @@ llm:                     # any OpenAI-compatible gateway (OpenAI, LiteLLM, vLLM,
 #   connectTimeoutSec: 10
 #   callTimeoutSec: 60
 #   reconnectMaxSec: 300
-# peerRelay:                      # the relay port: cluster readers, job runners, action executors, connectors and
-#                                 # extensions' callers dial out to it
+# peerRelay:                      # the relay port: cluster readers, job runners, action executors, connectors, the
+#                                 # investigation workspace and extensions' callers dial out to it
 #   port: 3002                    # must differ from slack.port and o2Gateway.port
 #   pullWaitSec: 20               # <= 25, under the proxy read timeout
 # clusterReaders:                 # read-only access to Kubernetes clusters (docs/design/020-cluster-reader.md): each cluster's
@@ -365,5 +371,5 @@ telemetry:               # LLM traces over OTLP/HTTP (OpenObserve, Langfuse, an 
 logLevel: info
 # Secrets come from env: SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET (SLACK_APP_TOKEN instead with slack.mode socket), ONYX_API_KEY, JIRA_API_TOKEN (+ JIRA_EMAIL with jira.flavor cloud; with jira.baseUrl), LLM_API_KEY (optional if the gateway needs none),
 # O2_AGENT_API_KEY (with o2Gateway.enabled), each jobsApi caller's keyFromEnv (with jobsApi.enabled), admission.keyFromEnv (with admission.enabled),
-# redis.urlFromEnv (with redis), database.urlFromEnv (with database), sessionLog.keyFromEnv (with sessionLog.runs), each jobQueue runner's keyFromEnv/nextKeyFromEnv, each a2a agent's tokenFromEnv, MCP_REQUESTER_SIGNING_KEY / MCP_REQUESTER_NEXT_SIGNING_KEY (with any mcp.servers
+# redis.urlFromEnv (with redis), database.urlFromEnv (with database), sessionLog.keyFromEnv (with sessionLog.runs), each jobQueue runner's keyFromEnv/nextKeyFromEnv, investigate.keyFromEnv/nextKeyFromEnv, each a2a agent's tokenFromEnv, MCP_REQUESTER_SIGNING_KEY / MCP_REQUESTER_NEXT_SIGNING_KEY (with any mcp.servers
 # entry auth: requester; Ed25519 PKCS#8 PEM).
