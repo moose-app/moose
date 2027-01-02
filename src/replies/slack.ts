@@ -63,6 +63,17 @@ function redactStrings(v: Json, clean: (s: string) => string): Json {
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, IDENTIFIERS.has(k) ? x : redactStrings(x, clean)]));
 }
 
+/** The last pass over a message before Slack, queued or direct: secrets out, the text cut to Slack's limit. */
+export function redactMessage(body: Pick<SlackBody, "text" | "blocks" | "keepLinks" | "rendered">): { text: string; blocks?: Json[] } {
+  const keepUrls = body.keepLinks === true;
+  const clean = (s: string) => (body.rendered === true ? redactRendered(s, keepUrls) : redact(s, { keepUrls }).text);
+  const text = clean(body.text);
+  return {
+    text: text.length > MAX_TEXT_CHARS ? `${text.slice(0, MAX_TEXT_CHARS)}\n…` : text,
+    ...(body.blocks && { blocks: redactStrings(body.blocks, clean) as Json[] }),
+  };
+}
+
 function parse(reply: Reply): { target: SlackTarget; body: SlackBody } {
   const t = reply.target;
   const b = reply.body as Partial<SlackBody> | null;
@@ -146,13 +157,11 @@ export function slackReplySender(api: ReplySlackApi, log: Pick<Logger, "warn">):
 
     async send(reply) {
       const { target, body } = parse(reply);
-      const keepUrls = body.keepLinks === true;
-      const clean = (s: string) => (body.rendered === true ? redactRendered(s, keepUrls) : redact(s, { keepUrls }).text);
-      const redacted = clean(body.text);
+      const { text, blocks: redacted } = redactMessage(body);
       const message = {
         channel: target.channel,
         ...(target.threadTs && { thread_ts: target.threadTs }),
-        text: redacted.length > MAX_TEXT_CHARS ? `${redacted.slice(0, MAX_TEXT_CHARS)}\n…` : redacted,
+        text,
         metadata: { event_type: body.metadata?.event_type ?? MARKER_EVENT, event_payload: { ...body.metadata?.event_payload, key: reply.idempotencyKey } },
         unfurl_links: false as const,
         unfurl_media: false as const,
@@ -164,7 +173,7 @@ export function slackReplySender(api: ReplySlackApi, log: Pick<Logger, "warn">):
       };
       let ts: string;
       try {
-        ts = await post(body.blocks && (redactStrings(body.blocks, clean) as Json[])).catch((err: unknown) => {
+        ts = await post(redacted).catch((err: unknown) => {
           if (!body.blocks || !BAD_BLOCKS.has(platformError(err) ?? "")) throw err;
           log.warn({ err, channel: target.channel }, "slack rejected blocks; retrying as text");
           return post();
