@@ -31,7 +31,7 @@ import { postPeerImages } from "../peers/images.js";
 import type { PeerImage } from "../peers/contract.js";
 import { related, type ServiceOf } from "./group.js";
 import { CLAIM_MS, primaryClaim, type Incident, type Incidents, type MayJoin, type Member } from "./incidents.js";
-import { onlyAgentEvidence, Ledger, uncovered, type Evidence } from "./ledger.js";
+import { Ledger, nothingObserved, uncovered, type Evidence } from "./ledger.js";
 import { evidenceUrl, type Shortener } from "./links.js";
 import type { TriageObserver } from "./observer.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT, type TriageOutput } from "./output.js";
@@ -1339,10 +1339,10 @@ export class TriageService {
         end.phases.full = full.record.state;
       }
       const fullOut = full?.record.output;
-      if (fullOut && onlyAgentEvidence(full!.ledger, citedIds(fullOut))) {
-        // A verdict cannot rest on peer agents' claims alone, nor on citing nothing it observed: mark it low.
+      if (fullOut && nothingObserved(full!.ledger, citedIds(fullOut))) {
+        // A verdict cannot rest on other agents' claims or source code alone, nor on citing nothing it observed: mark it low.
         fullOut.confidence = "low";
-        this.o.log.warn({ ...ids, channel: e.channel, ts: e.ts }, "triage: answer cites only agent evidence; confidence lowered");
+        this.o.log.warn({ ...ids, channel: e.channel, ts: e.ts }, "triage: answer cites nothing it observed; confidence lowered");
         triageEvent(span, "consult.agent_only", { "moose.triage.confidence": "low" });
       }
       const done = this.now();
@@ -1695,7 +1695,7 @@ export class TriageService {
       return false;
     }
     const seen = run.given?.incident ?? memberIds(incident);
-    if (onlyAgentEvidence(ledger, citedIds(out))) out.confidence = "low";
+    if (nothingObserved(ledger, citedIds(out))) out.confidence = "low";
     const unread = memory ? this.followUpUnread([memory], ledger) : await this.unread(groups.map((labels) => ({ labels })), ledger);
     const final = renderTriage({
       out,

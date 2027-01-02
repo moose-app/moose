@@ -31,9 +31,10 @@ export function alertLink(baseUrl: string, org: string, alertId: string, folderI
 /**
  * Where an evidence entry opens in O2, built from what ran: SQL in the logs page, PromQL in the metrics page, an
  * alert's tools on its status page (when the run listed the alert's folder). Undefined for anything else, and for a
- * server outside the alert's platform (no org).
+ * server outside the alert's platform (no org). Source code opens on its Git host.
  */
 export function evidenceUrl(e: Evidence, baseUrl: string, ledger: Pick<Ledger, "folderOf">): string | undefined {
+  if (e.code) return e.code.url;
   if (!e.org) return undefined;
   if (e.sql) return logsLink(baseUrl, e.org, e.sql);
   if (e.promql) return metricsLink(baseUrl, e.org, e.promql);
