@@ -139,6 +139,10 @@ export interface PodOptions {
   direct?: boolean;
   /** Before each transaction: throws as the database would. */
   database?: () => void;
+  /** After each commit, with the entries it wrote: throws as the database does when nobody hears of it. */
+  committed?: (wrote: NewEntry[]) => unknown;
+  /** What is said in a thread is added to the run of the route `kb` there, but for what begins with `fix`. */
+  adds?: boolean;
   /** The route `kb` has `waits`. */
   waits?: boolean;
   /** The skill packs of the route `kb`, for real runs; `loaded` says which are there. */
@@ -157,12 +161,18 @@ export function pod(o: PodOptions) {
   const on = o.on ?? true;
   const real = new Database({ url: o.url, poolSize: 8, queryTimeoutMs: 1000, log: silent });
   let life: "alive" | "dying" | "lost" = "alive";
+  const wrote = new WeakMap<Tx, NewEntry[]>();
   const db: Transactor = {
     async transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
       if (life !== "lost") {
         o.database?.();
-        const result = await real.transaction(fn);
+        let entries: NewEntry[] = [];
+        const result = await real.transaction((tx) => {
+          wrote.set(tx, (entries = []));
+          return fn(tx);
+        });
         if (life === "dying") life = "lost";
+        await o.committed?.(entries);
         if (life !== "lost") return result;
       }
       return new Promise<never>(() => {});
@@ -171,6 +181,7 @@ export function pod(o: PodOptions) {
   class Sessions extends PgSessions {
     override async insert(tx: Tx, e: NewEntry) {
       const seq = await super.insert(tx, e);
+      wrote.get(tx)?.push(e);
       if (o.diesAfter?.(e)) life = "dying";
       return seq;
     }
@@ -180,6 +191,7 @@ export function pod(o: PodOptions) {
     q<{ ts: string; text: string; metadata: unknown; thread_ts: string }>("SELECT ts, text, metadata, thread_ts, $3::text AS \"user\" FROM fake_slack WHERE channel = $1 AND ($2::text IS NULL OR thread_ts = $2) ORDER BY seq", [channel, threadTs ?? null, BOT]);
   const posts = new Map<string, unknown>();
   const ephemerals: { user: string; text: string; thread_ts?: string }[] = [];
+  const reactions: { timestamp: string; name: string }[] = [];
   const api = {
     chat: {
       async postMessage(a: { channel: string; thread_ts?: string; text: string; blocks?: unknown[]; metadata?: unknown }) {
@@ -211,7 +223,11 @@ export function pod(o: PodOptions) {
         return { messages: await messages(a.channel, a.ts) };
       },
     },
-    reactions: { async add() {} },
+    reactions: {
+      async add(a: { timestamp: string; name: string }) {
+        reactions.push(a);
+      },
+    },
     users: { async info() {
       return { user: { name: "someone" } };
     } },
@@ -282,7 +298,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
       ask = agentRoute(
         "kb",
         { description: "d", ...(o.waits && { waits: true }), packs: o.packs ?? [], mcp: [], triggers: [], allowedChannels: [], allowedDmUsers: [], ephemeral: !!o.ephemeral, linkHosts: [], requester: false },
-        { runs: () => runs as never, notifier, log: silent, sessionLog, ...(o.agents && { deliveries }), ...(cancelling && { waiting: { tool: (part) => waitTool({ db, timers: new PgTimers() }, part), cancel: createCancelButton(cancelling) } }) },
+        { runs: () => runs as never, notifier, log: silent, sessionLog, ...(o.agents && { deliveries }), ...(o.adds && { free: (t) => !t.text.startsWith("fix") }), ...(cancelling && { waiting: { tool: (part) => waitTool({ db, timers: new PgTimers() }, part), cancel: createCancelButton(cancelling) } }) },
       );
       return {
         goOn: async () => false,
@@ -359,6 +375,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
     /** What each run was given. */
     inputs,
     ephemerals,
+    reactions,
     /** The run that each routed request had already. */
     goings,
     /** A click on the button of a message that the route `kb` posted: what replaces the message. */

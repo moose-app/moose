@@ -8,6 +8,9 @@ import { CODE, CODE_TTL_MS, PgIdentities, PLATFORMS, type Account, type Platform
 
 export const IDENTITY_TRIGGERS = ["identity\\s+(?:whoami|link|unlink)(?:\\s+\\S+){0,3}"];
 
+/** Whatever follows it: a one-time code may. */
+export const LINK_COMMAND = /^\s*identity\s+link\b/i;
+
 export type IdentityCommand =
   | { kind: "whoami" }
   /** Without an account: ask for a code. */

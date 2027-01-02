@@ -3,10 +3,12 @@ import type { Logger } from "pino";
 import type { AgentDeliveries } from "../agents/deliveries.js";
 import type { PostedEvent } from "../agents/match.js";
 import { inboxRun, type Detached, type InboxRun } from "../inbox/context.js";
+import { LINK_COMMAND } from "../identity/commands.js";
 import { InboxWorker, type Batch, type Handler } from "../inbox/worker.js";
 import type { Arrival } from "../peers/contract.js";
 import { RELAYED_EVENT } from "../replies/relayed.js";
 import type { SlackBody, SlackTarget } from "../replies/slack.js";
+import { settle, TASK, type TaskPayload } from "../sessions/adding.js";
 import { attach } from "../sessions/attach.js";
 import { cause, Withdrawn, type Cause } from "../sessions/cause.js";
 import { erasedNotice, type Going, type SessionLog } from "../sessions/log.js";
@@ -28,7 +30,6 @@ import type { AlertMessage } from "../triage/text.js";
 // run from the inbox, replies written to the reply outbox. Switched per entry by config `inbox.slack` and
 // `inbox.triage`; the handlers stay registered when a switch is off, so that stored events are still run.
 
-const TASK = "slack.task";
 const ALERT = "triage.alert";
 const TEXT = "triage.message";
 /** A triage or follow-up a mention asked for, run apart from its thread. */
@@ -69,7 +70,6 @@ export interface DurableOptions {
   postedWaitMs?: number;
 }
 
-type TaskPayload = { task: Task; team: string };
 type AlertPayload = { alert: AlertEvent; via: EventVia; team: string };
 type TextPayload = { message: AlertMessage; via: EventVia; team: string };
 type ArrivedPayload = { arrival: Arrival; team: string };
@@ -94,9 +94,6 @@ function causeOf(e: InboxEvent): Cause {
     event: { id: e.id, key: first ?? `${e.source}:${e.dedupeKey}`, ...(first !== undefined && { woken: true }) },
   };
 }
-
-/** A one-time code may follow. */
-const LINK_COMMAND = /^\s*identity\s+link\b/i;
 
 export function createDurableEntries(o: DurableOptions) {
   const worker = new InboxWorker({
@@ -178,7 +175,14 @@ export function createDurableEntries(o: DurableOptions) {
           run.write(async (tx) => {
             // Stopped since its run ended: here, a stop has either come before the reply or finds it given.
             if (!run.wrote && (await o.sessionLog?.withdrawn(tx)) === "cancelled") return undefined;
-            return addReply(tx, key, run.team, t.channel, t.threadTs, { text, ...(blocks && { blocks: blocks as Json[] }), ...(mark && { metadata: { event_type: mark, event_payload: {} } }) });
+            const reply = await addReply(tx, key, run.team, t.channel, t.threadTs, {
+              text,
+              ...(blocks && { blocks: blocks as Json[] }),
+              ...(mark && { metadata: { event_type: mark, event_payload: {} } }),
+            });
+            // Not when an earlier try of the event has replied: this answer is not posted.
+            if (run.answers && !reply.duplicate) await settle(tx, run.answers);
+            return reply;
           }),
         );
         if (!added) throw new Withdrawn("cancelled");

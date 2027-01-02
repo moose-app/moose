@@ -660,6 +660,28 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
     expect(b.goings).toEqual([{ route: "kb", waited: true, goesOn: false }]);
   });
 
+  it("is answered once when it is private by the time it starts again, though its first event was never done", async () => {
+    const a = start(later);
+    await a.mention("Ev1", ASK_TS, "ask");
+    await waiting();
+    await pods.pop()!.stop();
+    await sql(url, "UPDATE runs SET prompt = NULL, from_seq = (SELECT max(seq) FROM session_entries)");
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const slow = repeatable({ ...query, execute: async () => (await held, text("rows")) } satisfies AgentTool<any>);
+    const theirs = { ts: "1796549999.000001", userId: "UBOT1", userName: "moose", text: "private", metadata: { event_type: ASKER_EVENT } } as SlackMessage;
+    const b = start((n) => (n === 0 ? calls(["o2__SearchSQL", { q: "a" }, "c1"]) : says("the answer")), { tools: [slow], read: () => [theirs] });
+    await fire();
+    await expect.poll(async () => (await sql(url, "SELECT 1 FROM runs WHERE private AND state = 'running'")).length, { timeout: 10_000 }).toBe(1);
+    await sql(url, "UPDATE inbox_events SET state = 'queued', epoch = NULL WHERE kind = 'slack.task'");
+    await expect.poll(() => b.goings.length, { timeout: 10_000 }).toBe(2);
+    await expect.poll(async () => (await sql(url, "SELECT 1 FROM inbox_events WHERE kind = 'slack.task' AND state = 'done'")).length, { timeout: 10_000 }).toBe(1);
+    release();
+    await ended("done");
+    expect(await answers()).toEqual(["the answer"]);
+    expect(asked).toHaveLength(3);
+  });
+
   it("starts again in its own event when a deletion comes as it is to go on", async () => {
     let reads = 0;
     const p = start((n) => (n === 0 && asked.length === 1 ? calls(["wait", { minutes: 30 }, "c1"]) : says("the answer")), {

@@ -18,6 +18,8 @@ export interface InboxRun {
   failed?: unknown;
   /** It wrote to another system, or was about to: its reply, which says so, is given also after a stop. */
   wrote?: boolean;
+  /** The run, by its id in the session log, whose answer the next reply is. */
+  answers?: string | undefined;
   /** Set for a mention's run: stores the work as an event with a lease of its own. */
   detach?: (work: Detached) => Promise<void>;
   /** Work started in the background; the event is done when it is. */

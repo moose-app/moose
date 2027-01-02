@@ -42,6 +42,8 @@ class Kept implements RunJournal {
   before?: Transcript;
   waitUntil?: Date | undefined;
   waited?: { without: string[] };
+  /** What is said while the run works, and after which message of it. */
+  said: [turn: number, text: string][] = [];
   constructor(before?: Transcript) {
     if (before) {
       this.before = JSON.parse(JSON.stringify(before)) as Transcript;
@@ -57,6 +59,12 @@ class Kept implements RunJournal {
     if (o.begin) this.begin = JSON.parse(JSON.stringify(o.begin)) as Beginning;
     this.activeMs = o.activeMs;
     return id;
+  }
+  async added(turn: number, o: { activeMs: number }) {
+    if (!this.said.length || this.said[0]![0] >= turn) return undefined;
+    const message: Step["message"] = { role: "user", content: [{ type: "text", text: this.said.shift()![1] }], timestamp: 1 };
+    await this.add({ message, turn }, o);
+    return message;
   }
   async restart() {
     this.restarts++;
@@ -419,6 +427,58 @@ describe("a run that goes on", () => {
     const failed = new Kept();
     await expect(run({ replies: [fauxAssistantMessage([], { stopReason: "error", errorMessage: "400 no" })], agent: plain, journal: failed })).rejects.toThrow("400 no");
     expect(failed.steps.map((x) => x.message.role)).toEqual(["user"]);
+  });
+});
+
+describe("a run that is given what is said meanwhile", () => {
+  const plain = "{ model: a, effort: high }";
+  const replies: Reply[] = [calls(["fast", { q: "a" }, "c1"]), calls(["fast", { q: "b" }, "c2"]), says("the answer")];
+  const saying = (said: Kept["said"], before?: Transcript) => Object.assign(new Kept(before), { said: [...said] });
+  const sentTo = (r: Awaited<ReturnType<typeof run>>) => r.stream.calls.map((c) => ["first thing", "second thing"].filter((t) => transcriptText(c.context).includes(t)).length);
+
+  it("has it in its next request, and goes on from any point as without the loss", async () => {
+    const said: Kept["said"] = [
+      [2, "first thing"],
+      [4, "second thing"],
+    ];
+    // Out of steps after the second turn: none is counted twice, and none left out.
+    for (const maxSteps of [10, 2]) {
+      const s = { agent: plain, maxSteps };
+      const whole = await run({ ...s, replies: [...replies], journal: saying(said) });
+      // The last turn has no tools to follow it up with.
+      expect(sentTo(whole)).toEqual(maxSteps === 2 ? [0, 1, 1] : [0, 1, 2]);
+      const total = whole.journal.steps.length;
+      for (let n = 1; n <= total; n++) {
+        const before = whole.journal.cut(n);
+        const had = before.steps.filter((x) => x.message.role === "assistant").length;
+        const left = said.slice(before.steps.filter((x) => x.message.role === "user" && JSON.stringify(x.message).includes("thing")).length);
+        const rest = await run({ ...s, replies: replies.slice(had), journal: saying(left, before) });
+        expect(result(rest.out), `outcome after ${n} of ${maxSteps}`).toEqual(result(whole.out));
+        if (rest.requests) expect(rest.last, `last request after ${n} of ${maxSteps}`).toBe(whole.last);
+        expect(rest.journal.steps).toHaveLength(total);
+      }
+    }
+  });
+
+  it("is not given it in its last turn, in another Pod either", async () => {
+    const final: Reply[] = [calls(["fast", { q: "a" }, "c1"]), says("a draft"), says("the answer")];
+    const whole = await run({ replies: [...final], journal: saying([]) });
+    for (let n = 4; n <= whole.journal.steps.length; n++) {
+      const before = whole.journal.cut(n);
+      const late = saying([[0, "first thing"]], before);
+      const had = before.steps.filter((x) => x.message.role === "assistant").length;
+      const rest = await run({ replies: final.slice(had), journal: late });
+      expect([rest.out.answer, late.said.length], `after ${n}`).toEqual(["the answer", 1]);
+    }
+  });
+
+  it("is not kept from its answer by it, nor given it before its model has answered at all", async () => {
+    const journal = saying([[0, "first thing"]]);
+    const { out, requests } = await run({ agent: plain, replies: [says("the answer")], journal });
+    expect([out.answer, requests, journal.said]).toEqual(["the answer", 1, [[0, "first thing"]]]);
+    const rest = saying([[0, "first thing"]], journal.cut(1));
+    await run({ agent: plain, replies: [says("the answer")], journal: rest });
+    expect(rest.said).toHaveLength(1);
   });
 });
 

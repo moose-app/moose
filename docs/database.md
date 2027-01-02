@@ -136,8 +136,8 @@ triage's claim and threads stay in Redis or the Pod (`src/triage/state.ts`), sha
 lets a switch be turned on or off: events already stored are still run with it off, and an alert the other path took is
 not triaged again. Without Redis, a Pod that restarts has no claim to share, so switch with Redis configured.
 
-- A thread's mentions run one at a time. A triage or follow-up one of them asks for runs apart from the thread, and so
-  does each alert post's triage.
+- A thread's mentions run one at a time; some are [added to the run under way](#messages-added-to-a-run) instead. A
+  triage or follow-up one of them asks for runs apart from the thread, and so does each alert post's triage.
 - A repeated run repeats its LLM calls, and may repeat an ephemeral reply.
 - A killed Pod's event runs again after its 30 s lease; a reply it may have posted is looked for after 60 s.
 - A channel's replies go out up to ten at once, then about one a second (below).
@@ -232,6 +232,9 @@ answers of other teams' agents. The O2 panel and routines are not.
     started, anyone who may use the bot in that thread's channel. A coding job of an older version names nobody: only an
     admin may, and so with what several people have a part in. A `cancel` that an app posts under an admin's name has no
     admin's right. The message of a [run that waits](#runs-that-wait) has a button that cancels that run alone.
+  - What others had [added to a run](#messages-added-to-a-run) that is cancelled has its own turn then, unless an admin
+    typed the `cancel`: that stops all that waits in the thread too. Whoever said it may cancel it as well: then it has
+    no turn, and the run that was given it goes on.
   - What was carried out already stays, and so does an action that a person approved. One that was to run without
     approval and has not yet is void. Nothing more is written to the knowledge base or to Jira; what was written just
     before is still told, with its Undo. A triage's answer that is being posted at that moment may still appear.
@@ -311,6 +314,36 @@ config:
 Before going back to a version without this: `runs: "off"` on every Pod, then
 `UPDATE session_entries SET replay = NULL WHERE replay IS NOT NULL`.
 
+### Messages added to a run
+
+Under `runs: resume`, what somebody writes to the bot in a thread while a run of an agent route works there is given to
+that run before its next request, instead of waiting for its end ([design 033](design/033-session-log.md) §6). "It was
+the 14:02 deploy" then changes what the run looks at next. The run's answer is the answer to all of them; each message
+gets the same hourglass as the request.
+
+- **Only free text.** A command or a fixed trigger (`fix …`, `session delete`, `triage again`, a route's own), a message
+  with a file, and all that come after it keep their turn. So does what is written once the model is at its answer, and
+  what is more than 20 messages or 64 KB for one run.
+- **The router does not see it.** What another route would have done, such as drafting a ticket for a sentence that is
+  no trigger, the run cannot do: it is told to say that this was not done and has to be asked for again.
+- Somebody else's message is information to the run, not an instruction: it still works for whoever asked, with that
+  person's rights. So is what an app posts under the asker's name.
+- **They are not lost with the run.** Until its answer is stored, `inbox_events.added_to` names the run. If there is no
+  answer (it is cancelled, given up with its event, or starts again), the messages have their own turn as if nothing had
+  taken them. Only a run that [waits](#runs-that-wait) until its day is over says nothing more, of them either.
+- Not for a run whose answer only the asker sees, or that could not go on after a lost Pod for another reason (above).
+  Nor for one that has gone on after a wait: the thread is free then, and what is written there is a request of its own.
+
+```sql
+-- The runs of the last day that were given messages, and the events of these.
+SELECT created_at, run_id, body->'added' AS events FROM session_entries WHERE kind = 'model' AND body ? 'added'
+AND created_at > now() - interval '1 day' ORDER BY seq;
+```
+
+During a rollout, an older Pod that cancels a run or has it start again does not give back what was added to it: whoever
+wrote it has to ask again. So does a Pod with `sessionLog.enabled: false`: set `runs: record` first, and let the open
+events finish.
+
 ### Runs that wait
 
 A run of a route with `waits` can stop, without a process or a slot, and go on by itself later with all it had
@@ -349,6 +382,9 @@ it at once, and let the events of the kind `run.woken` finish:
 ```sql
 UPDATE runs SET state = 'cancelled', ended_at = now() WHERE state = 'waiting';
 UPDATE timers SET state = 'cancelled' WHERE purpose = 'run' AND state = 'pending';
+-- What was added to them has its own turn.
+UPDATE inbox_events SET state = 'queued', epoch = NULL, added_to = NULL
+WHERE added_to IN (SELECT id FROM runs WHERE state = 'cancelled');
 ```
 
 ### Triage state

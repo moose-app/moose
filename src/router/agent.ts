@@ -176,12 +176,18 @@ export function agentRoute(
     sessionLog?: SessionLog | undefined;
     /** With agents: those that follow the route get its `run.completed`. */
     deliveries?: AgentDeliveries | undefined;
+    /** Whether a message is for no fixed trigger of any route: it may be added to a run under way in its thread. */
+    free?: (task: Task) => boolean;
     /** With sessionLog.enabled: for a route with `waits` the tool `wait`; for any, the button of a run that waits. */
     waiting?: { tool: (part: RunPart) => AgentTool; cancel: CancelButton } | undefined;
   },
 ): Route {
   const waiting = spec.waits ? deps.waiting : undefined;
   const cancel = deps.waiting?.cancel;
+  /** On a request that a run works on. */
+  const mark = async ({ id, reply, triggerTs }: Task): Promise<void> => {
+    if (triggerTs) await deps.notifier.react(reply, triggerTs, "hourglass_flowing_sand").catch((err: unknown) => deps.log.warn({ err, taskId: id }, "reaction failed"));
+  };
   /**
    * Runs the agent on `task` and replies. With `arrival` the run goes on with an earlier request: then only an answer
    * is posted, false says that there is none, and what a later try may mend is thrown.
@@ -268,7 +274,13 @@ export function agentRoute(
         ...(spec.chain && { chain: spec.chain }),
         mcp: requester ? { only: spec.mcp, asRequester: requester } : { only: spec.mcp },
       };
-      const run = { name: "answer", private: privateReply || askerData, ...(c.goesOn && { goesOn: true }) };
+      const run = {
+        name: "answer",
+        private: privateReply || askerData,
+        ...(c.goesOn && { goesOn: true }),
+        // Not to a run on another agent's answer either, which may end without one of its own.
+        ...(deps.free && !arrival && { adding: { free: deps.free, taken: (t: Task) => void mark(t) } }),
+      };
       // What is said in a DM goes to nobody else, whatever the configuration.
       const handled = cause.getStore()?.event;
       const end =
@@ -291,9 +303,7 @@ export function agentRoute(
             : "I'm restarting; ask again in a minute.",
         );
       }
-      if (task.triggerTs && !arrival) {
-        await deps.notifier.react(task.reply, task.triggerTs, "hourglass_flowing_sand").catch((err: unknown) => deps.log.warn({ err, taskId: task.id }, "reaction failed"));
-      }
+      if (!arrival) await mark(task);
       const r = await submitted.result;
       deps.log.info({ taskId: task.id, route: name, run: r.id, state: r.state, steps: r.steps, toolCalls: r.toolCalls, peerCalls: r.peerCalls ?? 0 }, "agent route answered");
       if (arrival && r.state !== "done" && r.state !== "budget_exhausted") return false;
@@ -308,6 +318,8 @@ export function agentRoute(
       } catch (err) {
         deps.log.warn({ err, taskId: task.id }, "answer blocks failed; sending text only");
       }
+      const handling = inboxRun.getStore();
+      if (handling) handling.answers = submitted.logged;
       // An answer that could draw on such data counts as holding it.
       await say(fallback, blocks, askerData ? ASKER_EVENT : undefined);
       if (!privateReply && peerImages.length) {

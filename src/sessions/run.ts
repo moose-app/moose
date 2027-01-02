@@ -6,8 +6,8 @@ import { cause, Withdrawn } from "./cause.js";
 import type { RunSpec, SessionLog } from "./log.js";
 
 export type StartedRun =
-  /** `result` rejects with Withdrawn, Interrupted or Waiting; then no answer is posted. */
-  { ok: true; result: Promise<RunResult>; given?: Json } | Extract<SubmitResult, { ok: false }>;
+  /** `result` rejects with Withdrawn, Interrupted or Waiting; then no answer is posted. `logged`: its id in the log. */
+  { ok: true; result: Promise<RunResult>; given?: Json; logged?: string } | Extract<SubmitResult, { ok: false }>;
 
 /** Who is told that the run has ended (src/agents/completed.ts). */
 export interface RunEnd {
@@ -41,13 +41,13 @@ export async function startRun(o: {
   const event = cause.getStore()?.event && inboxRun.getStore();
   const logged = o.spec && (await log?.start({ ...o.spec, ...(o.given !== undefined && { given: o.given }), ...(o.input.outputSchema && { outputSchema: o.input.outputSchema }) }).catch(fail));
   const was = logged ? logged.given : o.given;
-  const given = was !== undefined && { given: was };
+  const started = { ...(was !== undefined && { given: was }), ...(logged && { logged: logged.id }) };
   // Either may reach the model: a run that goes on may have nothing stored but what it was given.
   const marked = [was, o.given].filter((g) => g !== undefined && o.confidential?.(g));
   const input: RunInput = marked.length ? { ...o.input, confidential: true } : o.input;
   if (logged?.ended) {
     input.keep?.restore(logged.ended.saved);
-    return { ok: true, result: Promise.resolve(logged.ended.result), ...given };
+    return { ok: true, result: Promise.resolve(logged.ended.result), ...started };
   }
   const journal = logged?.journal;
   // A call under way stores nothing until it ends: a stop has to reach it all the same.
@@ -90,7 +90,7 @@ export async function startRun(o: {
     .finally(() => clearInterval(watch));
   // Whoever started it may do something else before waiting for it.
   result.catch(() => {});
-  return { ok: true, result, ...given };
+  return { ok: true, result, ...started };
 
   /** Whatever the caller makes of it, the event is not done. */
   function fail(err: unknown): never {
