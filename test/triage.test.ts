@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryArtifactStore } from "../src/artifacts/index.js";
+import { evalsetMain } from "../src/evalset/cli.js";
 import { exportCases, type EvalCase } from "../src/evalset/cases.js";
 import { accepted, compare, replayAll, replayCase, type CaseResult, type Results } from "../src/evalset/replay.js";
 import { loadConfig } from "../src/config/index.js";
@@ -1966,6 +1967,50 @@ describe("reason labels and eval cases", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("keeps a secret of the post and of a note out of what an eval case is made of", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const store = new MemoryArtifactStore();
+    const { slack } = fakeSlack({ [`C1/${alert.ts}`]: { text: `*[obs]_CollectorRestarted* is firing ${canary}` } });
+    const t = new TriageService({ cfg: fbCfg, runs: verdicts(), slack, state: new MemoryTriageState(), store, log, now: tick() });
+    await t.onAlert(alert);
+    await settle(t);
+    await t.onNote(t.noteView(`${key}|wrong`, "C1")!.private_metadata, "U1", `it is ${canary}`);
+    const note = (await store.list(`${key}/notes/`)).keys[0]!;
+    const out = (await store.get(`${key}/run.json`))!.body + (await store.get(note))!.body;
+    expect(out).toContain("is firing [REDACTED]");
+    expect(out).toContain("it is [REDACTED]");
+    expect(out).not.toContain(canary);
+  });
+
+  /** A triage whose model repeats a secret in every part of its answer. */
+  async function repeats(canary: string) {
+    const said = out({ verdict: "real", summary: `saw ${canary}`, cause: `token ${canary} expired [E1]`, actions: [{ action: `rotate ${canary}`, who: "owner" }], evidence: [{ id: "E1", label: `log ${canary}` }] });
+    const store = new MemoryArtifactStore();
+    const state = new MemoryTriageState();
+    const { slack, calls } = fakeSlack();
+    const t = new TriageService({ cfg: fbCfg, runs: fakeRuns([{ output: said }, { output: said }]), slack, state, store, log, now: tick() });
+    await t.onAlert(alert);
+    await settle(t);
+    return { store, state, calls };
+  }
+
+  it("keeps a secret in the model's answer out of the Slack reply", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const posted = JSON.stringify((await repeats(canary)).calls);
+    expect(posted).toContain("[REDACTED]");
+    expect(posted).not.toContain(canary);
+  });
+
+  it("keeps a secret out of what the evalset command prints of an error", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await evalsetMain(["compare", `/nonexistent/${canary}`, "b.json"])).toBe(1);
+    const out = JSON.stringify(errors.mock.calls);
+    errors.mockRestore();
+    expect(out).toContain("[REDACTED]");
+    expect(out).not.toContain(canary);
   });
 
   it("takes a firing without a label for no case, and 👍/👎 for no label", async () => {

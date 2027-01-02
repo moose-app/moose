@@ -18,6 +18,7 @@ import {
   SandboxError,
   SkillExecutor,
   skillExecTool,
+  commandLost,
   type Sandbox,
 } from "../src/sandbox/index.js";
 import { Slots } from "../src/sandbox/slots.js";
@@ -183,6 +184,20 @@ describe("SkillExecutor", () => {
     await expect(ex.exec({ pack: "runner", argv: ["example-cli"] })).rejects.toMatchObject({ kind: "denied", code: "execution_disabled" });
     expect(lines[0]!.obj).toMatchObject({ backend: "none", outcome: "denied", code: "execution_disabled" });
     await expect(new DisabledSandbox().exec()).rejects.toBeInstanceOf(SandboxError);
+  });
+
+  it("keeps a secret out of the record of a command, also of a lost one", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const backend = new Recorder();
+    const ex = new SkillExecutor({ sandbox: backend, index: new SkillPackIndex(new Map([["runner", pack("runner", spec)]])), log: memLog().log });
+    const ran: unknown[] = [];
+    const record = (id: string, c: unknown) => void ran.push([id, c]);
+    backend.exec = async (e: { id: string }) => ({ id: e.id, exitCode: 0, signal: null, timedOut: false, durationMs: 1, stdout: `token ${canary}\n`, stderr: "", truncated: { stdout: false, stderr: false }, egress: [] });
+    await skillExecTool(ex, ["runner"], 100, undefined, record)!.execute("c1", { pack: "runner", argv: ["example-cli", canary] });
+    commandLost("c2", { pack: "runner", argv: ["example-cli", canary] }, record);
+    expect(ran).toHaveLength(2);
+    expect(JSON.stringify(ran)).toContain("[REDACTED]");
+    expect(JSON.stringify(ran)).not.toContain(canary);
   });
 
   it("records each command that ran for `requires`: the last line, and not a pass for one that did not finish", async () => {

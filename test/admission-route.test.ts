@@ -96,6 +96,14 @@ describe("admission route", () => {
     expect(lines()).toHaveLength(2);
   });
 
+  it("keeps a secret in the alert's name out of the log line", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const { ask, lines } = setup();
+    await ask(request(`Disk full ${canary}`, [{ namespace: "x" }]));
+    expect(lines()).toMatchObject([{ alert: "Disk full [REDACTED]" }]);
+    expect(JSON.stringify(lines())).not.toContain(canary);
+  });
+
   it("leaves the field out when the lookup throws", async () => {
     const log = fakeLog();
     const route = createRouter({ catalog: { route: () => { throw new Error("boom"); } }, log });

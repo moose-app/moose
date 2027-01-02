@@ -410,6 +410,14 @@ describe.skipIf(!admin)("where a flow stands, on PostgreSQL", { timeout: 30_000 
     expect(await say(`flow ${f}`)).toContain(NONE);
   });
 
+  it("keeps a secret in a step's own words out of the answer", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    await run(null, { route: `kb ${canary}` });
+    const text = await say();
+    expect(text).toContain("[REDACTED]");
+    expect(text).not.toContain(canary);
+  });
+
   it("redacts an error before it cuts it", async () => {
     const secret = `ghp_${"a1B2".repeat(9)}`;
     await event({ state: "dead", last_error: `${"x ".repeat(90)}${secret} \`b\` <!channel> ${"y".repeat(500)}` }, "5 minutes");

@@ -457,6 +457,16 @@ describe("outbox: agent routines", () => {
   });
 });
 
+describe("outbox: secrets", () => {
+  it("keeps a secret that Confluence echoes in an error out of it", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const api = new ConfluenceApi({ baseUrl: "https://wiki.example.com", email: "bot@example.com", token: "test-token", fetch: async () => new Response(`refused ${canary}`, { status: 400 }) });
+    const err = await api.createPage({ spaceId: "1", parentId: "2", title: "t", body: "b" }).catch((e: unknown) => e as Error);
+    expect((err as Error).message).toContain("HTTP 400: refused [REDACTED]");
+    expect((err as Error).message).not.toContain(canary);
+  });
+});
+
 describe("outbox: failure notices", () => {
   it("tells the owner which step failed, with the reason and the period", async () => {
     const h = harness({ exec: async () => execResult({ exitCode: 2, stderr: "bad params" }) });

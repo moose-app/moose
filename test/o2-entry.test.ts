@@ -9,7 +9,7 @@ import { EXECUTED_ARGS, RESULT_DATA } from "../src/agent/executed.js";
 import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { boundedContext, boundedHistory, createO2Entry, orgNotes, type O2Entry, type O2EntryOptions } from "../src/entries/o2.js";
-import { cap, resultSummary, title } from "../src/entries/o2-events.js";
+import { alertsNavigation, callMessage, cap, cardContext, dashboardNavigation, resultMessage, resultSummary, title } from "../src/entries/o2-events.js";
 import { answerLang } from "../src/lang.js";
 import { RunManager, type RunManagerOptions } from "../src/runs/manager.js";
 import { PiAgentRunner } from "../src/runs/pi-runner.js";
@@ -236,6 +236,25 @@ function post(url: string, o: { path?: string; key?: string | null; body?: unkno
   });
 }
 const firstTurn = (query: string, extra: Record<string, unknown> = {}) => ({ ...request.body, history: null, query, ...extra });
+
+describe("O2 entry: secrets", () => {
+  it("keeps a secret out of the panel's cards, errors, names and title", () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const call = { tool: "SearchSQL", args: { stream_name: `s ${canary}`, name: canary, argv: ["run", canary], request_body: { query: { sql: `SELECT '${canary}'` } } } };
+    const written = [
+      cardContext(call),
+      callMessage(call, "en"),
+      resultMessage(false, `failed: ${canary}`, undefined, "en"),
+      dashboardNavigation({ dashboard_id: "d1", title: `d ${canary}`, folder_id: "f" }, "en"),
+      alertsNavigation({ page: "alert", alert: { alert_id: "a1", name: `a ${canary}`, folder_id: "f", folder_name: "f", enabled: true } }, "en"),
+      title(`why ${canary}`),
+    ];
+    for (const w of written) {
+      expect(JSON.stringify(w)).toContain("[REDACTED]");
+      expect(JSON.stringify(w)).not.toContain(canary);
+    }
+  });
+});
 
 describe("O2 entry: a full turn", () => {
   it("streams cards, evidence, navigation and complete in the fixtures' shape", async () => {

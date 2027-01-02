@@ -712,6 +712,39 @@ describe("kb-collect with attachments", () => {
   });
 });
 
+describe("knowledge skills: secrets", () => {
+  const canary = `glpat-${"c4n4".repeat(6)}`;
+  const summary = JSON.stringify({ title: "T", type: "incident", summary: "s", problem: "p", root_cause: "c", resolution: "r", follow_ups: [], services: [], tags: [], confidence: "high" });
+
+  it("kb-collect keeps a secret of the request, a person's message and a bot's from the model and the knowledge base", async () => {
+    const f = fakes({
+      messages: [
+        msg("100", [], `the token is ${canary}`),
+        { ...msg("101", [], `ALERT ${canary} is firing`), userName: "alerts", bot: true },
+        msg("102", [], "<trigger>"),
+      ],
+      llmReply: summary,
+    });
+    await createKbCollect().run(task({ text: `record this ${canary}` }), f.ctx);
+    expect(f.docs.length).toBeGreaterThan(0);
+    const out = JSON.stringify([vi.mocked(f.llm.chat).mock.calls, f.docs]);
+    expect(out).toContain("the token is [REDACTED]");
+    expect(out).toContain("ALERT [REDACTED] is firing");
+    expect(out).toContain("record this [REDACTED]");
+    expect(out).not.toContain(canary);
+  });
+
+  it("kb-files keeps a secret of the message that came with a file out of the entry", async () => {
+    const f = fakes({ messages: [msg("100", [att("F1", "graph.txt")], `see ${canary}`), msg("102", [], "<trigger>")], downloads: { F1: Buffer.from("latency chart data") } });
+    f.ctx.attachments.summarize = true;
+    await createKbFiles().run(task(), f.ctx);
+    expect(f.docs).toHaveLength(1);
+    const out = JSON.stringify([vi.mocked(f.llm.chat).mock.calls, f.docs]);
+    expect(out).toContain("see [REDACTED]");
+    expect(out).not.toContain(canary);
+  });
+});
+
 describe("kb-ask", () => {
   const hits: OnyxSearchResult[] = [
     { title: "Q3 report.pdf", content: "Churn was 4.2% in Q3.", link: "https://slack.test/files/F1" },

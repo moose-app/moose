@@ -7,7 +7,7 @@ import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
 import { agentChatRequest } from "../src/agent/index.js";
 import { resilientStream } from "../src/runs/stream.js";
 import { scripted, type Reply } from "./fake-stream.js";
-import { endChatSpan, inSpan, MAX_PROMPT_CHARS, recordedPrompt, startChatSpan } from "../src/telemetry/spans.js";
+import { endChatSpan, endRoutineSpan, endRunSpan, endTriageSpan, inSpan, MAX_PROMPT_CHARS, recordedPrompt, startChatSpan, startRoutineSpan, startRunSpan, startTriageSpan, ToolSpans } from "../src/telemetry/spans.js";
 import { PiLlmClient } from "../src/llm/client.js";
 import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
@@ -415,5 +415,33 @@ describe("tracing never fails the traced work", () => {
       return 42;
     });
     await expect(result).resolves.toBe(42);
+  });
+});
+
+describe("span secrets", () => {
+  beforeEach(() => exporter.reset());
+
+  it("keeps a secret out of run, tool, routine and triage spans", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const said = `saw ${canary}`;
+    const usage = { inputTokens: 1, outputTokens: 1 };
+    const run = startRunSpan({ agent: "chat", runId: "r1", sessionId: "s1" });
+    endRunSpan(run, { state: "failed", question: said, answer: said, reason: said, steps: 1, toolCalls: 1, usage, captureContent: true });
+    const tools = new ToolSpans({ captureContent: true });
+    tools.start({ id: "c1", name: "search", args: { q: said } });
+    tools.end({ id: "c1", isError: true, output: said, args: { q: said, limit: 1 } });
+    // Cut off mid-call: the model's own arguments are what is exported.
+    tools.start({ id: "c2", name: "fetch", args: { q: said } });
+    tools.closeAll("aborted");
+    endRoutineSpan(startRoutineSpan({ name: "daily", period: "p1", kind: "agent", dryRun: false, holder: "a" }), { state: "failed", degraded: false, reason: said });
+    const triage = startTriageSpan({ record: "rec", sessionId: "s1", firing: "f", requested: false, channel: "C1", alert: { id: "a1", identity: "exact", name: "Rule", org: "o", status: "firing", priority: 3, baseUrl: "https://o2.example.com" } });
+    endTriageSpan(triage, { outcome: "failed", phases: {}, threads: 1, input: said, answer: said, reason: said, captureContent: true });
+    const spans = await flushed();
+    expect(spans.map((s) => s.name).sort()).toEqual(["execute_tool fetch", "execute_tool search", "invoke_agent chat", "routine daily", "triage"]);
+    for (const s of spans) {
+      const out = JSON.stringify([s.attributes, s.events, s.status]);
+      expect(out, s.name).toContain("[REDACTED]");
+      expect(out, s.name).not.toContain(canary);
+    }
   });
 });

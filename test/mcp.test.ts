@@ -288,6 +288,19 @@ describe("MCP client", () => {
     expect(hub.tools().map((t) => t.name)).toContain("o2__SearchSQL");
   });
 
+  it("keeps a secret in the body of an HTTP error from the model", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const f = await fake();
+    const hub = hubFor([{ name: "o2", url: f.url() }]);
+    await hub.start();
+    f.failNext = 1;
+    f.failStatus = 400;
+    f.failBody = `bad query ${canary}`;
+    const { seen } = await runToolCall(hub, "o2__tool_search", { query: "a" });
+    expect(seen).toContain("HTTP 400: bad query [REDACTED]");
+    expect(seen).not.toContain(canary);
+  });
+
   it("a server that goes away mid-run fails the call with an error the model can act on, then reconnects", async () => {
     const f = await fake();
     const hub = hubFor([{ name: "o2", url: f.url() }]);

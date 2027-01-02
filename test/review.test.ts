@@ -133,6 +133,11 @@ it("posts a diff comment, and keeps one summary comment up to date", async () =>
   await sender.send(reply("s1", { upsert: "sum" }, { text: "one" }));
   await sender.send(reply("s2", { upsert: "sum" }, { text: "two" }));
   expect(notes).toHaveLength(2);
+  // The last pass: what was queued is redacted once more as it is posted.
+  const canary = `glpat-${"c4n4".repeat(6)}`;
+  await sender.send(reply("s3", {}, { text: `token ${canary}` }));
+  expect(notes.at(-1)!.body).toContain("token [REDACTED]");
+  expect(notes.at(-1)!.body).not.toContain(canary);
   expect(positions).toEqual([{ new_line: 2 }]);
   // The suggestion is the code as it is; the prose cannot mention.
   expect(notes[0]!.body).toContain("@decorator\n// x");

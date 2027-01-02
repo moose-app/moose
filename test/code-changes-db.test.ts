@@ -165,6 +165,21 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     expect((await jobSpecs())[1]!.spec.prompt).toContain("Map<string, number>");
   });
 
+  it("stores no secret of a request, its thread or a failed job's log in a runner's prompt", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const m = setup();
+    await m.changes.request(task({ text: `fix the limit ${canary}` }), [{ ts: "1.0", userName: "Alex", text: `the token is ${canary}` }] as never, slack("public"));
+    await run(m);
+    m.api.jobTrace = async () => `failed with ${canary}`;
+    failPipeline(m, 11);
+    await m.changes.checkPipelines();
+    const prompts = (await jobSpecs()).map((j) => j.spec.prompt);
+    expect(prompts[0]).toContain("fix the limit [REDACTED]");
+    expect(prompts[0]).toContain("the token is [REDACTED]");
+    expect(prompts[1]).toContain("failed with [REDACTED]");
+    expect(JSON.stringify(await rows("SELECT * FROM workspace_jobs, code_changes"))).not.toContain(canary);
+  });
+
   it("publishes, fixes a failed pipeline twice, then asks a person", async () => {
     const m = setup();
     await m.changes.request(task(), [], slack("public"));

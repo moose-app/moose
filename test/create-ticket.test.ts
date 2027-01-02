@@ -154,7 +154,7 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
   afterEach(() => jira.close());
 
   /** A Pod. */
-  const pod = (replica = 0, slow = 0, between?: () => Promise<void>) => {
+  const pod = (replica = 0, slow = 0, between?: () => Promise<void>, says?: string) => {
     const db = dbs[replica]!;
     const api = gateJira(new HttpJiraClient(jira.settings), createGate(db, controls, log));
     let service: ActionService;
@@ -170,6 +170,7 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
     const run = type.run as Extract<typeof type.run, { by: "queue" }>;
     const prepare = run.prepare;
     if (between) run.prepare = async (p, id) => prepare(p, id).then(async (commit) => (await between(), commit));
+    if (says) run.prepare = async (p, id) => prepare(p, id).then((commit) => async (tx) => ({ ...(await commit(tx)), detail: says }));
     const post = async (_c: string, _t: string | undefined, card: { blocks: unknown[] }) => (slack(refusals.post), cards.push(JSON.stringify(card.blocks)), `${cards.length}.0`);
     service = new ActionService({
       cfg: actionsSchema.parse({}),
@@ -228,6 +229,23 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
     expect(JSON.stringify(jira.issues[0]!.fields)).not.toContain("hunter2");
     expect(cards.at(-1)).toContain("filed as OPS-1");
     expect(cards.join()).not.toContain("action:cancel");
+  });
+
+  it("keeps a secret in the alert's name, the text and a queue's detail out of the records, cards and Jira", async () => {
+    const canary = `glpat-${"c4n4".repeat(6)}`;
+    const event = { id: "E0", alert: { ...alert, alertName: `Disk ${canary}` } };
+    const one = pod(0, 0, undefined, `waits ${canary}`);
+    expect(await proposeTicket(one.service, proposal({ event, summary: `rule ${canary}`, description: `seen ${canary}` }))).toMatchObject({ ok: true });
+    await one.service.runQueued();
+    const [waiting] = await actions();
+    expect(waiting).toMatchObject({ state: "waiting" });
+    await one.db.transaction((tx) => one.service.settle(tx, waiting!.ticket_id, { outcome: "failed", detail: `refused ${canary}` }));
+    expect(await states()).toEqual(["failed"]);
+    await work();
+    const rows = await sql("SELECT a::text AS row FROM actions a UNION ALL SELECT u::text FROM action_audit u UNION ALL SELECT t::text FROM tickets t UNION ALL SELECT k::text FROM ticket_keys k");
+    const out = JSON.stringify([rows, cards, jira.issues]);
+    expect(out).toContain("[REDACTED]");
+    expect(out).not.toContain(canary);
   });
 
   it("refuses an alert of an unknown platform, a missing check and a long text, and records nothing", async () => {
