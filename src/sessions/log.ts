@@ -505,7 +505,8 @@ export class SessionLog {
       // One that waited and was woken since has another event by now.
       const { rows } = await pgTx(tx).query<Going>(
         `SELECT route, waiting_for IS NOT NULL AS waited, waiting_for IS NOT NULL AND ${STORED} AS "goesOn" FROM runs
-         WHERE (event_id = $1 OR flow_id = $2 AND waiting_for IS NOT NULL AND starts_with(origin, $3)) AND work = 'chat' AND resumable AND state <> 'cancelled' ORDER BY created_at DESC LIMIT 1`,
+         WHERE (event_id = $1 OR flow_id = $2 AND waiting_for IS NOT NULL AND starts_with(origin, $3)) AND work = 'chat'
+           AND (resumable OR waiting_for IS NOT NULL) AND state <> 'cancelled' ORDER BY created_at DESC LIMIT 1`,
         [event.id, flow.getStore() ?? null, `${event.key}:`],
       );
       return rows[0];

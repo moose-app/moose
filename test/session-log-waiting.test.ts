@@ -139,7 +139,11 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
   };
   const texts = async () => (await sql(url, "SELECT text FROM fake_slack ORDER BY seq")).map((r) => r.text as string);
   const buttons = async () => (await sql(url, "SELECT blocks FROM fake_slack WHERE blocks IS NOT NULL ORDER BY seq")).flatMap((r) => ((r.blocks ?? []) as any[]).flatMap((b) => b.elements ?? [])).filter((e) => e.type === "button") as { action_id: string; value: string }[];
-  const idle = () => expect.poll(async () => (await sql(url, "SELECT kind, state, last_error FROM inbox_events WHERE state NOT IN ('done', 'dead')")).length, { timeout: 20_000, interval: 30 }).toBe(0);
+  /** Every event is handled, and every reply posted: that comes after. */
+  const idle = () =>
+    expect
+      .poll(async () => (await sql(url, "SELECT 1 FROM inbox_events WHERE state NOT IN ('done', 'dead') UNION ALL SELECT 1 FROM reply_outbox WHERE state IN ('pending', 'sending')")).length, { timeout: 20_000, interval: 30 })
+      .toBe(0);
   const runs = () => sql(url, "SELECT id, state, epoch, resumes, active_ms::int AS ms, waiting_for AS waiting, extract(epoch FROM ended_at - created_at) * 1000 AS took FROM runs ORDER BY created_at");
   const states = async () => (await runs()).map((r) => r.state);
   const waiting = async (n = 1) => {
@@ -564,6 +568,20 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
     start(() => says("from the beginning"));
     await expect.poll(answers, { timeout: 10_000 }).toEqual(["from the beginning"]);
     await ended("done");
+  });
+
+  it("is still its route's when it started again after a deletion, and can no longer go on from the log", async () => {
+    const a = start(later);
+    await a.mention("Ev1", ASK_TS, "ask");
+    await waiting();
+    await pods.pop()!.stop();
+    // As when somebody's own data came into the thread before it started again, and its Pod was lost then.
+    await sql(url, "UPDATE runs SET resumable = false, prompt = NULL, from_seq = (SELECT max(seq) FROM session_entries)");
+    const b = start(() => says("from the beginning"));
+    await fire();
+    await ended("done");
+    expect(await answers()).toEqual(["from the beginning"]);
+    expect(b.goings).toEqual([{ route: "kb", waited: true, goesOn: false }]);
   });
 
   it("starts again in its own event when a deletion comes as it is to go on", async () => {
