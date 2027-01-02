@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import type { Config } from "../config/index.js";
 import { storable } from "../db/json.js";
 import { redact } from "../integrations/redact.js";
-import type { Json } from "../store/index.js";
 import { ALERT_EVENT_TYPE } from "./event.js";
 import { messageText } from "./slack.js";
 

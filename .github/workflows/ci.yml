@@ -57,6 +57,10 @@ jobs:
       - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ripgrep
 
       - run: npm ci
+      # Type-aware lint (.oxlintrc.json). console/ needs its own packages, for its types.
+      - run: npm ci
+        working-directory: console
+      - run: npm run lint
       - run: npm run typecheck
       - run: npm test
       - run: npm run build

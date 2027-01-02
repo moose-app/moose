@@ -440,7 +440,7 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
   it("neither drops nor doubles when a Pod is lost, before or after it queued", async () => {
     await proposeTicket(pod().service, proposal());
     // Took the action and died.
-    await dbs[0].transaction(async (tx) => void (await (await import("../src/actions/store.js")).PgActions.prototype.claimDue(tx, [CREATE_TICKET], 60_000)));
+    await dbs[0].transaction(async (tx) => { await (await import("../src/actions/store.js")).PgActions.prototype.claimDue(tx, [CREATE_TICKET], 60_000); });
     await work(pod(1));
     expect(jira.writes).toBe(0);
     await sql("UPDATE actions SET due_at = clock_timestamp()");
@@ -741,7 +741,7 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
 
   it("keeps that its conclusion was overturned, for a run that goes on", async () => {
     let overturned = 0;
-    const run = { agent: "a", event: { key: "E1", data: { alert: { url: alert.baseUrl, org: alert.org, name: alert.alertName } } } as never, channel: "C1", threadTs: "9.0", overturned: () => void overturned++ };
+    const run = { agent: "a", event: { key: "E1", data: { alert: { url: alert.baseUrl, org: alert.org, name: alert.alertName } } } as never, channel: "C1", threadTs: "9.0", overturned: () => { overturned++; } };
     const service = { count: () => {}, proposeAction: async () => ({ ok: false, message: "No proposal: overturned.", overturned: true }) };
     agents.a = settings({ mode: "shadow" });
     const tool = ticketRun(() => service as never, { agents, platforms, log: { info: () => {} } }, run).runTools!({ softDeadline: 0 })[0]!;
@@ -761,7 +761,7 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
 
   it("says again that its conclusion was overturned when the run goes on", () => {
     let overturned = 0;
-    const run = { agent: "a", event: { key: "E1", data: {} } as never, channel: "C1", threadTs: "9.0", overturned: () => void overturned++ };
+    const run = { agent: "a", event: { key: "E1", data: {} } as never, channel: "C1", threadTs: "9.0", overturned: () => { overturned++; } };
     const earlier = [{ name: "propose_ticket", args: {}, isError: true, kept: { overturned: true } }];
     ticketRun(() => undefined, { agents, platforms, log: { info: () => {} } }, run).runTools!({ softDeadline: 0, earlier });
     expect(overturned).toBe(1);

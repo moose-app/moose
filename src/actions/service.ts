@@ -234,7 +234,7 @@ export class ActionService {
     return this.counted(restartType, p.route ?? "action", await this.proposeRestart(p));
   }
 
-  private counted(type: ActionType<any>, route: string, made: Proposed): Proposed {
+  private counted(type: ActionType, route: string, made: Proposed): Proposed {
     this.count(type.name, this.modeOf(route, type), !made.ok ? "refused" : made.existing ? "existing" : "proposed");
     return made;
   }

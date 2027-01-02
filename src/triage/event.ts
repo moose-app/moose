@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { O2_ORG_ID } from "../config/index.js";
 import { storable } from "../db/json.js";
-import type { Json } from "../store/index.js";
 
 /** The message metadata event type O2 attaches to every alert post and edit of a `slack_app` destination. */
 export const ALERT_EVENT_TYPE = "o2_alert";

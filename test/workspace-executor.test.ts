@@ -1,7 +1,6 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createServer as createNetServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -1073,8 +1072,8 @@ describe("runExecutor", () => {
     let polls = 0;
     const query = ask("code_read", { repo: "payment-api", path: ".env" });
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = String(input);
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      const url = input instanceof Request ? input.url : String(input);
+      const body = init?.body ? JSON.parse(init.body as string) : undefined;
       seen.push({ url, auth: new Headers(init?.headers).get("authorization") ?? undefined, body });
       if (url.endsWith("/poll")) {
         polls++;

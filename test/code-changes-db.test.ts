@@ -305,7 +305,10 @@ describe.skipIf(!admin)("code changes on PostgreSQL", () => {
     expect(await cancel("U1")).toEqual({ stopped: 1, others: false });
     // Stopped already.
     expect(await cancel("UADMIN", true)).toEqual({ stopped: 0, others: false });
-    if (!jobId) return expect(await rows("SELECT state, asked_by FROM workspace_jobs")).toEqual([{ state: "cancelled", asked_by: "U1" }]);
+    if (!jobId) {
+      expect(await rows("SELECT state, asked_by FROM workspace_jobs")).toEqual([{ state: "cancelled", asked_by: "U1" }]);
+      return;
+    }
     await inFlow({ flowId }, () => m.changes.handler.run({
       events: [{ flowId, payload: { jobId } }],
       signal: new AbortController().signal,
