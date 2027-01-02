@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createTicketType, proposeTicket, ticketKey, ticketSettled, unmet, CREATE_TICKET, type TicketParams, type TicketProposal } from "../src/actions/create-ticket.js";
 import { renderCard } from "../src/actions/card.js";
 import { acceptTicket, ticketRun } from "../src/actions/ticket-tool.js";
+import { KEPT } from "../src/agent/parts.js";
 import type { CommandRun } from "../src/runs/types.js";
 import { checkRoutes, createActions } from "../src/actions/index.js";
 import { ActionService } from "../src/actions/service.js";
@@ -736,6 +737,26 @@ describe.skipIf(!admin)("create_ticket", { timeout: 30_000 }, () => {
     const second = of();
     second.keep!.restore(saved as never);
     for (const r of [first, second]) expect(await r.runTools!({ softDeadline: 0 })[0]!.execute("t1", { summary: "s", description: "d" })).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("did not pass") }] });
+  });
+
+  it("keeps that its conclusion was overturned, for a run that goes on", async () => {
+    let overturned = 0;
+    const run = { agent: "a", event: { key: "E1", data: { alert: { url: alert.baseUrl, org: alert.org, name: alert.alertName } } } as never, channel: "C1", threadTs: "9.0", overturned: () => void overturned++ };
+    const service = { count: () => {}, proposeAction: async () => ({ ok: false, message: "No proposal: overturned.", overturned: true }) };
+    agents.a = settings({ mode: "shadow" });
+    const tool = ticketRun(() => service as never, { agents, platforms, log: { info: () => {} } }, run).runTools!({ softDeadline: 0 })[0]!;
+    expect((await tool.execute("t1", { summary: "s", description: "d" })).details).toEqual({ [KEPT]: { overturned: true } });
+    expect(overturned).toBe(1);
+  });
+
+  it("proposes again once a stop has voided the card of the same event, resumed or not", async () => {
+    agents.a = settings({ mode: "ask", approvers: ["U0ALICE"] });
+    const event = { id: "E-again", alert };
+    expect(await proposeTicket(pod().service, proposal({ event }))).toMatchObject({ ok: true, existing: false });
+    const id = await dbs[0].transaction((tx) => controls.stop(tx, { level: "writes", scope: {}, actor: "U1", reason: "r" }));
+    await dbs[0].transaction((tx) => controls.resume(tx, { stopId: id, actor: "U1", reason: "r" }));
+    expect(await proposeTicket(pod().service, proposal({ event, summary: "Said differently" }))).toMatchObject({ ok: true, existing: false });
+    expect(await states()).toEqual(["void", "pending"]);
   });
 
   it("says again that its conclusion was overturned when the run goes on", () => {

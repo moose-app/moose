@@ -348,7 +348,17 @@ export class ActionService {
     const at = team && { key: sessionKey.slack(team, channel, threadTs!), visibility: await log!.places.source(slackPlace(team, channel)) };
     const asked = cause.getStore();
     const keys = [...(asked?.keys ?? []), ...(at ? [at.key] : [])];
+    let voided: string | undefined;
     const made = await this.o.db.transaction(async (tx) => {
+      // A stop set since a card was posted has voided it, though no click or claim has recorded that yet.
+      const dropIfStopped = async (a: Action): Promise<boolean> => {
+        const target = mode === "ask" ? this.writeTarget(a) : undefined;
+        const since = target && (await this.o.controls.check(tx, target, a.createdAt));
+        if (a.state === "executing" || a.state === "waiting" || !since || since.allowed || since.by !== "stop") return false;
+        await this.end(tx, await this.steps(tx, [a.id]), a, "void", "voided", requester, since.reason);
+        voided = a.id;
+        return true;
+      };
       // First: it holds the sessions of what is handled and of the thread, for all that follows.
       if (!asked) await log?.hold(tx, keys);
       const why = asked && (await log?.withdrawn(tx, { ...asked, keys }));
@@ -357,7 +367,7 @@ export class ActionService {
       const made = runCall ? await this.store.byRunCall(tx, runCall) : undefined;
       if (made) return { action: made, existing: true };
       const same = once && (await this.store.proposed(tx, type, fields.route, once));
-      if (same) return { action: same, existing: true, answered: same.state !== "pending" };
+      if (same && !(same.state === "pending" && (await dropIfStopped(same)))) return { action: same, existing: true, answered: same.state !== "pending" };
       const gone = await accept?.(tx);
       if (gone) return { refused: gone, overturned: true as const };
       // A stop holds what nobody approves; \`shadow\` writes nothing.
@@ -372,24 +382,17 @@ export class ActionService {
       const prior = runCall ? await this.store.byRunCall(tx, runCall) : undefined;
       if (prior) return { action: prior, existing: true };
       const open = await this.store.open(tx, fields);
-      let voided: string | undefined;
-      if (open) {
-        // A stop since then has voided it, though no click or claim has recorded that yet. What runs is past that.
-        const target = mode === "ask" ? this.writeTarget(open) : undefined;
-        const since = target && (await this.o.controls.check(tx, target, open.createdAt));
-        if (open.state === "executing" || open.state === "waiting" || !since || since.allowed || since.by !== "stop") return { action: open, existing: true };
-        await this.end(tx, await this.steps(tx, [open.id]), open, "void", "voided", requester, since.reason);
-        voided = open.id;
-      }
+      if (open && !(await dropIfStopped(open))) return { action: open, existing: true };
       const action = await this.store.insert(tx, fields, this.o.cfg.ttlMinutes, mode === "ask" ? "pending" : mode === "auto" ? "approved" : "shadow");
       await this.store.audit(tx, action, "proposed", requester, fields.reason);
       if (at) await log!.proposed(tx, { type, cluster, namespace, name, id: action.id, event: "proposed", actor: requester, at: asked ? new Date(asked.at) : action.createdAt }, at);
       if (type === RESTART && this.o.cfg.verify.enabled) await this.store.followUp(tx, action.id, (alert ?? null) as Json | null);
-      return { action, existing: false, voided };
+      return { action, existing: false };
     });
+    // Before any refusal: what was voided stays voided.
+    if (voided) await this.show(voided);
     if ("refused" in made) return { ok: false, message: `No proposal: ${made.refused}.`, ...("overturned" in made && { overturned: true as const }) };
     this.o.log.info({ actionId: made.action.id, type, route: made.action.route, requester, ...(cluster && { cluster, namespace, name }) }, "action proposed");
-    if (made.voided) await this.show(made.voided);
     // \`shadow\` says nothing; the queue's worker posts the card of an \`auto\` action.
     // Nor is a card posted for an earlier proposal that is past asking.
     if (mode !== "ask" || ("answered" in made && made.answered)) return { ok: true, action: made.action, existing: made.existing };

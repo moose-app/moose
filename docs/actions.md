@@ -51,7 +51,8 @@ config:
 ## Other action types
 
 The module takes any registered type (`src/actions/types.ts`: parameters, card, approvers, and who runs it: the bot, or
-nobody when only the answer matters). The release registers none beside the restart. For such a type:
+nobody when only the answer matters). Beside the restart the release registers `create_ticket`, for agents only
+([Creating a ticket](#creating-a-ticket)). For a type a route may list:
 
 - An agent route lists it under `actions` with its approvers; it must set `allowedChannels`, not be `ephemeral`, and no
   other route of those channels may list the same type. Startup refuses anything else, an unknown type, and a type
