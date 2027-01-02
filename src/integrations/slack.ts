@@ -354,7 +354,8 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
 
     async download(file, maxBytes) {
       if (!dl) throw new SlackFileError("file download is not configured");
-      if (file.size !== undefined && file.size > maxBytes) throw new SlackFileError("the file is too large");
+      const tooLarge = () => new SlackFileError(`the file is too large (the limit is ${+(maxBytes / 1048576).toFixed(2)} MB)`);
+      if (file.size !== undefined && file.size > maxBytes) throw tooLarge();
       let url: URL;
       try {
         url = new URL(file.downloadUrl ?? "");
@@ -380,12 +381,12 @@ export function createSlackReader(api: SlackWebApi, dl?: SlackDownloadSettings):
         throw new SlackFileError("Slack refused the download (is the files:read scope granted?)");
       }
       const declared = Number(res.headers.get("content-length"));
-      if (declared > maxBytes) throw new SlackFileError("the file is too large");
+      if (declared > maxBytes) throw tooLarge();
       const chunks: Uint8Array[] = [];
       let got = 0;
       for await (const chunk of res.body ?? []) {
         got += chunk.length;
-        if (got > maxBytes) throw new SlackFileError("the file is too large");
+        if (got > maxBytes) throw tooLarge();
         chunks.push(chunk);
       }
       return Buffer.concat(chunks);

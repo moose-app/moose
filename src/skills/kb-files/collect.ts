@@ -1,5 +1,5 @@
 import { describeFile, renderFileSummary, type FileSummary } from "./describe.js";
-import { detectKind, extract, UnsupportedFileError } from "../../integrations/extract.js";
+import { detectKind, extract, UnsupportedFileError, MAX_HTML_BYTES } from "../../integrations/extract.js";
 import type { OnyxDocument } from "../../integrations/onyx.js";
 import { redact } from "../../integrations/redact.js";
 import { SlackFileError, type SlackFile, type SlackMessage } from "../../integrations/slack.js";
@@ -78,8 +78,8 @@ export async function collectFiles(files: SharedFile[], ctx: SkillContext, src: 
 
   for (const [i, { file, sharedBy, ts, note: rawNote }] of batch.entries()) {
     try {
-      detectKind(file.name, file.mimetype); // refuse images/video/legacy formats before downloading them
-      const bytes = await ctx.slack.download(file, maxFileBytes);
+      const kind = detectKind(file.name, file.mimetype); // refuse images/video/legacy formats before downloading them
+      const bytes = await ctx.slack.download(file, kind === "html" ? Math.min(maxFileBytes, MAX_HTML_BYTES) : maxFileBytes);
       const ex = await extract(bytes, file.name, file.mimetype, { maxChars: maxTextChars });
 
       let redactions = 0;

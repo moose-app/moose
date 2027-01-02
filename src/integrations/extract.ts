@@ -63,6 +63,8 @@ export function detectKind(name: string, mimetype?: string): FileKind {
 }
 
 const SECTION_CHARS = 6000;
+// HTML takes far more memory to read than its size: `attachments.maxFileMb` is capped at this for it.
+export const MAX_HTML_BYTES = 10 * 1024 * 1024;
 // OOXML files are zip archives; refuse ones that would inflate absurdly before a parser touches them.
 const MAX_UNZIPPED_BYTES = 250 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 5000;

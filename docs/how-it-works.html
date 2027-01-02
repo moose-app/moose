@@ -448,7 +448,7 @@ html { scroll-padding-top: 64px; }
       <p>Three code skills: save a thread, save its attached files, answer from what was saved. Code drives each one, and the LLM only writes text. Follow them in the <a href="#overview" data-flow="collect">📝 Save a thread</a> and <a href="#overview" data-flow="ask">❓ Ask the KB</a> flows.</p>
       <ul>
         <li><b>On by default</b> once <code>onyx</code> and the LLM are set (<code>ONYX_API_KEY</code>; kb-ask needs the key's search permission). <code>skills.disabled</code> or env <code>MOOSE_DISABLED_SKILLS</code> leaves any of the three out.</li>
-        <li><b>Files:</b> <code>attachments</code> sets the size and count limits; <code>attachments.enabled: false</code> turns kb-files off and kb-collect ignores files.</li>
+        <li><b>Files:</b> <code>attachments</code> sets the size and count limits (HTML files: at most 10 MB); <code>attachments.enabled: false</code> turns kb-files off and kb-collect ignores files.</li>
         <li><b>Private channels</b> are recorded only with <code>slack.allowPrivateChannels</code>; DMs never.</li>
         <li><b>Model:</b> the <code>summary</code> chain in <code>llm.chains</code>, budgets in <code>llm.outputTokens</code> (<code>summary</code>, <code>fileSummary</code>, <code>answer</code>).</li>
         <li><b>Triggers:</b> a built-in route takes extra regex triggers, nothing else.</li>

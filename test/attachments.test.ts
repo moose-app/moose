@@ -383,6 +383,7 @@ describe("slack file download", () => {
     await expect(reader(new Response("x")).r.download({ ...file, size: 5000 }, 1000)).rejects.toThrow(/too large/);
     const { r } = reader(new Response("x".repeat(2000)));
     await expect(r.download({ ...file, size: undefined }, 1000)).rejects.toThrow(/too large/);
+    await expect(r.download({ ...file, size: 3 << 20 }, 2 << 20)).rejects.toThrow("the file is too large (the limit is 2 MB)");
   });
 
   it("recognises Slack's login page (missing files:read) and redirects as a refusal", async () => {
@@ -531,6 +532,28 @@ describe("kb-files", () => {
     await createKbFiles().run(task({ thread: undefined, reply: { kind: "slack", channel: "C1", threadTs: "102" } }), f.ctx);
     expect(f.slack.thread).toHaveBeenCalledWith("C1", "102");
     expect(f.docs).toHaveLength(1);
+  });
+
+  it("downloads HTML under a lower limit than other files", async () => {
+    const files = [att("F1", "a.html"), att("F2", "b", { mimetype: "text/html" }), att("F3", "c.pdf"), att("F4", "d.txt")];
+    const limits = async (maxFileMb: number) => {
+      const f = fakes({ messages: [msg("100", files)] });
+      Object.assign(f.ctx.attachments, { maxFiles: files.length, maxFileBytes: maxFileMb << 20 });
+      await createKbFiles().run(task(), f.ctx);
+      return vi.mocked(f.slack.download).mock.calls.map(([, max]) => max / (1 << 20));
+    };
+    expect(await limits(25)).toEqual([10, 10, 25, 25]);
+    expect(await limits(5)).toEqual([5, 5, 5, 5]);
+  });
+
+  it("refuses an HTML file over 10 MB and says the limit", async () => {
+    const f = fakes({ messages: [msg("100", [att("F1", "big.html", { size: (10 << 20) + 1 })])] });
+    f.ctx.attachments.maxFileBytes = 25 << 20;
+    const web = { conversations: {}, users: {}, chat: {} } as unknown as SlackWebApi;
+    f.ctx.slack.download = createSlackReader(web, { token: "t", fetchImpl: vi.fn() }).download;
+    await createKbFiles().run(task(), f.ctx);
+    expect(f.docs).toHaveLength(0);
+    expect(JSON.stringify(f.sent)).toContain("big.html: skipped, the file is too large (the limit is 10 MB)");
   });
 
   it("reports skipped files with reasons and does not abort the rest", async () => {
