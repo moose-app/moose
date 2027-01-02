@@ -123,10 +123,12 @@ const NEXT_ANCHOR = String.raw`(?:\\{1,4}[nrt]){1,2}${ANCHOR}`;
 const ASSIGNED = String.raw`[^\s"'\x60,;]`;
 /** 6 or more characters, or any that such a line break cuts off. An anchor itself is no value. */
 const assignedValue = (c: string) => String.raw`(?!${ANCHOR}|${NEXT_ANCHOR})(?:${c}+?(?=${NEXT_ANCHOR})|${atLeast(c, 6)})`;
+/** `<your-api-key>`: a name to fill in, as {@link REFERENCE} also reads it. */
+const PLACEHOLDER = String.raw`<[A-Za-z_][\w.-]{0,80}>(?![^\s"'\x60,;|&<>)\]}\\])`;
 const assignment = (v: string) =>
   new RegExp(
     // A backtick opens inline code; with a `${…}` before it closes, it opens a template literal, which is code.
-    String.raw`(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*(?:["']|\x60(?![^\x60\r\n]*\$\{[^{}\x60\r\n]*\}))?)${v})?`,
+    String.raw`(?<![A-Za-z0-9])((?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential)s?[a-z_-]*)(?:(["']?\s*[:=]\s*(?:["']|\x60(?![^\x60\r\n]*\$\{[^{}\x60\r\n]*\}))?)(?!${PLACEHOLDER})${v})?`,
     "gi",
   );
 // Slack writes a typed `&`, `<` or `>` as an entity. `knownOnly` reads each as one character, so that its `;` ends no

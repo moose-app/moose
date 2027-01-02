@@ -63,8 +63,19 @@ describe("a model's answer", () => {
     expect(answerBlocks(name)).toEqual([{ type: "section", text: { type: "mrkdwn", text: name } }]);
   });
 
+  it("keeps a placeholder to fill in", async () => {
+    const answer = "export API_KEY=<your-api-key> --password=<password>";
+    const shown = answer.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    for (const m of await posted(toMrkdwn(answer), answerBlocks(answer))) {
+      expect(m.text).toBe(shown);
+      expect(m.blocks).toEqual([{ type: "section", text: { type: "mrkdwn", text: shown } }]);
+    }
+    for (const secret of ["password=<hunter2>hunter2", "password=<hunter2hunter2"]) expect(toMrkdwn(secret)).toBe("password=[REDACTED]");
+  });
+
   it("keeps its links", async () => {
-    const answer = "see [logs](https://example.com/logs?a=1&b=2)";
+    // Long and mixed, as an encoded query is: only a link may carry it.
+    const answer = "see [logs](https://example.com/logs?a=1&b=q8Zr2LmX9vTn4KbW7yHc1JdF6sGp3aQe0RuY5iOx)";
     const text = answer.replace("&", "&amp;");
     for (const m of await posted(toMrkdwn(answer), answerBlocks(answer))) {
       expect(m.text).toBe(text);
