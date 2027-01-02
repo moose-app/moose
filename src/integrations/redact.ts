@@ -372,10 +372,14 @@ export function redactJson(v: Json, name?: string): Json {
  * document ids). The patterns of known secrets apply to them all the same. `names` is for a rule's name or expression:
  * a long token without digits that reads as words, such as `NodePoolCRUDLatencyBudgetFastBurn`, stays. `knownOnly`
  * removes secrets of a known shape alone, for text that code parses; a model gets it redacted again, without.
+ * `keepLines` leaves as many lines as there were, for a file whose lines are numbered: a secret of several lines is
+ * followed by the line breaks it had.
  */
-export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; knownOnly?: boolean; onMatch?: (pattern: string) => void } = {}): RedactResult {
+export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; knownOnly?: boolean; keepLines?: boolean; onMatch?: (pattern: string) => void } = {}): RedactResult {
   let count = 0;
   let text = input;
+  const breaks = (s: string) => s.split("\n").length;
+  const kept = (was: string, now: string) => (o.keepLines ? now + "\n".repeat(Math.max(0, breaks(was) - breaks(now))) : now);
   const found = (name: string) => {
     count++;
     o.onMatch?.(name);
@@ -385,11 +389,12 @@ export function redact(input: string, o: { keepUrls?: boolean; names?: boolean; 
     if (known) text = readEntities(text);
     text = text.replace(known ?? p.re, (...args) => {
       if ((p.needs !== undefined && args[p.needs] === undefined) || p.keep?.(String(args[2]))) return String(args[0]);
-      if (p.inside) return String(args[1]) + p.inside(String(args[1]), String(args[2]), (_, prefix) => (found(p.name), prefix + MARK));
+      const was = String(args[0]);
+      if (p.inside) return kept(was, String(args[1]) + p.inside(String(args[1]), String(args[2]), (_, prefix) => (found(p.name), prefix + MARK)));
       found(p.name);
-      if (!p.replace) return MARK;
+      if (!p.replace) return kept(was, MARK);
       // expand $1/$2 manually so the replacement can keep captured prefixes
-      return p.replace.replace(/\$(\d)/g, (_, i) => String(args[Number(i)] ?? ""));
+      return kept(was, p.replace.replace(/\$(\d)/g, (_, i) => String(args[Number(i)] ?? "")));
     });
     if (known) text = writeEntities(text);
   }

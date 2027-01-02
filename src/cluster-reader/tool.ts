@@ -8,13 +8,13 @@ import { createClusterQueue } from "../entries/cluster-queue.js";
 import type { Route } from "../entries/http.js";
 import type { RunInput } from "../runs/types.js";
 import { type ClusterQuery, type ClusterResult, fitData, issuesText, MAX_ITEMS, MAX_LOG_LINES, QUERIES, QUERY_TIMEOUT_MS, querySchema, WORKLOAD_KINDS } from "./schema.js";
-import { type ClusterStore, ClusterStoreUnavailable, MemoryClusterStore, RedisClusterStore, UP_MS } from "./store.js";
+import { askStore } from "../query-store.js";
+import { type ClusterStore, MemoryClusterStore, RedisClusterStore } from "./store.js";
 
 // `k8s_read`: the agent tool over the clusters' read-only components (docs/design/020-cluster-reader.md §5). It
 // submits a query of the fixed set and waits for its result; "no data" is an explicit answer, never an empty one.
 
 export const K8S_TOOL = "k8s_read";
-const POLL_MS = 250;
 
 /** What the tool reports next to its text (RESULT_DATA), for code that must know a cluster went unread (triage). */
 export interface ClusterReadData {
@@ -95,29 +95,8 @@ type Outcome = ClusterResult | { ok: false; code: "unavailable"; message: string
 /** Submits a query and waits for its result, at most `timeoutMs`. */
 function asker(o: { store: ClusterStore; timeoutMs: number }) {
   async function ask(cluster: string, query: ClusterQuery, signal?: AbortSignal): Promise<Outcome> {
-    const none = (message: string): Outcome => ({ ok: false, code: "unavailable", message });
-    const until = Date.now() + o.timeoutMs;
-    let id: string | undefined;
-    try {
-      if (!(await o.store.up(cluster))) return none(`its read-only component is offline (no contact in the last ${UP_MS / 1000} s)`);
-      id = await o.store.submit(cluster, query, o.timeoutMs);
-      if (!id) return none("too many queries are waiting for its read-only component");
-    } catch (err) {
-      if (err instanceof ClusterStoreUnavailable) return none(err.message);
-      throw err;
-    }
-    try {
-      while (Date.now() < until && !signal?.aborted) {
-        await new Promise((r) => setTimeout(r, Math.min(POLL_MS, Math.max(1, until - Date.now()))));
-        // A failed look is not an answer: the next one may be, until the time is up.
-        const result = await o.store.result(cluster, id).catch(() => undefined);
-        if (result) return result;
-      }
-      return none(signal?.aborted ? "the run was stopped" : `its read-only component did not answer within ${o.timeoutMs / 1000} s`);
-    } finally {
-      // Best effort: it expires by itself.
-      void o.store.forget(cluster, id).catch(() => {});
-    }
+    const asked = await askStore(o.store, cluster, query, { timeoutMs: o.timeoutMs, who: "its read-only component", ...(signal && { signal }) });
+    return asked.ok ? asked.result : { ok: false, code: "unavailable", message: asked.message };
   }
   return ask;
 }

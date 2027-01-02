@@ -11,13 +11,15 @@ import { migrate } from "../src/db/migrate.js";
 import { inboxRun, Interrupted, type InboxRun } from "../src/inbox/context.js";
 import type { RunHandle, SubmitOptions, SubmitResult } from "../src/runs/manager.js";
 import { submitOutputTool } from "../src/runs/output.js";
+import type { Investigator } from "../src/investigate/access.js";
 import type { RunInput, RunObserver, RunResult } from "../src/runs/types.js";
 import { attach } from "../src/sessions/attach.js";
-import { cause, type Cause } from "../src/sessions/cause.js";
+import { cause, inFlow, type Cause } from "../src/sessions/cause.js";
 import { SessionLog, type RunsMode } from "../src/sessions/log.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import { Places } from "../src/sessions/places.js";
 import type { AlertEvent } from "../src/triage/event.js";
+import { firingKey } from "../src/triage/event.js";
 import { related } from "../src/triage/group.js";
 import { primaryClaim, PgIncidents, type Incidents } from "../src/triage/incidents.js";
 import type { TriageOutput } from "../src/triage/output.js";
@@ -238,11 +240,11 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
   });
   beforeEach(() => sql(url(), "DELETE FROM alert_incidents"));
 
-  function service(runs = fakeRuns(), cfg = config(), o: { state?: MemoryTriageState; incidents?: Incidents; store?: MemoryArtifactStore; sessionLog?: SessionLog } = {}) {
+  function service(runs = fakeRuns(), cfg = config(), o: { state?: MemoryTriageState; incidents?: Incidents; store?: MemoryArtifactStore; sessionLog?: SessionLog; code?: Investigator } = {}) {
     const slack = fakeSlack();
     const state = o.state ?? new MemoryTriageState();
     const incidents = o.incidents ?? new PgIncidents(db, new PgSessions());
-    const t = new TriageService({ cfg, runs, slack: slack.slack, state, incidents, ...(o.store && { store: o.store }), sessionLog: o.sessionLog, log: pino({ level: "silent" }) });
+    const t = new TriageService({ cfg, runs, slack: slack.slack, state, incidents, ...(o.store && { store: o.store }), ...(o.code && { code: o.code }), sessionLog: o.sessionLog, log: pino({ level: "silent" }) });
     const fire = async (e: AlertEvent) => {
       await t.onAlert(e);
       expect(await t.drain(5000)).toBe(true);
@@ -254,6 +256,60 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
     return { t, runs, ...slack, fire, command, state, incidents };
   }
   const incidents = async () => (await sql(url(), "SELECT count(*)::int AS n FROM alert_incidents")).rows[0].n as number;
+
+  it("keeps the mark of a conclusion that read code when it is brought up to date, and gives its reasoning in full only where the code may be read", async () => {
+    for (const may of [true, false]) {
+      await sql(url(), "DELETE FROM alert_incidents");
+      const runs = fakeRuns();
+      const submit = runs.submit.bind(runs);
+      // The full run reads code; the one that brings the conclusion up to date does not.
+      runs.submit = (input, observer) => {
+        const r = submit(input, observer);
+        if (r.ok && input.phase === "full") {
+          if (runs.inputs.length === 2) {
+            input.annotateTool?.({ id: "c", name: "code_read", args: {}, isError: false });
+            observer?.toolEnd?.({ id: "c", name: "code_read", isError: false, output: "x", data: { repos: ["payment-api"], label: "a.go:1 @ 1", url: "https://gitlab.example.com/a" } });
+          }
+          const result = r.run.result;
+          (r.run as { result: Promise<RunResult> }).result = result.then((x) => ({ ...x, output: { ...out, detail: "in full", summary: "[E2]", cause: "[E2]", evidence: [{ id: "E2", label: "l" }] } }));
+        }
+        return r;
+      };
+      const code: Investigator = { readable: () => may, open: async () => ({ tools: () => [], notes: ["NOTE ON CODE"], offline: false }) };
+      const s = service(runs, config(), { code });
+      const [a, b] = [event("NodeDown", { host: "h1" }), event("DiskFull", { host: "h1" }, 30)];
+      await s.fire(a);
+      await s.fire(b);
+      const update = runs.inputs[2]!;
+      expect(update.confidential).toBe(true);
+      expect(update.notes).toContain("NOTE ON CODE");
+      expect(ctx(update).previous_conclusion).toMatchObject({ verdict: "real", evidence: may ? [{ id: "E2", label: "a.go:1 @ 1" }] : [] });
+      expect(JSON.stringify(ctx(update).previous_conclusion).includes("in full")).toBe(may);
+      // It cites code alone, hidden from the update or not.
+      expect((await s.state.memory(firingKey(a)))!.answer!.confidence).toBe("low");
+      const memory = (await s.state.memory(firingKey(a)))!;
+      expect(memory.code).toEqual(["payment-api"]);
+      // Kept for a follow-up that may read it, under its number.
+      expect(memory.evidence.map((x) => [x.id, x.tool])).toContainEqual(["E2", "code_read"]);
+      expect(new Set(memory.evidence.map((x) => x.id)).size).toBe(memory.evidence.length);
+      // The list of the incident's alerts is in the reply for other channels too.
+      const { code: elsewhere, rendered } = (await s.state.snapshot(firingKey(a)))!;
+      expect(JSON.stringify(rendered)).toContain("DiskFull");
+      if (may) expect(JSON.stringify(elsewhere!.rendered)).toContain("DiskFull");
+      expect(JSON.stringify(rendered)).not.toContain("Source code not read");
+    }
+  });
+
+  it("asks for source code with the channels of every thread of every alert in the incident", async () => {
+    const asked: string[][] = [];
+    const code: Investigator = { readable: () => true, open: async (q) => (asked.push([...q.channels].sort()), undefined) };
+    const s = service(fakeRuns(), config(), { code });
+    const [a, b] = [event("NodeDown", { host: "h1" }), event("DiskFull", { host: "h1" }, 30)];
+    await s.fire(a);
+    await s.state.join(firingKey(b), { channel: "C2", ts: "1796549999.000001" });
+    await s.fire(b);
+    expect(asked).toEqual([["C1"], ["C1", "C2"]]);
+  });
 
   it("answers a later alert of an incident in the first one's reply, and announces an urgent one there", async () => {
     const s = service();
@@ -354,6 +410,28 @@ llm:
     await s.fire(again);
     expect(s.thread(again)[0]).toContain("B2>");
     expect(await s.t.onSplit(id!, "U1", { channel: "C1" })).toContain("isn't grouped");
+  });
+
+  it("answers a split without the secret in the alert's name", async () => {
+    const s = service();
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    const [a, b] = [event("A9", { host: "h9" }), event("B9", { host: "h9" }, 30, { alertName: `NodePoolCRUDLatencyBudgetFastBurn ${token}` })];
+    await s.fire(a);
+    await s.fire(b);
+    const [id] = buttons(s.thread(b)[0]!);
+    expect(await s.t.onSplit(id!, "U1", { channel: "C1" })).toContain("Split out NodePoolCRUDLatencyBudgetFastBurn [REDACTED]");
+    expect(await s.t.drain(5000)).toBe(true);
+  });
+
+  it("reports a merge without the secret in the alert's name", async () => {
+    const s = service();
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    const [a, b] = [event("A8", { host: "h8" }, 0, { alertName: `NodePoolCRUDLatencyBudgetFastBurn ${token}` }), event("B8", { host: "h7" }, 30)];
+    await s.fire(a);
+    await s.fire(b);
+    await s.command(b, { op: "merge", channel: "C1", threadTs: a.ts });
+    expect(s.notices.at(-1)).toContain("Merged into the incident of NodePoolCRUDLatencyBudgetFastBurn [REDACTED]");
+    expect(await s.t.drain(5000)).toBe(true);
   });
 
   it("merges two incidents and splits them by command", async () => {
@@ -603,6 +681,38 @@ llm:
       const { rows } = await sql(url(), `SELECT DISTINCT asked_at, keys FROM runs WHERE '${key(b)}' = ANY(keys)`);
       expect(rows).toEqual([{ asked_at: expect.any(Date), keys: [`slack:T1:C1:${b.ts}`, key(b)] }]);
       expect(rows[0].asked_at.getTime()).toBeGreaterThan(Number(b.ts) * 1000 + 60_000);
+    });
+
+    it("triages an alert on its own that joined before its incident's flow was stopped", async () => {
+      const s = logged(fakeRuns(), "off", config("{ enabled: true }", "{ quietSec: 0.4 }"));
+      const [a, b] = [event("A42", { host: "h42" }), event("B42", { host: "h42" }, 30)];
+      const flowId = randomUUID();
+      await inFlow({ flowId }, () => s.arrive(a));
+      await s.drain();
+      const before = s.runs.inputs.length;
+      await inFlow({ flowId: randomUUID() }, () => s.arrive(b));
+      await expect.poll(() => s.thread(b)[0]).toContain("Grouped with");
+      // While the update waits for more alerts.
+      await sql(url(), `INSERT INTO run_stops (flow_id, event, session_id, stopped_by) VALUES ('${flowId}', 'e', gen_random_uuid(), 'slack:U1')`);
+      await s.drain();
+      expect(s.runs.inputs.slice(before).map((i) => [ctx(i).alert.name, i.phase])).toEqual([["B42", "first_look"], ["B42", "full"]]);
+      expect(s.thread(b)[0]).toContain("triage.rate.up");
+    });
+
+    it("lets no alert join an incident whose flow a person stopped: it is triaged on its own", async () => {
+      const s = logged();
+      const [a, b] = [event("A41", { host: "h41" }), event("B41", { host: "h41" }, 30)];
+      const flowId = randomUUID();
+      await inFlow({ flowId }, () => s.arrive(a));
+      await s.drain();
+      await sql(url(), `INSERT INTO run_stops (flow_id, event, session_id, stopped_by) VALUES ('${flowId}', 'e', gen_random_uuid(), 'slack:U1')`);
+      const before = s.runs.inputs.length;
+      await inFlow({ flowId: randomUUID() }, () => s.arrive(b));
+      await s.drain();
+      expect(s.thread(b)[0]).toContain("triage.rate.up");
+      expect(s.runs.inputs.slice(before).map((i) => [ctx(i).alert.name, i.phase])).toEqual([["B41", "first_look"], ["B41", "full"]]);
+      await s.command(b, { op: "merge", channel: "C1", threadTs: a.ts });
+      expect(s.notices.at(-1)).toContain("triage was cancelled");
     });
 
     /** Runs that store a first message, as real ones do. `ends` may hold a run, or end it as its Pod stops. */

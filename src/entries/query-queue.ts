@@ -21,7 +21,7 @@ export interface QueryQueueOptions<Q, R> {
   /** e.g. /clusters/v1 */
   prefix: string;
   /** What the keys name, in messages and logs. */
-  who: "cluster" | "connector";
+  who: "cluster" | "connector" | "executor";
   /** Each component's keys: the current one and, during a rotation, the next. */
   keys: Readonly<Record<string, readonly string[]>>;
   store: QueryStore<Q, R>;
@@ -34,6 +34,8 @@ export interface QueryQueueOptions<Q, R> {
   tooLate?: R;
   /** The result to store; throws HttpError for one that is not. */
   parseResult: (body: unknown) => R;
+  /** Refuses a poll body that this Moose cannot serve (409 incompatible), before the component is counted as seen or a query is taken. */
+  checkPoll?: (body: unknown) => string | undefined;
   /** Other POSTs under the prefix, by path: what each answers. */
   posts?: Readonly<Record<string, (name: string, req: IncomingMessage) => Promise<unknown>>>;
   /** The component polled this Pod. */
@@ -56,6 +58,8 @@ export function createQueryQueue<Q, R>(o: QueryQueueOptions<Q, R>): { route: Rou
   }
 
   const poll = async (cluster: string, body: unknown, closed: () => boolean): Promise<unknown> => {
+    const why = o.checkPoll?.(body);
+    if (why !== undefined) throw new HttpError(409, "incompatible", why);
     const slots = (body as { slots?: unknown } | null)?.slots;
     if (typeof slots !== "number" || !Number.isInteger(slots) || slots < 1 || slots > o.maxSlots) throw new HttpError(400, "bad_request", `slots must be an integer from 1 to ${o.maxSlots}`);
     const active = polls.get(cluster) ?? 0;

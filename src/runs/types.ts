@@ -141,6 +141,13 @@ export interface RunInput {
    * before the run goes on, or when it has ended already.
    */
   keep?: { save(callId: string): Json | undefined; restore(saved: readonly Json[]): void };
+  /** Told of each command of a skill pack that ran, as code saw it, before the call's result is kept. */
+  commandRan?: (callId: string, command: CommandRun) => void;
+  /**
+   * What the run is given holds results of a confidential tool (agent/parts.ts) already: it is refused the tools that
+   * can carry text out from its start. Set by the entry's code.
+   */
+  confidential?: boolean;
   /** MCP servers this run may use and with which credential; default: every server, as the service account. */
   mcp?: RunMcpAccess;
   /**
@@ -163,6 +170,18 @@ export interface RunInput {
   budget?: RunLimits;
   /** The routine and period a job run belongs to, for its trace span. */
   routine?: { name: string; period: string };
+}
+
+/** A command of a skill pack that ran in a run, as code saw it. */
+export interface CommandRun {
+  pack: string;
+  /** Of the pack's files just after it ran; empty when they could not be read. */
+  digest: string;
+  argv: readonly string[];
+  /** -1: it did not run to its end. */
+  exitCode: number;
+  /** The last line alone; empty when the output was cut. */
+  stdout: string;
 }
 
 export interface RunLimits {

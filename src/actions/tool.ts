@@ -1,7 +1,7 @@
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { KEPT, repeatable, type RunPart } from "../agent/parts.js";
 import type { Json } from "../store/index.js";
-import type { Evidence } from "../triage/ledger.js";
+import { type Evidence, isObserved } from "../triage/ledger.js";
 import type { ActionService } from "./service.js";
 import type { AlertRef } from "./verify.js";
 
@@ -22,6 +22,8 @@ export interface ProposalRun {
   /** The `cluster` labels of the alert's groups. */
   clusters: readonly string[];
   ledger: { get(id: string): Evidence | undefined };
+  /** What of a reason may be shown. */
+  clean?: (text: string) => string;
   /** The alert under triage, checked after a restart; absent when the thread has none. */
   alert?: AlertRef | undefined;
 }
@@ -59,10 +61,10 @@ export function proposeTool(service: ActionService, run: ProposalRun, part?: Pic
         return e ? [{ id: e.id, label: `${e.server} ${e.tool}${query ? `: ${query}` : ""}`, ...(query && { query }) }] : [];
       });
       if (!evidence.length) return reply("Cite the id of a result you got in this run.", true);
-      // A peer agent's answer is a claim: it cannot carry a proposal alone.
-      if (evidence.every((e) => run.ledger.get(e.id)!.trust === "agent")) return reply("Cite at least one result you observed yourself, not only a peer agent's answer.", true);
+      // A peer agent's answer is a claim, and code says what could happen: neither can carry a proposal alone.
+      if (!evidence.some((e) => isObserved(run.ledger.get(e.id)!))) return reply("Cite at least one result you observed yourself, not only another agent's answer or source code.", true);
       made++;
-      const p = await service.propose({ route: "triage", namespace: a.namespace, name: a.deployment, labelled: run.clusters, requester: run.requester, reason: a.reason, evidence, channel: run.channel, threadTs: run.threadTs, alert: run.alert, runCall: part?.runCall?.(toolCallId) });
+      const p = await service.propose({ route: "triage", namespace: a.namespace, name: a.deployment, labelled: run.clusters, requester: run.requester, reason: run.clean?.(a.reason) ?? a.reason, evidence, channel: run.channel, threadTs: run.threadTs, alert: run.alert, runCall: part?.runCall?.(toolCallId) });
       if (!p.ok) return reply(p.message, true, {});
       const { state } = p.action;
       const waits = state === "pending" ? "awaiting approval" : state === "approved" && state;

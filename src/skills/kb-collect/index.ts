@@ -6,6 +6,7 @@ import { checkChannel } from "../channel-policy.js";
 import { collectFiles, describeCollected, sharedFiles, type CollectResult } from "../kb-files/collect.js";
 import { undoEntries, undoValue, notFoundNote } from "../kb-files/index.js";
 import type { CodeSkill, SkillAction, SkillContext } from "../types.js";
+import { Withdrawn } from "../../sessions/cause.js";
 import { WriteRefused } from "../../write-controls/gate.js";
 
 /** Deterministic, so recording the same thread again updates the same KB entry. */
@@ -162,8 +163,9 @@ export function createKbCollect(): CodeSkill {
         await ctx.onyx.upsert(entry);
       } catch (err) {
         // The files are in already: say so, with their Undo.
-        if (!(err instanceof WriteRefused) || !files?.indexed.length) throw err;
-        const text = `${err.message} The thread summary is not saved; these files are:`;
+        const cancelled = err instanceof Withdrawn && err.why === "cancelled";
+        if (!(err instanceof WriteRefused || cancelled) || !files?.indexed.length) throw err;
+        const text = `${cancelled ? "Cancelled." : err.message} The thread summary is not saved; these files are:`;
         return reply(text, [
           {
             type: "section",

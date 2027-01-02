@@ -2,7 +2,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxText, fauxToolCall, type AssistantMessage } from "@earendil-works/pi-ai";
 import { obj, str } from "@earendil-works/pi-schema";
 import { describe, expect, it } from "vitest";
-import { KEPT, repeatable, type RunPart } from "../src/agent/parts.js";
+import { confidential, HELD, KEPT, repeatable, type RunPart } from "../src/agent/parts.js";
 import { loadConfig } from "../src/config/index.js";
 import { createLlmModels } from "../src/llm/models.js";
 import type { Beginning, RunJournal, Step, StoredStep, Transcript } from "../src/runs/journal.js";
@@ -182,6 +182,19 @@ describe("a run that goes on", () => {
     expect(rest.stream.calls[0]!.context.messages.filter((m) => m.role === "system")).toHaveLength(1);
   });
 
+  it("still holds what a confidential tool gave it when that tool is not offered any more", async () => {
+    const code = (ran: string[]) => confidential({ ...read(ran, "code_read", 1), execute: async (_id: string, a: { q: string }) => (ran.push(a.q), { content: [{ type: "text" as const, text: "code" }], details: { [KEPT]: HELD } }) }) as AgentTool<any>;
+    const command = (ran: string[]) => read(ran, "run_skill_command", 1);
+    const replies = () => [calls(["code_read", { q: "a" }, "c1"]), calls(["run_skill_command", { q: "b" }, "c2"]), says("the answer")];
+    const whole = await run({ replies: replies(), agent: "{ model: a, effort: high }", tools: (ran) => [code(ran), command(ran)] });
+    expect(whole.ran).toEqual(["a"]);
+    for (const offered of [(ran: string[]) => [code(ran), command(ran)], (ran: string[]) => [command(ran)]]) {
+      const rest = await run({ replies: replies().slice(1), agent: "{ model: a, effort: high }", journal: new Kept(whole.journal.cut(3)), tools: offered });
+      expect(rest.ran).toEqual([]);
+      expect(rest.last).toContain("this run has read source code");
+    }
+  });
+
   it("answers for a tool that is gone or takes other arguments now, without calling it", async () => {
     const whole = await run({ replies: [...two], agent: plain });
     const rest = await run({
@@ -210,6 +223,18 @@ describe("a run that goes on", () => {
     const [act1, a] = rest.journal.steps.filter((x) => x.message.role === "toolResult");
     expect(act1!.message).toMatchObject({ toolName: "act", isError: true, content: [{ text: expect.stringContaining("It was not made again") }] });
     expect(a!.message).toMatchObject({ toolName: "fast", isError: false });
+  });
+
+  it("counts a command that it does not run again as one that did not end well", async () => {
+    const tools = (ran: string[]): AgentTool<any>[] => {
+      const t = read(ran, "fast", 1);
+      return [{ name: "run_skill_command", label: "run", description: t.description, parameters: obj({ q: str() }) as never, execute: async () => ({ content: [], details: undefined }) }];
+    };
+    const replies = [calls(["run_skill_command", { q: "x", pack: "p", argv: ["replay", "check"] } as never, "c1"]), says("the answer")];
+    const whole = await run({ replies: [...replies], agent: plain, tools });
+    const told: unknown[] = [];
+    await run({ replies: replies.slice(1), agent: plain, tools, journal: new Kept(whole.journal.cut(2)), input: { commandRan: (id, c) => told.push([id, c]) } });
+    expect(told).toEqual([["c1", { pack: "p", digest: "", argv: ["replay", "check"], exitCode: -1, stdout: "" }]]);
   });
 
   it("makes a call again only with the arguments that it may be made again with", async () => {

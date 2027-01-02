@@ -6,6 +6,8 @@ import type { Decision } from "../guardrails/policy.js";
 import { checkExec, execDecision } from "../guardrails/sandbox.js";
 import { SPAN_ATTRIBUTES } from "../agent/executed.js";
 import { boundedOutput, isObj } from "../guardrails/tools.js";
+import { redact } from "../integrations/redact.js";
+import type { RunInput } from "../runs/types.js";
 import type { SkillPack, SkillPackIndex } from "../skillpacks/index.js";
 import type { RunFiles } from "./files.js";
 import { SandboxError, type ExecEntry, type ExecResult, type Sandbox, type SlotWait } from "./types.js";
@@ -140,11 +142,22 @@ export class SkillExecutor {
 }
 
 /**
+ * `RunInput.commandRan` for a call of a lost Pod that is not made again: it may have run and failed, so an earlier pass
+ * must not stay the latest.
+ */
+export function commandLost(toolCallId: string, args: unknown, ran: RunInput["commandRan"]): void {
+  const { pack, argv } = (args ?? {}) as { pack?: unknown; argv?: unknown };
+  if (typeof pack !== "string" || !Array.isArray(argv)) return;
+  ran?.(toolCallId, { pack, digest: "", argv: argv.map((a) => redact(String(a)).text), exitCode: -1, stdout: "" });
+}
+
+/**
  * `run_skill_command` for one run: runs a command that one of the run's skill packs (`packs`) declares, in the
  * execution sandbox; the pack's declaration, not the model, sets network, credentials and limits. Undefined when
- * none of the packs can run anything, so the tool is not offered. With `runFiles`, the run's data files go along.
+ * none of the packs can run anything, so the tool is not offered. With `runFiles`, the run's data files go along; `ran`
+ * is `RunInput.commandRan`.
  */
-export function skillExecTool(executor: SkillExecutor, packs: readonly string[], outputChars: number, runFiles?: RunFiles): AgentTool<any> | undefined {
+export function skillExecTool(executor: SkillExecutor, packs: readonly string[], outputChars: number, runFiles?: RunFiles, ran?: RunInput["commandRan"]): AgentTool<any> | undefined {
   const runnable = executor.runnable(packs);
   if (runnable.length === 0) return undefined;
   const listed = runnable.map((p) => `${p.name} (${p.sandbox!.tools.join(", ")})`);
@@ -169,6 +182,12 @@ export function skillExecTool(executor: SkillExecutor, packs: readonly string[],
         return { content: [{ type: "text", text: picked.reason }], details: undefined, isError: true };
       }
       const files = picked?.files;
+      const record = async (exitCode: number, stdout: string) => {
+        if (!ran) return;
+        const digest = (await runnable.find((p) => p.name === pack)?.redigest?.()) ?? "";
+        const last = stdout.trimEnd();
+        ran(toolCallId, { pack, digest, argv: argv.map((a) => redact(a).text), exitCode, stdout: redact(last.slice(last.lastIndexOf("\n") + 1).slice(0, 1000)).text });
+      };
       let r: ExecResult;
       try {
         r = await executor.exec({ id: `moose/${toolCallId}`, pack, argv, ...(stdin !== undefined && { stdin }), ...(files && { files }) }, { ...(signal && { signal }), packs });
@@ -176,8 +195,11 @@ export function skillExecTool(executor: SkillExecutor, packs: readonly string[],
         // The same error result the agent loop makes of a throw, plus the wait for the span (a busy timeout is
         // exactly the call worth finding there). exec() only throws SandboxErrors.
         const e = err as SandboxError;
+        // The latest command counts: one that failed here must not leave an earlier pass as the latest.
+        await record(-1, "");
         return { content: [{ type: "text", text: e.message }], details: waitDetails(e.wait), isError: true };
       }
+      await record(r.timedOut || r.signal ? -1 : r.exitCode!, r.truncated?.stdout ? "" : r.stdout);
       const status = r.timedOut ? "timed out" : r.signal ? `killed by ${r.signal}` : `exit code ${r.exitCode}`;
       const parts = [`[${status}]`];
       if (r.stdout) parts.push(`stdout:\n${r.stdout}${r.truncated?.stdout ? "\n[stdout truncated by the executor]" : ""}`);

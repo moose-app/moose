@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { replyDelivery, startDelivery, type DeliveryOptions } from "../src/replies/delivery.js";
 import { MARKER_EVENT, slackReplySender, type ReplySlackApi } from "../src/replies/slack.js";
-import { flow, inFlow } from "../src/sessions/cause.js";
+import { inboxRun } from "../src/inbox/context.js";
+import { cause, flow, inFlow } from "../src/sessions/cause.js";
 import { KeyTaken, sessionKey } from "../src/store/sessions.js";
 import type { NewReply } from "../src/store/replies.js";
 import { MemoryDatabase, MemoryReplyOutbox, MemorySessions } from "./doubles/store.js";
@@ -104,6 +105,25 @@ const dies = (outbox: MemoryReplyOutbox): MemoryReplyOutbox =>
   });
 
 describe("reply delivery", () => {
+  it("changes nothing of a rendered message's links, marks and cut words, and redacts the rest", async () => {
+    const posted: unknown[] = [];
+    const api = { chat: { postMessage: async (m: unknown) => (posted.push(m), { ts: "1.2" }), getPermalink: async () => ({}) } } as unknown as ReplySlackApi;
+    const kept = [
+      "<https://example.com/a|[1] for secret: app-tls>",
+      "secret: <https://example.com/a|[1]>",
+      "(token=[REDACTED])",
+      "password=[REDACTED]<https://example.com/a|[1]>",
+      "password=[REDAC…",
+      "password=abcde…",
+      "secret: [1][2]",
+    ];
+    const text = [...kept, TOKEN].join("\n");
+    const body = { text, blocks: [{ type: "section", text: { type: "mrkdwn", text } }], keepLinks: true, rendered: true };
+    await slackReplySender(api, { warn: vi.fn() }).send({ target: { team: "T1", channel: "C1" }, body, idempotencyKey: "k" } as never);
+    const clean = [...kept, "[REDACTED]"].join("\n");
+    expect(posted[0]).toMatchObject({ text: clean, blocks: [{ text: { text: clean } }] });
+  });
+
   it("posts with the marker, keeps the receipt and binds the thread to the session", async () => {
     const s = await setup();
     await s.add();
@@ -363,6 +383,18 @@ describe("reply delivery", () => {
     inFlow({ flowId: randomUUID() }, () => running.wake());
     await vi.waitFor(() => expect(lines).toEqual([["reply not sent", flowId]]));
     expect(seen).toEqual([flowId]);
+    await running.stop(1000);
+  });
+
+  it("delivers for nobody who woke it: a stop or a lost lease of theirs is not the reply's", async () => {
+    const s = await setup({ leaseMs: 5000 });
+    await s.add();
+    const seen: unknown[] = [];
+    const post = s.slack.api.chat.postMessage;
+    s.slack.api.chat.postMessage = (a) => (seen.push([cause.getStore(), inboxRun.getStore()]), post(a));
+    const running = startDelivery(s.options());
+    inboxRun.run({} as never, () => cause.run({ keys: ["k"], at: new Date().toISOString() }, () => running.wake()));
+    await vi.waitFor(() => expect(seen).toEqual([[undefined, undefined]]));
     await running.stop(1000);
   });
 

@@ -4,7 +4,7 @@ import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { webApi } from "@slack/bolt";
 import type { ArtifactStore } from "../../src/artifacts/index.js";
 import { pino, type Logger } from "pino";
-import { AgentDeliveries } from "../../src/agents/deliveries.js";
+import { AgentDeliveries, type AgentDeliveriesOptions } from "../../src/agents/deliveries.js";
 import { loadConfig } from "../../src/config/index.js";
 import { Database, pgTx } from "../../src/db/index.js";
 import { bounded } from "../../src/app/extensions.js";
@@ -24,6 +24,7 @@ import { PiAgentRunner, type PiRunnerOptions } from "../../src/runs/pi-runner.js
 import type { RunInput, RunResult } from "../../src/runs/types.js";
 import { SkillPackIndex } from "../../src/skillpacks/index.js";
 import { agentRoute } from "../../src/router/agent.js";
+import { createCancel } from "../../src/sessions/cancel.js";
 import { SessionLog, type RunsMode } from "../../src/sessions/log.js";
 import { PgSessions, type NewEntry } from "../../src/sessions/pg.js";
 import { Places } from "../../src/sessions/places.js";
@@ -105,6 +106,8 @@ export interface PodOptions {
   diesAfter?: (e: NewEntry) => boolean;
   /** The `agents` section. */
   agents?: Record<string, object>;
+  /** The tools of the agents with `actions`. */
+  actions?: AgentDeliveriesOptions["actions"];
   /** The skill packs that loaded, of `p` and `q`. */
   loaded?: string[];
   /** agent.concurrency.subscribed. */
@@ -195,12 +198,13 @@ export function pod(o: PodOptions) {
     } },
   };
 
-  const cfg = loadConfig({ SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", MOOSE_CONFIG: "f", DATABASE_URL: o.url }, () => `
+  const cfg = loadConfig({ SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", JIRA_EMAIL: "bot@example.com", JIRA_API_TOKEN: "t", MOOSE_CONFIG: "f", DATABASE_URL: o.url }, () => `
 database: { urlFromEnv: DATABASE_URL }
 inbox: { slack: ${on && !o.direct}, triage: ${on} }
 slack: { port: 0, allowPrivateChannels: ${!!o.allowPrivateChannels}, allowedUsers: ${JSON.stringify(o.allowedUsers ?? [])} }
 mcp: { servers: [{ name: o2, url: "http://o2.example.com/mcp", allowTools: [SearchSQL] }] }
 skillPacks: { packs: [p, q] }
+jira: { baseUrl: "https://jira.example.com", projects: [OPS] }
 agents: ${JSON.stringify(o.agents ?? {})}
 routes: { kb: { description: d, packs: [p] } }
 o2Gateway: { enabled: true }
@@ -213,7 +217,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
     botWorkspace: async () => ({ teamId: "T1" }),
     thread: async (channel: string, ts: string) => (o.thread ? await o.thread(ts) : await q<{ ts: string; threadTs: string | null; metadata: { event_type: string } | null }>("SELECT ts, thread_ts AS \"threadTs\", metadata FROM fake_slack WHERE channel = $1 AND ts = $2", [channel, ts])) as never,
   };
-  const sessionLog = o.logged ? new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent, retryMs: [1], sessions: new Sessions(), ...(o.runs && { runs: o.runs }), key: o.key ?? "k".repeat(32) }) : undefined;
+  const sessionLog = o.logged ? new SessionLog({ db, places: new Places({ slack: () => slack, log: silent }), log: silent, retryMs: [1], watchMs: 100, sessions: new Sessions(), ...(o.runs && { runs: o.runs }), key: o.key ?? "k".repeat(32) }) : undefined;
 
   let runCount = 0;
   const inputs: RunInput[] = [];
@@ -241,7 +245,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
   const delivery = startDelivery({ db, outbox: new PgReplyOutbox(), senders: { slack: slackReplySender(api as unknown as ReplySlackApi, silent) }, sessions: new PgSessions(), holder: o.name, log: silent, leaseMs: 1500, laneGapMs: 0 });
   let triage: TriageService | undefined;
   const log = o.log ?? silent;
-  const deliveries = new AgentDeliveries({ cfg, db, team: async () => "T1", current: withPrimary, sendRetryMs: o.sendRetryMs ?? [50, 50], inbox: new PgInbox(), runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slack, sessions: new PgSessions(), sessionLog, log });
+  const deliveries = new AgentDeliveries({ cfg, db, team: async () => "T1", current: withPrimary, ...(o.actions && { actions: o.actions }), sendRetryMs: o.sendRetryMs ?? [50, 50], inbox: new PgInbox(), runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slack, sessions: new PgSessions(), sessionLog, log });
   const durable = createDurableEntries({ ...(o.agents && { agents: { deliveries, triage: cfg.triage } }), db, inbox: new PgInbox(), outbox: o.outbox ?? new PgReplyOutbox(), sessions: new PgSessions(), wake: () => delivery.wake(), holder: o.name, switches: cfg.inbox, triage: () => triage, sessionLog, log: silent, pollMs: 50, leaseMs: 1000, backoffMs: [50], ...(o.concurrency && { concurrency: o.concurrency }) });
   const routed: Task[] = [];
   let notifier: Notifier;
@@ -287,6 +291,7 @@ triage: { enabled: ${!o.noTriage}, textAlerts: { enabled: true, bots: ["*"], gra
     () => (o.noTriage ? undefined : triage),
     o.command,
     durable,
+    sessionLog && createCancel({ db, sessionLog, cfg: { identity: { admins: ["UADMIN"] }, writeControls: { sre: [] } }, log: silent }),
   );
   Object.assign(slackEntry.app.client.chat, api.chat);
   Object.assign(slackEntry.app.client.reactions, api.reactions);

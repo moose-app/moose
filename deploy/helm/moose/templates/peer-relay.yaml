@@ -15,11 +15,12 @@ spec:
 {{- if and (include "moose.peerRelayEnabled" .) .Values.peerRelay.ingress.enabled }}
 ---
 # The public entry that components outside the cluster dial out to: only the paths of the parts configured here
-# (/clusters/v1/ with cluster readers, /runners/v1/ with job runners, /executors/v1/ with action executors,
-# /connectors/v1/ with private network connectors, and each peerRelay.extensionPaths entry an extension in the image
-# serves), never the Slack or O2 routes. The edge needs a proxy read timeout of at least 30 s (a poll holds up to 20 s),
-# a source allowlist and a per-key rate limit, and with job runners or connectors to take request bodies of 16 MB on
-# /runners/v1/ and /connectors/v1/results/.
+# (/clusters/v1/ with cluster readers, /runners/v1/ with job runners, /runners/v1/calls/ with an investigation
+# workspace, /executors/v1/ with action executors, /connectors/v1/ with private network connectors, and each
+# peerRelay.extensionPaths entry an extension in the image serves), never the Slack or O2 routes. The edge needs a
+# proxy read timeout of at least 30 s (a poll holds up to 20 s), a source allowlist and a per-key rate limit, and with
+# job runners or connectors to take request bodies of 16 MB on /runners/v1/ and /connectors/v1/results/ (the
+# workspace's results are at most 512 KB).
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -67,6 +68,14 @@ spec:
           {{- end }}
           {{- if include "moose.jobRunnersEnabled" . }}
           - path: /runners/v1/
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "moose.fullname" . }}-relay
+                port: { name: relay }
+          {{- end }}
+          {{- if include "moose.investigateEnabled" . }}
+          - path: /runners/v1/calls/
             pathType: Prefix
             backend:
               service:

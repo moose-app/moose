@@ -6,13 +6,14 @@ import { redact } from "../integrations/redact.js";
 import type { LlmClient } from "../llm/client.js";
 import { ConfluenceError, type ConfluenceApi } from "../outbox/confluence.js";
 import { attach } from "../sessions/attach.js";
+import { Withdrawn } from "../sessions/cause.js";
 import { PgSessions } from "../sessions/pg.js";
 import { fitToBudget, line, prepare } from "../skills/kb-collect/prepare.js";
 import type { Transactor } from "../store/index.js";
 import { sessionKey } from "../store/sessions.js";
 import type { Task } from "../task.js";
 import type { TriageMemory } from "../triage/followup.js";
-import { Ledger } from "../triage/ledger.js";
+import { isObserved, Ledger } from "../triage/ledger.js";
 import { evidenceUrl } from "../triage/links.js";
 import { WriteRefused } from "../write-controls/gate.js";
 import { byTime, clean, draftSections, emptySections, MAX_TEXT, MAX_TITLE, markdown, SECTIONS, slackLines, storageBody, type Doc, type Evidence, type Section } from "./draft.js";
@@ -373,7 +374,7 @@ export class IncidentRecordCommands {
       await this.o.db.transaction((tx) => this.records.release(tx, r.id));
       const now = await this.o.db.transaction((tx) => this.records.get(tx, r.sessionId));
       this.o.log.warn({ err: errorText(err), recordId: r.id, revision }, "incident record not published");
-      const why = err instanceof WriteRefused ? err.message : err instanceof ConfluenceError ? `Confluence answered ${err.status}.` : "The write failed; it has been logged.";
+      const why = err instanceof WriteRefused ? err.message : err instanceof Withdrawn ? "Cancelled." : err instanceof ConfluenceError ? `Confluence answered ${err.status}.` : "The write failed; it has been logged.";
       const left = page
         ? `: <${page.url}|the page> shows revision ${revision}, the knowledge base does not`
         : now?.page?.id && now.page.revision === revision
@@ -441,7 +442,7 @@ export class IncidentRecordCommands {
       if (partial) await this.unpublish(r);
     } catch (err) {
       this.o.log.warn({ err: errorText(err), recordId: r.id }, "incident record: page of a failed publication not removed");
-      return err instanceof WriteRefused ? `${err.message} The draft stays.` : "I couldn't remove what the failed publication wrote; the draft stays. Try `writeup discard` again.";
+      return err instanceof WriteRefused ? `${err.message} The draft stays.` : err instanceof Withdrawn ? "Cancelled. The draft stays." : "I couldn't remove what the failed publication wrote; the draft stays. Try `writeup discard` again.";
     } finally {
       await this.o.db.transaction((tx) => this.records.release(tx, r.id));
     }
@@ -482,7 +483,7 @@ async function drop(onyx: { delete(id: string): Promise<unknown> }, id: string):
 const errorText = (err: unknown) => redact(err instanceof Error ? err.message : String(err)).text;
 
 /** A write that Confluence certainly did not take. */
-const notWritten = (err: unknown) => err instanceof WriteRefused || (err instanceof ConfluenceError && err.status < 500);
+const notWritten = (err: unknown) => err instanceof WriteRefused || err instanceof Withdrawn || (err instanceof ConfluenceError && err.status < 500);
 
 /** Whether a published record's page may show a revision that was not published. */
 const ahead = (r: IncidentRecord) => r.publishedRevision !== null && r.page?.revision !== undefined && r.page.revision !== r.publishedRevision;
@@ -523,7 +524,7 @@ function triageEvidence(memory: TriageMemory, channel: string, evidence: Evidenc
   const ids = new Map<string, string>();
   for (const cited of answer.evidence) {
     const q = ledger.get(cited.id);
-    const url = q && q.trust !== "agent" ? evidenceUrl(q, memory.alert.baseUrl, ledger) : undefined;
+    const url = q && isObserved(q) ? evidenceUrl(q, memory.alert.baseUrl, ledger) : undefined;
     if (!q || !url) continue;
     let e = evidence.find((x) => x.url === url);
     if (!e) {

@@ -185,6 +185,33 @@ describe("SkillExecutor", () => {
     await expect(new DisabledSandbox().exec()).rejects.toBeInstanceOf(SandboxError);
   });
 
+  it("records each command that ran for `requires`: the last line, and not a pass for one that did not finish", async () => {
+    const backend = new Recorder();
+    const digests = new SkillPackIndex(new Map([["runner", { ...pack("runner", spec), redigest: async () => "sha256:d" }]]));
+    const ex = new SkillExecutor({ sandbox: backend, index: digests, log: memLog().log });
+    const ran: unknown[] = [];
+    const tool = skillExecTool(ex, ["runner"], 100, undefined, (id, c) => ran.push([id, c]))!;
+    const result = (over: object) => (backend.exec = async (e: { id: string }) => ({ id: e.id, exitCode: 0, signal: null, timedOut: false, durationMs: 1, stdout: "a\npassed\n", stderr: "", truncated: { stdout: false, stderr: false }, egress: [], ...over }));
+    const run = (id: string) => tool.execute(id, { pack: "runner", argv: ["example-cli", "check"] });
+    result({});
+    await run("c1");
+    result({ truncated: { stdout: true, stderr: false } });
+    await run("c2");
+    result({ timedOut: true });
+    await run("c3");
+    backend.exec = async () => {
+      throw new SandboxError("unknown", "error", "gone");
+    };
+    await run("c4");
+    const record = { pack: "runner", digest: "sha256:d", argv: ["example-cli", "check"] };
+    expect(ran).toEqual([
+      ["c1", { ...record, exitCode: 0, stdout: "passed" }],
+      ["c2", { ...record, exitCode: 0, stdout: "" }],
+      ["c3", { ...record, exitCode: -1, stdout: "passed" }],
+      ["c4", { ...record, exitCode: -1, stdout: "" }],
+    ]);
+  });
+
   it("offers the tool only for a run whose packs declare tools, and lists only those", () => {
     const ex = new SkillExecutor({ sandbox: new Recorder(), index, log: memLog().log });
     expect(skillExecTool(ex, ["reader"], 100)).toBeUndefined();

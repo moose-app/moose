@@ -89,3 +89,31 @@ clusterReaders:
 ```
 
 When a reader is offline, the tool says there is no data and the triage reply names the cluster it could not check.
+
+## Source code and configuration (read-only)
+
+With `investigate` configured, the full run of an alert's triage can search, read and compare the repositories listed there, at the versions that ran when the alert fired: `code_search`, `code_read`, `code_list`, `code_history` and `code_diff`, at most 15 calls a run. The repositories are in an investigation workspace of its own ([deploy/workspace](../deploy/workspace/README.md)), which dials out to `peerRelay.port` (3002); Moose holds no key for the Git host.
+
+```yaml
+investigate:
+  keyFromEnv: MOOSE_INVESTIGATE_KEY # >= 32 chars; the same value as the executor's
+  versions: { metric: kube_pod_container_info, cluster: cluster, image: image }
+  repos:                            # by the workspace's name for it
+    payment-api:
+      description: Payments API
+      link: https://gitlab.example.com/payments/payment-api
+      channels: [C0123456789]       # whose readers may learn what the code does
+      images: [registry.example.com/payments/payment-api]
+    cluster-config:
+      link: https://gitlab.example.com/payments/cluster-config
+      channels: [C0123456789]
+      at: alert                     # as it was when the alert fired, instead of `images`
+```
+
+- **`channels` is the limit.** A repository is offered only when every channel that shows the triage is listed. A reply says in words what the code does, so list a channel only if all its readers may know that.
+- **Versions** come from the metric, asked of the O2 server of the alert's org, for the alert's clusters. Code of a version that was not seen there is marked as such in the reply.
+- **Code is not evidence of what happened:** alone it gives a verdict low confidence, and no restart can be proposed on it.
+- **After its first call** the run can no longer ask other agents or run skill commands, since those could carry code out.
+- **The reply** links path and line, and shows no code: code blocks and copied lines are taken out. When the code could not be read, the reply says so.
+- **Who learns what of it:** a thread in a channel that is not listed shows the reply without those links and versions. A follow-up gets the code the triage read, and its reasoning in full, only where the channel is listed, and cannot read more. A handover never has either. Agents that follow `run.completed` get [no text](agents.md) of such an answer.
+- **Not offered** to the first look, to follow-ups, to other routes, or when a person asks for a triage of a text that is no alert.

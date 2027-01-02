@@ -215,6 +215,73 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
     expect(ran(b)).toEqual(["one"]);
   });
 
+  const filing = (over: object = {}) => agent({ on: [{ event: "alert.posted", channels: ["C2"] }], actions: { create_ticket: { project: "OPS" } }, ...over });
+
+  it("starts no agent on an alert from a platform that is not configured", () => {
+    const after = { event: "run.completed", where: { agent: "one" } };
+    const p = start({ noTriage: true, agents: { one: filing(), two: agent({ on: ELSEWHERE }), next: agent({ on: [after] }) } });
+    const posted = (over: object = {}) => alertPosted({ ...ALERT, channel: "C2", ...over }) as PostedEvent;
+    const completed = (data: object) => ({ ...posted(), name: "run.completed", key: "run.completed:r1", data: { agent: "one", ...data }, depth: 2, by: ["one"] }) as PostedEvent;
+    expect(p.deliveries.matching(posted())).toEqual(["one", "two"]);
+    for (const over of [{ baseUrl: "https://evil.example.com" }, { org: "other" }, { org: "toString" }]) {
+      expect(p.deliveries.matching(posted(over))).toEqual([]);
+      expect(p.deliveries.matching(completed({ alert: posted(over).data.alert }))).toEqual([]);
+    }
+    expect(p.deliveries.matching(completed({ alert: posted().data.alert }))).toEqual(["next"]);
+    // A mention's run names no alert, so no platform.
+    p.cfg.triage.platforms = [];
+    expect(p.deliveries.matching(completed({}))).toEqual(["next"]);
+  });
+
+  it("queues and counts nothing for such an alert, and says once which agent it did not start", async () => {
+    const p = start({ noTriage: true, logged: true, agents: { one: agent(), two: agent({ on: ELSEWHERE, reply: "thread" }) } });
+    expect(await alert(p, "Ev1", TS, "C2", { base_url: "https://evil.example.com" })).toBe(true);
+    await sleep(300);
+    for (const t of ["inbox_events", "timers", "agents", "sessions", "session_entries"]) expect(await sql(`SELECT 1 FROM ${t}`), t).toEqual([]);
+    expect(p.inputs).toEqual([]);
+    const dropped = lines.filter((l) => l.msg === "agent delivery dropped");
+    expect(dropped.map(({ agent, outcome, event }) => ({ agent, outcome, event }))).toEqual(["one", "two"].map((name) => ({ agent: name, outcome: "unconfigured_platform", event: `alert.posted:C2:${TS}` })));
+    expect(metric(p)).toContain('moose_agent_deliveries_total{agent="one",event="alert.posted",outcome="unconfigured_platform"} 1');
+  });
+
+  it("does not run a delivery that waited while its platform left the configuration", async () => {
+    await alert(start({ agents: { one: agent() }, loaded: [] }), "Ev1");
+    expect(await states()).toEqual({ "agent:one": "queued" });
+    const p = start({ agents: { one: agent() } });
+    p.cfg.triage.platforms = [];
+    await until({ "agent:one": "done" });
+    expect(ran(p)).toEqual([]);
+    expect(await sql("SELECT 1 FROM agents WHERE runs > 0")).toEqual([]);
+    expect(metric(p)).toContain('moose_agent_deliveries_total{agent="one",event="alert.posted",outcome="unconfigured_platform"} 1');
+  });
+
+  it("warns at start when agents listen to alerts and no platform is listed", () => {
+    const p = start({ agents: { one: agent(), two: agent({ on: [{ event: "run.completed", where: { agent: "one" } }] }) } });
+    const warned = () => {
+      lines = [];
+      p.deliveries.worker({ get: () => ({ body: "b" }) as never }, p.durable.handler, "w");
+      return lines.filter((l) => l.msg.startsWith("no alert starts")).map((l) => l.agents);
+    };
+    expect(warned()).toEqual([]);
+    p.cfg.triage.platforms = [];
+    expect(warned()).toEqual([["one"]]);
+  });
+
+  it("switches an agent off when a pack that `requires` pins has another digest", async () => {
+    const digest = `sha256:${"a".repeat(64)}`;
+    const on = { agents: { one: filing({ workspace: "none", actions: { create_ticket: { project: "OPS" } } }), two: agent({ on: ELSEWHERE }) } };
+    const p = start(on);
+    const pinned = { ...p.cfg.agents!.one!.actions!.create_ticket!, requires: [{ pack: "q", digest, argv: ["x"] }] };
+    p.cfg.agents!.one!.actions!.create_ticket = pinned;
+    const claims = (found: string) => {
+      lines = [];
+      p.deliveries.worker({ get: () => ({ body: "b", digest: found }) as never }, p.durable.handler, "w");
+      return lines.filter((l) => l.msg.startsWith("agent is off")).map((l) => l.agent);
+    };
+    expect(claims(digest)).toEqual([]);
+    expect(claims(`sha256:${"b".repeat(64)}`)).toEqual(["one"]);
+  });
+
   it("leaves a delivery to a Pod that has the agent and its packs", async () => {
     const agents = { one: agent(), two: agent({ packs: ["p"] }) };
     const broken = start({ agents, loaded: ["p"] });

@@ -199,6 +199,37 @@ export class PgSessions implements Sessions {
     return (await this.find(tx, key)) === sessionId;
   }
 
+  /**
+   * The session of `key`, held alone until this transaction ends, with all its keys: what starts for it waits, and then
+   * sees what this wrote. Undefined when the key has none.
+   */
+  async holdAlone(tx: Tx, key: string): Promise<{ id: string; keys: string[] } | undefined> {
+    const found = await this.find(tx, key);
+    if (!found) return undefined;
+    const id = await this.lockRoot(tx, found);
+    if ((await this.find(tx, key)) !== id) throw new SessionsChanged(`the session of ${key} changed`);
+    return { id, keys: await this.keys(tx, id) };
+  }
+
+  /** Records that a person stopped what these flows were asked until now. */
+  async stop(tx: Tx, s: { sessionId: string; flows: readonly string[]; actor: string; event: string }): Promise<void> {
+    await pgTx(tx).query("INSERT INTO run_stops (flow_id, event, session_id, stopped_by) SELECT f, $2, $3, $4 FROM unnest($1::uuid[]) f ON CONFLICT DO NOTHING", [s.flows, s.event, s.sessionId, s.actor]);
+  }
+
+  /** Whether a person stopped this flow after `askedAt`. Ask while holding the sessions it was asked under. */
+  async stopped(tx: Tx, flowId: string, askedAt: Date): Promise<boolean> {
+    return !!(await pgTx(tx).query("SELECT 1 FROM run_stops WHERE flow_id = $1 AND asked_at > $2 LIMIT 1", [flowId, askedAt])).rowCount;
+  }
+
+  /** What ended this run, if it is cancelled: a person who stopped it, or a deletion. */
+  async cancelled(tx: Tx, runId: string): Promise<"erased" | "cancelled" | undefined> {
+    const { rows } = await pgTx(tx).query<{ stopped: boolean }>(
+      "SELECT EXISTS (SELECT 1 FROM run_stops s WHERE s.flow_id = r.flow_id AND s.asked_at > r.asked_at) AS stopped FROM runs r WHERE id = $1 AND state = 'cancelled'",
+      [runId],
+    );
+    return rows[0] && (rows[0].stopped ? "cancelled" : "erased");
+  }
+
   /** Whether a deletion under one of these keys came after `askedAt`. Ask while holding their sessions. */
   async erased(tx: Tx, keys: readonly string[], askedAt: Date): Promise<boolean> {
     return !!(await pgTx(tx).query("SELECT 1 FROM session_erasures WHERE key = ANY($1) AND asked_at > $2 LIMIT 1", [keys, askedAt])).rowCount;

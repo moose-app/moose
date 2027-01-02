@@ -6,6 +6,7 @@ import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
 import { PiAgentRunner, type PiRunnerOptions } from "../src/runs/pi-runner.js";
 import type { RunContext, RunInput, RunObserver } from "../src/runs/types.js";
+import { confidential } from "../src/agent/parts.js";
 import { SkillPackIndex } from "../src/skillpacks/index.js";
 import { callTool, say, scripted, transcriptText, type Reply } from "./fake-stream.js";
 
@@ -166,6 +167,33 @@ describe("RunInput.runTools", () => {
     const names = offered(stream.calls[0]!.context);
     expect(names).toContain("propose_restart");
     expect(names).toContain("ask_peer");
+  });
+});
+
+describe("a confidential tool", () => {
+  const place = { source: "slack" as const, channel: "C1", user: "U1", lang: "en" as const };
+  const peerConsult = { forRun: async () => ({ notes: [], peers: ["net"], images: () => [], tools: () => [tool("ask_peer", "peer answer")] }) };
+  const shared = [tool("run_skill_command", "ran"), tool("query", "rows")];
+  const ask = async (replies: Reply[], over: Partial<RunInput> = {}) => {
+    const { runner } = setup([...replies, say("done"), say("final")], { tools: shared, peerConsult });
+    const { ctx, events } = ctxFor(Date.now() + 60_000);
+    await runner.run({ ...input, tools: [confidential(tool("code_read", "code"))], peers: { place, images: "none" }, ...over }, ctx);
+    return events.filter((e) => e.startsWith("end:"));
+  };
+
+  it("takes the tools that carry text out from a run that called it, and no others", async () => {
+    expect(await ask([callTool("ask_peer", { q: "a" }), callTool("code_read", { q: "b" }), callTool("ask_peer", { q: "c" }), callTool("run_skill_command", { q: "d" }), callTool("query", { q: "e" }), callTool("code_read", { q: "f" })])).toEqual([
+      "end:ask_peer:ok",
+      "end:code_read:ok",
+      "end:ask_peer:error",
+      "end:run_skill_command:error",
+      "end:query:ok",
+      "end:code_read:ok",
+    ]);
+  });
+
+  it("takes them from the start when the run was given such a result", async () => {
+    expect(await ask([callTool("ask_peer", { q: "a" }), callTool("query", { q: "b" })], { confidential: true })).toEqual(["end:ask_peer:error", "end:query:ok"]);
   });
 });
 

@@ -9,7 +9,7 @@ import { GitlabError, type GitlabApi, type GitlabDiscussion, type GitlabNote } f
 import { PermanentError, type Handler } from "../inbox/worker.js";
 import { answerLang } from "../lang.js";
 import type { GitlabBody, GitlabTarget } from "../replies/gitlab.js";
-import { cause, inFlow, SessionErased, type Cause } from "../sessions/cause.js";
+import { cause, inFlow, Withdrawn, type Cause } from "../sessions/cause.js";
 import type { SessionLog } from "../sessions/log.js";
 import { membersOf } from "../sessions/places.js";
 import type { Audience } from "../sessions/visibility.js";
@@ -330,13 +330,14 @@ export async function carryOut(o: { db: Transactor; sessionLog?: SessionLog | un
       const { keys, event } = cause.getStore()!;
       const visibility: Audience = internal ? { kind: "place", place: membersOf(c.place) } : await log.places.source(c.place);
       await o.db.transaction(async (tx) => {
-        if (!(await log.asked(tx))) throw new SessionErased();
+        const why = await log.withdrawn(tx);
+        if (why) throw new Withdrawn(why);
         await log.message(tx, { event: event!.id, key: keys[0]!, dedupeKey: event!.key, body: { from: author.username, text: body }, visibility });
       });
     }
     return await run();
   } catch (err) {
-    if (!(err instanceof SessionErased)) throw err;
+    if (!(err instanceof Withdrawn)) throw err;
     return answerLang(body) === "zh"
       ? "这个 MR 保存的内容在你评论之后被删除了，所以没有处理这条评论。如果仍然需要，请重新评论。"
       : "This merge request's stored content was deleted after your comment, so I left it out. Comment again if you still need it.";
@@ -364,7 +365,7 @@ export function commentHandler<Ref>(o: {
         if (signal.aborted) return;
         try {
           const ref = e.payload as unknown as Ref;
-          const asked: Cause = { keys: [o.key(ref)], at: e.createdAt.toISOString(), event: { id: e.id, key: `${e.source}:${e.dedupeKey}` } };
+          const asked: Cause = { keys: [o.key(ref)], own: true, at: e.createdAt.toISOString(), event: { id: e.id, key: `${e.source}:${e.dedupeKey}` } };
           const reply = await inFlow(e, () => cause.run(asked, () => o.answer(ref, sessionId)));
           await complete([e], reply && ((tx) => o.outbox.add(tx, reply)));
         } catch (err) {

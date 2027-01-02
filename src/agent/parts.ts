@@ -35,3 +35,17 @@ const REPEATABLE = Symbol("repeatable");
 export const repeatable = <T extends AgentTool<any>>(tool: T, when: (args: unknown) => boolean = () => true): T => Object.assign(tool, { [REPEATABLE]: when });
 
 export const mayRepeat = (tool: object, args: unknown): boolean => (tool as { [REPEATABLE]?: (args: unknown) => boolean })[REPEATABLE]?.(args) ?? false;
+
+const CONFIDENTIAL = Symbol("confidential");
+
+/**
+ * Marks a tool whose results may not leave the run but in its answer: once it was called, the run is refused every tool
+ * that can carry text out (docs/design/036 §9).
+ */
+export const confidential = <T extends AgentTool<any>>(tool: T): T => Object.assign(tool, { [CONFIDENTIAL]: true });
+
+export const isConfidential = (tool: object): boolean => CONFIDENTIAL in tool;
+
+/** What a confidential tool puts under KEPT: a run that goes on elsewhere is known to hold its result, also where that tool is not offered any more. */
+export const HELD = { confidential: true };
+export const wasConfidential = ({ kept }: EarlierCall): boolean => !!kept && typeof kept === "object" && !Array.isArray(kept) && kept.confidential === true;

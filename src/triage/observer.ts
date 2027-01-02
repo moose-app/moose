@@ -18,6 +18,8 @@ export interface Conclusion {
   out: TriageOutput;
   /** A cluster is listed as unread. */
   unread: boolean;
+  /** The run has read source code, which may have shaped every text of `out`. */
+  code?: boolean;
   /** The Slack threads that show the answer, the alert's own when absent. */
   threads?: AlertThread[];
   /** `threads` joined after the triage had concluded, so the answer may have been told before. */

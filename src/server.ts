@@ -1,11 +1,13 @@
 import { hostname } from "node:os";
 import { webApi } from "@slack/bolt";
 import type { Logger } from "pino";
-import { createActions, type ActionSlack } from "./actions/index.js";
+import { createActions, type ActionService, type ActionSlack } from "./actions/index.js";
+import { CREATE_TICKET, createTicketType, ticketSettled } from "./actions/create-ticket.js";
+import { acceptTicket, ticketRun } from "./actions/ticket-tool.js";
 import { createActionQueue } from "./entries/action-queue.js";
 import { AGENT_TIMER, AgentDeliveries } from "./agents/deliveries.js";
 import { subjectRecords } from "./agents/subjects.js";
-import { followIssues, outputIssues } from "./agents/outputs.js";
+import { followIssues, outputIssues, requiresIssues } from "./agents/outputs.js";
 import type { Extension } from "./app/extension.js";
 import { createA2a } from "./a2a/index.js";
 import { bounded, builtIn, checkExtensions, Extensions } from "./app/extensions.js";
@@ -38,6 +40,7 @@ import { createDurableEntries } from "./entries/durable.js";
 import { PgReplyOutbox } from "./replies/store.js";
 import { createMetrics } from "./entries/metrics.js";
 import { IdentityCommands } from "./identity/commands.js";
+import { CANCEL_USAGE, createCancel } from "./sessions/cancel.js";
 import { SessionCommands } from "./sessions/commands.js";
 import { createFlows } from "./sessions/flow-command.js";
 import { Places } from "./sessions/places.js";
@@ -54,6 +57,9 @@ import { createO2Entry } from "./entries/o2.js";
 import { GithubApi } from "./integrations/github.js";
 import { GitlabApi } from "./integrations/gitlab.js";
 import { createConnectors } from "./entries/connector-queue.js";
+import { createInvestigator } from "./investigate/access.js";
+import { createCodeCalls } from "./investigate/calls.js";
+import { CALLS_PATH } from "./investigate/protocol.js";
 import { githubReplySender } from "./replies/github.js";
 import { gitlabReplySender } from "./replies/gitlab.js";
 import { jiraReplySender } from "./replies/jira.js";
@@ -89,7 +95,7 @@ import { replayRule } from "./rule-tickets/replay.js";
 import { ruleTicketRecords } from "./rule-tickets/store.js";
 import { agentEvents, withPrimary } from "./triage/agent-events.js";
 import { observers } from "./triage/observer.js";
-import { FULL_SCHEMA } from "./triage/output.js";
+import { CODE_FREE_SCHEMA, FULL_SCHEMA } from "./triage/output.js";
 import { recordKey, TriageService } from "./triage/service.js";
 import { PgIncidents } from "./triage/incidents.js";
 import { o2Shortener } from "./triage/links.js";
@@ -221,7 +227,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   const catalog = createCatalog(cfg.catalog, log, cfg.admission.enabled);
   opened.push(() => catalog?.stop());
   // Stops and change freezes (docs/write-controls.md): with a database, every write below asks first.
-  const writeControls = createWriteControls({ cfg, db: database, post: (channel, text) => slackEntry.notifier.reply({ kind: "slack", channel }, text), log, catalog });
+  const writeControls = createWriteControls({ cfg, db: database, post: (channel, text) => slackEntry.notifier.reply({ kind: "slack", channel }, text), log, catalog, withdrawn: async () => sessionLog?.noLongerAsked() });
   if (writeControls && onyx) onyx = gateOnyx(onyx, writeControls.gate);
   /** The kinds of inbox event that this process handles, for all of its workers. */
   const known = new Set<string>();
@@ -246,6 +252,9 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     connectors?.stop();
     connectors?.close();
   });
+  // The investigation workspace (docs/design/036): read-only code calls from alert triages.
+  const codeCalls = createCodeCalls({ cfg, redis, isDraining: () => shuttingDown, log });
+  opened.push(() => codeCalls?.stop());
   // Config validation has made sure GitLab comes with the database.
   const gitlabApi =
     cfg.gitlab &&
@@ -275,9 +284,13 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       },
     });
   opened.push(() => replies?.stop(0));
-  // Jira issues created once (docs/design/032 §4). Nothing asks for one yet.
-  const ticketCreation = database && jira && new Tickets({ db: database, jira, log, settled: {} }).start();
-  opened.push(() => ticketCreation?.stop());
+  // Agents that may propose a ticket; config validation has made sure of the database and Jira.
+  const ticketAgents = Object.fromEntries(Object.entries(cfg.agents ?? {}).flatMap(([name, a]) => (a.actions?.create_ticket ? [[name, a.actions.create_ticket]] : [])));
+  const filing = Object.keys(ticketAgents).length > 0;
+  // Made below, before anything here is due.
+  let actions: ActionService | undefined;
+  // Jira issues created once (docs/design/032 §4), for `create_ticket`. Without an agent that files, its rows are left alone.
+  const issues = database && jira && new Tickets({ db: database, jira, log, settled: filing ? { [CREATE_TICKET]: ticketSettled(() => actions!) } : {} });
   // What happens in a session (docs/design/033-session-log.md): written by whatever it is given to below.
   const sessionLog = createSessionLog({ cfg, db: database, key: cfg.secrets.sessionLogKey, slack: () => slackReader, gitlab: gitlabApi, github: githubApi, log, onErase: eraseTriageRows });
   let gitlab: GitlabEntry | undefined;
@@ -292,8 +305,10 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   const timerHandlers: Record<string, TimerHandler> = {};
 
   // Agents that events start (docs/agents.md): handed out by the entry, run by a worker of their own.
-  const deliveries =
-    database && new AgentDeliveries({ cfg, db: database, inbox: inbox!.inbox, runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slackReader, sessions: new PgSessions(), sessionLog, team: () => workspace(), current: withPrimary, log });
+  const proposing = filing && { agents: ticketAgents, platforms: cfg.triage.platforms, log };
+  const deliveries: AgentDeliveries | undefined =
+    database &&
+    new AgentDeliveries({ cfg, db: database, inbox: inbox!.inbox, runs: () => runs, notifier: () => slackEntry.notifier, slack: () => slackReader, sessions: new PgSessions(), sessionLog, team: () => workspace(), current: withPrimary, ...(proposing && { actions: (run) => ticketRun(() => actions, proposing, run) }), log });
   if (deliveries) timerHandlers[AGENT_TIMER] = deliveries.delayed;
   let agentWorker: InboxWorker | undefined;
   let agentSweep: Poller | undefined;
@@ -316,7 +331,8 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       ...(agentNames.length && { agents: { deliveries: deliveries!, triage: cfg.triage } }),
       log,
     });
-  const forgeMetrics = () => ({ render: () => [...(gitlab?.render() ?? []), ...(github?.render() ?? []), ...(review?.render() ?? []), ...(connectors?.render() ?? [])] });
+  const forgeMetrics = () => ({ render: () => [...(gitlab?.render() ?? []), ...(github?.render() ?? []), ...(review?.render() ?? []), ...(connectors?.render() ?? []), ...(codeCalls?.render() ?? [])] });
+  const hasForgeMetrics = gitlab || github || connectors || codeCalls;
   const inboxMetrics = { render: () => [...inbox!.worker.render([...(durable ? [durable.worker] : []), ...(agentWorker ? [agentWorker] : [])]), ...(agentNames.length ? deliveries!.render() : [])] };
 
   // The task center: the Slack command, and the API the console and other callers read.
@@ -400,6 +416,10 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     db: database,
     writeControls,
     catalog,
+    ...(filing && {
+      types: [createTicketType({ db: database!, tickets: issues!, jira: jira!, outbox: new PgReplyOutbox(), agents: ticketAgents, accept: acceptTicket(deliveries!, cfg.triage.platforms) })],
+      agents: Object.fromEntries(Object.entries(ticketAgents).map(([name, s]) => [name, { actions: { [CREATE_TICKET]: { mode: s.mode, approvers: s.approvers } } }])),
+    }),
     slack: () => slackEntry.app.client as unknown as ActionSlack,
     poster: () => cardPoster,
     groups: () => groupReader,
@@ -407,7 +427,9 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     log,
     verify: { reader: () => clusterReader, hub: () => mcp },
   });
-  const actions = restarts?.service;
+  actions = restarts?.service;
+  const ticketCreation = issues?.start();
+  opened.push(() => ticketCreation?.stop());
   let followUps: Poller | undefined;
   const skills = skillsFor(cfg, !!catalog);
   log.info({ skills: skills.map((s) => s.name), disabled: cfg.skills.disabled }, "skills registered");
@@ -512,7 +534,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         notifier,
         llm: routerLlm,
         slack,
-        commands: routerCommands(writeControls),
+        commands: [...routerCommands(writeControls), ...(sessionLog ? [CANCEL_USAGE] : [])],
         triageChannels: cfg.triage.enabled ? cfg.triage.channels : [],
         log,
         routes,
@@ -522,6 +544,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     () => triage,
     writeControls?.command,
     durable,
+    sessionLog && createCancel({ db: database!, sessionLog, cfg, log }),
   );
   if (actions?.takesReactions) slackEntry.takeReactions();
   // Agent runs: MCP tools, the sandbox and the skill packs behind the run manager. The O2 entry and routines' internal
@@ -585,6 +608,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
     const passes: (Promise<unknown> | undefined)[] = [followUps?.stop(), actions?.swept];
     jobQueue?.stop();
     connectors?.stop();
+    codeCalls?.stop();
     passes.push(...(retention ?? []).map((r) => r.stop()));
     catalog?.stop();
     port?.drain();
@@ -744,7 +768,8 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   const actionQueue = actions && Object.keys(executorKeys).length > 0 ? createActionQueue({ keys: executorKeys, actions, isDraining: () => shuttingDown, log }) : undefined;
   const executorRoutes: Record<string, Route> = actionQueue ? { "/executors/v1/": actionQueue.route } : {};
   const connectorRoutes: Record<string, Route> = connectors ? { "/connectors/v1/": connectors.route } : {};
-  const dialInRoutes = { ...clusterRoutes, ...jobRoutes, ...executorRoutes, ...connectorRoutes, ...extensions.relayRoutes };
+  const codeCallRoutes: Record<string, Route> = codeCalls ? { [`${CALLS_PATH}/`]: codeCalls.route } : {};
+  const dialInRoutes = { ...clusterRoutes, ...jobRoutes, ...executorRoutes, ...connectorRoutes, ...codeCallRoutes, ...extensions.relayRoutes };
   if (Object.keys(dialInRoutes).length > 0) {
     // While the bot stops, each route says itself what it still takes: results of work under way go on until close.
     relayPort = createPortServer({ routes: dialInRoutes, log, name: "relay", drainAnswers503: false });
@@ -761,6 +786,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
   }
   if (actionQueue) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(executorKeys) }, "action executors may connect");
   if (connectors) log.info({ port: cfg.peerRelay.port, connectors: Object.keys(cfg.connectors), via: cfg.gitlab?.via }, "connectors may connect");
+  if (codeCalls) log.info({ port: cfg.peerRelay.port, repos: Object.keys(cfg.investigate!.repos) }, "the investigation workspace's executor may connect");
   if (clusterReader) log.info({ port: cfg.peerRelay.port, clusters: Object.keys(cfg.clusterReaders.clusters), entries: cfg.clusterReaders.entries }, "cluster readers may connect");
 
   if (cfg.o2Gateway.enabled || cfg.jobsApi.enabled || hasAgentRoutes(cfg, extensions.peerRoutes) || agentNames.length > 0) {
@@ -774,7 +800,9 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
       const inChannels = extensions.peerRoutes.filter((r) => r.allowedChannels.length || !r.allowedDmUsers.length).map((r) => r.name);
       const whereIssues = [
         ...followIssues(agents, ["triage", ...Object.keys(cfg.routes), ...agentNames, ...Object.keys(cfg.a2a.agents)], inChannels),
-        ...outputIssues(agents, (agent) => (agent === "triage" ? FULL_SCHEMA : undefined)),
+        // An answer that source code may have shaped is told without its texts: a `where` on one would never match.
+        ...outputIssues(agents, (agent) => (agent !== "triage" ? undefined : cfg.investigate ? CODE_FREE_SCHEMA : FULL_SCHEMA)),
+        ...requiresIssues(agents, (p) => index.get(p)),
       ];
       if (whereIssues.length) throw new Error(`invalid agents: ${whereIssues.join("; ")}`);
       const versions = entryVersions(cfg, index);
@@ -890,6 +918,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
           captureContent: cfg.telemetry.captureContent,
           shorten: o2Shortener(cfg.mcp.servers, process.env),
           ...(clusterReader && { clusters: clusterReader }),
+          ...(codeCalls && { code: createInvestigator({ cfg: cfg.investigate!, calls: codeCalls, hub: mcp, captureContent: cfg.telemetry.captureContent, maxChars: cfg.agent.toolOutputChars, log }) }),
           ...(cfg.triage.grouping.enabled && database && { incidents: new PgIncidents(database, new PgSessions()) }),
           // Only counts in the catalog's metrics, as admission's routing does.
           ...(catalog && {
@@ -915,9 +944,10 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
         // Two workers, one set of series: counters summed.
         ...(inbox && { inbox: inboxMetrics }),
         ...(flows && { flows }),
-        ...((gitlab || github) && { forge: forgeMetrics() }),
+        ...(hasForgeMetrics && { forge: forgeMetrics() }),
         ...(cfg.sessionLog.runs !== "off" && { sessionLog: { render: renderSessionLogMetrics } }),
         ...(ruleTickets && { ruleTickets }),
+        ...(actions && { actions }),
         extensions,
         draining: () => shuttingDown,
       });
@@ -929,7 +959,7 @@ async function start(o: ServerOptions, opened: (() => unknown)[]): Promise<Shutd
 
   // Without agent runs the port has these APIs alone: stopping writes and reading tasks need no model.
   if (!port && Object.keys(apiRoutes).length > 0) {
-    const metrics = createMetrics({ ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...(flows && { flows }), ...((gitlab || github) && { forge: forgeMetrics() }), extensions, draining: () => shuttingDown });
+    const metrics = createMetrics({ ...(actions && { actions }), ...(database && { database }), ...(inbox && { inbox: inboxMetrics }), ...(flows && { flows }), ...(hasForgeMetrics && { forge: forgeMetrics() }), extensions, draining: () => shuttingDown });
     port = createPortServer({ routes: apiRoutes, log, name: "api", metrics });
     await port.listen(cfg.o2Gateway.port);
     log.info({ port: cfg.o2Gateway.port, paths: Object.keys(apiRoutes) }, "api listening");

@@ -2,12 +2,20 @@ import { randomBytes } from "node:crypto";
 import pg from "pg";
 import { pino } from "pino";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createTicketType, type TicketParams } from "../src/actions/create-ticket.js";
+import { ActionService } from "../src/actions/service.js";
+import { acceptTicket, ticketRun } from "../src/actions/ticket-tool.js";
+import type { ActionType } from "../src/actions/types.js";
 import { AGENT_TIMER } from "../src/agents/deliveries.js";
+import { actionsSchema } from "../src/config/actions.js";
+import { createTicketSchema } from "../src/config/create-ticket.js";
 import { migrate } from "../src/db/migrate.js";
 import type { RunInput } from "../src/runs/types.js";
 import { PgSessions } from "../src/sessions/pg.js";
 import { fireDueTimers } from "../src/timers/index.js";
+import type { Tx } from "../src/store/index.js";
 import { PgTimers } from "../src/timers/store.js";
+import { PgWriteControls } from "../src/write-controls/postgres.js";
 import { PgIncidents } from "../src/triage/incidents.js";
 import { BASE, FAKE_SLACK_SQL, pod, type PodOptions } from "./fixtures/inbox-pod.js";
 
@@ -42,7 +50,7 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
   });
   beforeEach(async () => {
     lines = [];
-    await sql("TRUNCATE fake_slack, inbox_events, timers, agent_subjects, wrong_answers, session_entries, session_leases, session_erasures, reply_outbox, agents, agent_runs, runs, sessions, alert_incidents, alert_incident_members, triage_firings, triage_threads CASCADE");
+    await sql("TRUNCATE fake_slack, inbox_events, timers, agent_subjects, wrong_answers, session_entries, session_leases, session_erasures, actions, action_audit, reply_outbox, agents, agent_runs, runs, sessions, alert_incidents, alert_incident_members, triage_firings, triage_threads CASCADE");
   });
   afterEach(async () => void (await Promise.all(pods.splice(0).map((p) => p.stop()))));
   afterAll(() => sql(`DROP DATABASE ${name} WITH (FORCE)`, [], admin!));
@@ -149,6 +157,81 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       expect(await stored()).toBe(before);
     });
 
+    it.each([["an alert", null], ["a person", "U7"]])("is %s's to stop, as what led to it, while it waits and while it runs", async (_, by) => {
+      const now = { later: agent({ where: FALSE, channels: ["C1"] }, { reply: "thread" }) };
+      // The Pod has not loaded the agent's pack: the delivery waits.
+      const p = start({ agents: now, grouping: true, remembers: true, loaded: [], ...(by ? verdicts("real", "false_positive") : verdicts("false_positive")) });
+      await alert(p);
+      if (by) {
+        await expect.poll(() => p.inputs.filter(isFull).length, { timeout: 10_000 }).toBe(1);
+        await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE state IN ('queued', 'claimed')")).length, { timeout: 10_000 }).toBe(0);
+        await p.mention("EvAgain", "1796549790.000001", "triage again", TS);
+      }
+      const waits = () => sql("SELECT s.given->>'by' AS by FROM inbox_events e JOIN agent_subjects s ON s.delivery = e.dedupe_key WHERE e.kind LIKE 'agent.subject:%' AND e.state = 'queued'");
+      await expect.poll(waits, { timeout: 10_000 }).toEqual([{ by }]);
+      await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE state = 'claimed'")).length, { timeout: 10_000 }).toBe(0);
+      const cancel = (user: string) => p.db.transaction((tx) => p.sessionLog.cancel(tx, { key: `slack:T1:C1:${TS}`, user, admin: false, event: `c-${user}`, visibility: { kind: "org" } }));
+      if (by) expect(await cancel("U8")).toEqual({ stopped: 0, others: true });
+      // A Pod that has it runs it, in the name of whoever asked.
+      const b = start({ agents: now, grouping: true, remembers: true });
+      await idle();
+      expect(given(b)).toHaveLength(1);
+      expect(await sql("SELECT asked_by FROM runs WHERE route = 'later'")).toEqual([{ asked_by: by }]);
+    });
+
+    it.each([false, true])("is another person's to stop once their conclusion has taken the delivery over, cancelled before: %s", async (before) => {
+      const now = { later: agent({ where: FALSE, channels: ["C1"] }, { reply: "thread" }) };
+      const p = start({ agents: now, grouping: true, remembers: true, loaded: [], ...verdicts("false_positive") });
+      const by = async () => (await sql("SELECT given->>'by' AS by FROM agent_subjects"))[0]?.by;
+      await alert(p);
+      await expect.poll(by, { timeout: 10_000 }).toBeNull();
+      await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE state = 'queued' AND kind LIKE 'agent.subject:%'")).length, { timeout: 10_000 }).toBe(1);
+      const cancel = (user: string, event = `c-${user}`) => p.db.transaction((tx) => p.sessionLog.cancel(tx, { key: `slack:T1:C1:${TS}`, user, admin: false, event, visibility: { kind: "org" } }));
+      await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE state = 'claimed'")).length, { timeout: 10_000 }).toBe(0);
+      if (before) {
+        expect(await cancel("U8", "first")).toEqual({ stopped: 1, others: false });
+        expect(await cancel("U8", "again")).toEqual({ stopped: 0, others: false });
+      }
+      await p.mention("EvAgain", "1796549790.000001", "triage again", TS);
+      await expect.poll(by, { timeout: 10_000 }).toBe("U7");
+      await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE state = 'claimed'")).length, { timeout: 10_000 }).toBe(0);
+      expect(await cancel("U8")).toEqual({ stopped: 0, others: true });
+      expect(await cancel("U7")).toEqual({ stopped: 1, others: false });
+      // Once it is no longer the subject's, it is nobody's concern.
+      await sql("DELETE FROM run_stops");
+      await sql("UPDATE agent_subjects SET delivery = NULL");
+      expect(await cancel("U8")).toEqual({ stopped: 0, others: false });
+    });
+
+    it("leaves its subject open when a person stops the answer before it is posted", async () => {
+      const p = start({ agents: { later: agent({ where: FALSE, channels: ["C1"] }, { reply: "thread" }) }, grouping: true, ...verdicts("false_positive") });
+      const finish = p.sessionLog.finish.bind(p.sessionLog);
+      p.sessionLog.finish = async (...a) => {
+        const r = await finish(...a);
+        if (a[0]?.spec.route === "later") await sql("INSERT INTO run_stops (flow_id, event, session_id, stopped_by) SELECT flow_id, 'c', gen_random_uuid(), 'slack:U7' FROM runs WHERE route = 'later'");
+        return r;
+      };
+      await alert(p);
+      await idle();
+      expect(outcomes(p)).toEqual(["later cancelled"]);
+      expect(await answers()).toEqual([]);
+      const subjects = JSON.stringify(await sql("SELECT * FROM agent_subjects"));
+      expect(subjects).toContain("false_positive");
+      expect(subjects).not.toContain('"ended":true');
+    });
+
+    it("is an admin's to stop when an older version did not store who asked", async () => {
+      const agents = { any: agent({}) };
+      const p = start({ agents, loaded: [], ...verdicts("false_positive") });
+      await alert(p);
+      await expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE source = 'agent' AND state = 'queued'")).length, { timeout: 10_000 }).toBe(1);
+      await sql("UPDATE inbox_events SET payload = (payload::jsonb - 'for')::json WHERE source = 'agent'");
+      await sql("UPDATE agent_subjects SET given = given - 'by'");
+      start({ agents });
+      await idle();
+      expect(await sql("SELECT asked_by FROM runs WHERE route = 'any'")).toEqual([{ asked_by: "" }]);
+    });
+
     it("is overruled by `triage again`, which an update of the first does not undo", async () => {
       const p = start({ agents: LATER, grouping: true, remembers: true, ...verdicts("false_positive", "real", "false_positive") });
       await alert(p);
@@ -160,6 +243,43 @@ describe.skipIf(!admin)("run.completed", { timeout: 40_000 }, () => {
       await idle();
       expect(p.inputs.filter(isFull)).toHaveLength(3);
       expect(await timers()).toEqual(["cancelled"]);
+    });
+
+    it("refuses a proposal on a conclusion that no longer holds, also after an approval, and then leaves the alert open", async () => {
+      const settings = { mode: "ask" as const, approvers: ["U0ALICE"] };
+      const agents = { filing: agent({ where: FALSE, channels: ["C1"] }, { actions: { create_ticket: { project: "OPS", ...settings } } }) };
+      const ticket = createTicketSchema.parse({ project: "OPS", ...settings });
+      let service: ActionService;
+      let gone = true;
+      const results: string[] = [];
+      const p = start({
+        agents,
+        remembers: true,
+        ...verdicts("false_positive", "false_positive", "real"),
+        actions: (run) => ticketRun(() => service, { agents: { filing: ticket }, platforms: [{ baseUrl: BASE, orgs: { default: "o2" } }], log }, run),
+        during: async (input) => {
+          const tool = input.runTools?.({ softDeadline: 0 })[0];
+          if (tool) results.push(((await tool.execute("t1", { summary: "s", description: "d" })).content[0] as { text: string }).text);
+        },
+      });
+      const accept = acceptTicket(p.deliveries, [{ baseUrl: BASE, orgs: { default: "o2" } }]);
+      const type = createTicketType({ agents: { filing: ticket }, accept: async (tx: Tx, params: TicketParams) => (gone ? "the conclusion it rests on no longer holds" : accept(tx, params)) } as never);
+      service = new ActionService({ cfg: actionsSchema.parse({}), db: p.db, controls: new PgWriteControls([]), exemptions: undefined as never, catalog: undefined as never, cards: { post: async () => "1.0", update: async () => {}, notice: async () => {} }, groupMembers: async () => [], auditors: [], log, types: [type as ActionType], routes: { filing: { actions: { create_ticket: settings } } } });
+      await alert(p);
+      await idle();
+      expect(results).toEqual([expect.stringContaining("no longer holds")]);
+      // The subject is open: the same answer to `triage again` starts the agent again.
+      gone = false;
+      await p.mention("EvAgain", "1796549790.000001", "triage again", TS);
+      await idle();
+      expect(results.at(-1)).toContain("awaiting approval");
+      // The run's proposal stood, so the subject is closed; a contradiction still voids the approval.
+      await p.mention("EvThird", "1796549791.000001", "triage again", TS);
+      await idle();
+      expect(results).toHaveLength(2);
+      const [a] = await sql("SELECT id, params_hash FROM actions");
+      expect(await service.approve(a!.id, a!.params_hash, "U0ALICE", "C1")).toMatchObject({ ok: false, message: expect.stringContaining("no longer holds") });
+      expect(await sql("SELECT state FROM actions")).toEqual([{ state: "void" }]);
     });
 
     it("starts nothing once its alert was merged into another's incident during the delay", async () => {

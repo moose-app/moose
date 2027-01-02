@@ -32,7 +32,8 @@ config:
   # a2a:
   #   agents:
   #     storage: { displayName: Storage agent, description: "What the storage team knows", url: "https://storage-agent.example.com/a2a" }
-  # The relay port, which cluster readers, job runners, action executors, connectors and extensions' callers dial out to;
+  # The relay port, which cluster readers, job runners, action executors, connectors, the investigation workspace and
+  # extensions' callers dial out to;
   # it must differ from slack.port and o2Gateway.port.
   # peerRelay:
   #   port: 3002                     # default
@@ -115,6 +116,13 @@ config:
   # Change code on request (docs/code-changes.md); Secret: GITLAB_PUBLISH_TOKEN, a second bot account;
   # with gitlab.via, in the connector's Secret instead.
   # codeChanges: { repos: { app: { project: group/project } }, gitlabUsers: [1234] }
+  # Read-only code investigation from alert triages (docs/design/036); Secret: MOOSE_INVESTIGATE_KEY. Opens the relay
+  # port's /runners/v1/calls/. Each repository is pinned by the running image (images) or by the time of the alert (at).
+  # investigate:
+  #   keyFromEnv: MOOSE_INVESTIGATE_KEY
+  #   repos:
+  #     payment-api: { description: Payments API, link: "https://gitlab.example.com/payments/payment-api", channels: [C0123456789], images: [registry.example.com/payments/payment-api] }
+  #     cluster-config: { description: Per-cluster config, link: "https://gitlab.example.com/payments/cluster-config", channels: [C0123456789], at: alert }
   telemetry:
     captureContent: false   # true: prompts/replies on trace spans (see config example)
   logLevel: info
@@ -261,20 +269,21 @@ service:
   o2Port: ""         # the O2 entry's Service port; empty: config.o2Gateway.port. In-cluster only, never on the Ingress
 
 # The relay port's own Service and optional Ingress (templates/peer-relay.yaml; rendered when
-# config.clusterReaders.clusters, config.jobQueue.runners, config.connectors, an executor in config.actions or
-# peerRelay.extensionPaths is set). The edge needs a proxy read timeout of at least 30 s (a poll holds up to 20 s), a
-# source allowlist and a per-key rate limit: a stolen key can take work and post results. On the allowlist: the sources
-# of cluster readers (docs/design/020), action executors (docs/actions.md), job runners (docs/design/019), connectors
-# (docs/design/027) and extensions' callers.
+# config.clusterReaders.clusters, config.jobQueue.runners, config.connectors, config.investigate, an executor in
+# config.actions or peerRelay.extensionPaths is set). The edge needs a proxy read timeout of at least 30 s (a poll
+# holds up to 20 s), a source allowlist and a per-key rate limit: a stolen key can take work and post results. On the
+# allowlist: the sources of cluster readers (docs/design/020), action executors (docs/actions.md), job runners
+# (docs/design/019), connectors (docs/design/027), the investigation workspace (docs/design/036) and extensions' callers.
 # With job runners the edge must take request bodies of 16 MB on /runners/v1/ (ingress-nginx, 1 MB by default:
-# nginx.ingress.kubernetes.io/proxy-body-size: 16m).
+# nginx.ingress.kubernetes.io/proxy-body-size: 16m); the workspace's results are at most 512 KB.
 peerRelay:
   service:
     port: 80
   # Path prefixes that an extension in the image serves on the relay port (docs/design/026-extensions.md), e.g.
   # [/example/v1/], each matching ^/[a-z][a-z0-9-]*/v[0-9]+/$. When not empty the relay port opens, each path is added
   # to the relay Ingress, and networkPolicy.peerRelay is required. The bot's own paths
-  # (/clusters/v1/, /runners/v1/, /executors/v1/, /connectors/v1/) open with their configuration and are refused here.
+  # (/clusters/v1/, /runners/v1/, /runners/v1/calls/, /executors/v1/, /connectors/v1/) open with their configuration and
+  # are refused here.
   extensionPaths: []
   ingress:
     enabled: false
@@ -295,8 +304,8 @@ networkPolicy:
     - namespaceSelector:
         matchLabels: { kubernetes.io/metadata.name: openobserve }
   # Peers of the relay port, e.g. the edge or the egress of what dials in: [{ namespaceSelector: {...}, podSelector: {...} }].
-  # Required while a cluster reader, action executor, job runner or connector is
-  # configured, or peerRelay.extensionPaths is set (add their sources): an empty list would block them all.
+  # Required while a cluster reader, action executor, job runner, connector or investigation workspace is configured,
+  # or peerRelay.extensionPaths is set (add their sources): an empty list would block them all.
   peerRelay: []
   # Peers of the GitLab webhook port, e.g. the edge. Required with config.gitlab, unless config.gitlab.via is set
   # and GitLab does not post here directly.

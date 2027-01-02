@@ -7,6 +7,7 @@ import { a2aIssues, a2aSchema, a2aTokens } from "./a2a.js";
 import { agentsIssues, agentsSchema } from "./agents.js";
 import { codeChangesIssues, codeChangesSchema } from "./code-changes.js";
 import { connectorsIssues, connectorsSchema } from "./connectors.js";
+import { investigateIssues, investigateSchema } from "./investigate.js";
 import { reviewIssues, reviewSchema } from "./review.js";
 import { actionsIssues, actionsSchema, executorClusters } from "./actions.js";
 import { githubSchema } from "./github.js";
@@ -691,6 +692,8 @@ const fileSchema = z.object({
   jobQueue: jobQueueSchema,
   // Private network connectors that dial out to the relay port (docs/design/027).
   connectors: connectorsSchema,
+  // The investigation workspace (docs/design/036): repositories triages may read, pinned by version or by time.
+  investigate: investigateSchema.optional(),
   tasksApi: tasksApiSchema,
   handover: handoverSchema,
   incidentRecord: incidentRecordSchema,
@@ -934,7 +937,7 @@ const fileSchema = z.object({
     if (!sees) ctx.addIssue({ code: "custom", path: ["agent", "images", "enabled"], message: "needs a model with vision: true (or llm.vision) in the O2 assistant's chain (o2Gateway.chain, else agent)" });
     if (cfg.agent.images.maxBytes > cfg.agent.images.maxTotalBytes) ctx.addIssue({ code: "custom", path: ["agent", "images", "maxBytes"], message: "must not exceed maxTotalBytes" });
   }
-  for (const issue of [...routineIssues(cfg), ...writeControlsIssues(cfg), ...codeChangesIssues(cfg), ...connectorsIssues(cfg), ...actionsIssues(cfg), ...reviewIssues(cfg), ...ruleTicketsIssues(cfg), ...spellingIssues(cfg)]) ctx.addIssue({ code: "custom", ...issue });
+  for (const issue of [...routineIssues(cfg), ...writeControlsIssues(cfg), ...codeChangesIssues(cfg), ...connectorsIssues(cfg), ...investigateIssues(cfg), ...actionsIssues(cfg), ...reviewIssues(cfg), ...ruleTicketsIssues(cfg), ...spellingIssues(cfg)]) ctx.addIssue({ code: "custom", ...issue });
   const t = cfg.triage;
   // A run's evidence names its org by the server it queried: one server, one org of one platform.
   const triageServer = new Map<string, string>();
@@ -996,19 +999,20 @@ const fileSchema = z.object({
   for (const issue of a2aIssues(cfg, routeNames)) ctx.addIssue({ code: "custom", ...issue });
   const agentRoutes = ["triage", ...Object.keys(cfg.routes).filter((n) => !(BUILTIN_ROUTES as readonly string[]).includes(n))];
   for (const issue of agentsIssues(cfg, routeNames, agentRoutes)) ctx.addIssue({ code: "custom", ...issue });
+  const runners = Object.keys(cfg.jobQueue.runners).length > 0;
+  // The relay port is open while a component dials out to it: a cluster reader, an action executor, a job runner,
+  // a connector, the investigation workspace's executor or an extension's caller.
+  const relay = Object.keys(cfg.clusterReaders.clusters).length > 0 || runners || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0 || !!cfg.investigate;
   if (cfg.gitlab) {
     if (!cfg.database) ctx.addIssue({ code: "custom", path: ["gitlab"], message: "needs database: events are queued in PostgreSQL" });
-    const relay = Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0 || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0;
     const taken = [cfg.slack.port, cfg.o2Gateway.port, ...(relay ? [cfg.peerRelay.port] : [])];
     if (taken.includes(cfg.gitlab.port)) ctx.addIssue({ code: "custom", path: ["gitlab", "port"], message: `must differ from the other ports (${taken.join(", ")})` });
   }
   if (cfg.github) {
     if (!cfg.database) ctx.addIssue({ code: "custom", path: ["github"], message: "needs database: events are queued in PostgreSQL" });
-    const relay = Object.keys(cfg.clusterReaders.clusters).length > 0 || Object.keys(cfg.jobQueue.runners).length > 0 || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0;
     const taken = [cfg.slack.port, cfg.o2Gateway.port, ...(cfg.gitlab ? [cfg.gitlab.port] : []), ...(relay ? [cfg.peerRelay.port] : [])];
     if (taken.includes(cfg.github.port)) ctx.addIssue({ code: "custom", path: ["github", "port"], message: `must differ from the other ports (${taken.join(", ")})` });
   }
-  const runners = Object.keys(cfg.jobQueue.runners).length > 0;
   for (const entry of ["slack", "triage"] as const) {
     if (cfg.inbox[entry] && !cfg.database) ctx.addIssue({ code: "custom", path: ["inbox", entry], message: "needs database: events are stored in PostgreSQL" });
   }
@@ -1030,8 +1034,8 @@ const fileSchema = z.object({
     // It is served on the in-cluster port.
     if (cfg.o2Gateway.port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["o2Gateway", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
   }
-  // The relay port is public and separate from the Slack and O2 entry ports whenever a cluster reader or executor, a runner or a connector uses it.
-  if (Object.keys(cfg.clusterReaders.clusters).length > 0 || runners || Object.keys(executorClusters(cfg.actions)).length > 0 || Object.keys(cfg.connectors).length > 0) {
+  // The relay port is public and separate from the Slack and O2 entry ports whenever any component dials out to it.
+  if (relay) {
     const port = cfg.peerRelay.port;
     if (port === cfg.slack.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from slack.port (${cfg.slack.port})` });
     if (port === cfg.o2Gateway.port) ctx.addIssue({ code: "custom", path: ["peerRelay", "port"], message: `must differ from o2Gateway.port (${cfg.o2Gateway.port})` });
@@ -1069,6 +1073,8 @@ export interface Secrets {
   runners?: ReturnType<typeof runnerAccess>;
   /** Each private network connector's keys. */
   connectorKeys?: Record<string, string[]>;
+  /** Keys of each investigation workspace executor (investigate). */
+  investigateKeys?: Record<string, string[]>;
   /** Keys of the task API's callers (tasksApi.callers). */
   tasksApiKeys?: Record<string, string[]>;
   /** MCP requester JWT signing key as PKCS#8 PEM (and its next rotation), from MCP_REQUESTER_SIGNING_KEY(_NEXT); set when a server has auth "requester". */
@@ -1272,6 +1278,12 @@ export function loadConfig(
     [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat()],
     "connectors",
   );
+  const investigateKeyMap = clusterKeys(
+    env,
+    file.investigate ? { workspace: { keyFromEnv: file.investigate.keyFromEnv, ...(file.investigate.nextKeyFromEnv && { nextKeyFromEnv: file.investigate.nextKeyFromEnv }) } } : {},
+    [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat(), ...Object.values(connectorKeyMap).flat()],
+    "investigate",
+  );
   const requesterSigningKeys = file.mcp.servers.some((s) => s.auth === "requester") ? requesterSigning(env) : undefined;
   // Not required: without them the bot still starts (Slack, O2), and Confluence targets fail with an owner notice.
   const confluence = env.CONFLUENCE_EMAIL && env.CONFLUENCE_WRITE_TOKEN ? { email: env.CONFLUENCE_EMAIL, token: env.CONFLUENCE_WRITE_TOKEN } : undefined;
@@ -1290,8 +1302,17 @@ export function loadConfig(
     writeControlKeys: Object.values(file.writeControls.apiKeys).flatMap((k) => env[k.keyFromEnv] || []),
     clusterKeys: clusterKeyMap,
     executorKeys: executorKeyMap,
-    runners: runnerAccess(env, file.jobQueue.runners, [o2AgentKey, ...Object.values(jobKeyMap ?? {}), admissionKeyValue, ...Object.values(clusterKeyMap).flat(), ...Object.values(executorKeyMap).flat(), ...Object.values(connectorKeyMap).flat()]),
+    runners: runnerAccess(env, file.jobQueue.runners, [
+      o2AgentKey,
+      ...Object.values(jobKeyMap ?? {}),
+      admissionKeyValue,
+      ...Object.values(clusterKeyMap).flat(),
+      ...Object.values(executorKeyMap).flat(),
+      ...Object.values(connectorKeyMap).flat(),
+      ...Object.values(investigateKeyMap).flat(),
+    ]),
     connectorKeys: connectorKeyMap,
+    investigateKeys: investigateKeyMap,
     tasksApiKeys: tasksApiKeys(env, file.tasksApi.callers, [
       o2AgentKey,
       ...Object.values(jobKeyMap ?? {}),
@@ -1299,6 +1320,7 @@ export function loadConfig(
       ...Object.values(clusterKeyMap).flat(),
       ...Object.values(executorKeyMap).flat(),
       ...Object.values(connectorKeyMap).flat(),
+      ...Object.values(investigateKeyMap).flat(),
       ...Object.values(file.jobQueue.runners).flatMap((r) => [env[r.keyFromEnv], r.nextKeyFromEnv ? env[r.nextKeyFromEnv] : undefined]),
     ]),
     requesterSigning: requesterSigningKeys,

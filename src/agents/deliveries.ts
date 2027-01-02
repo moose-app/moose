@@ -15,7 +15,7 @@ import type { RunManager } from "../runs/manager.js";
 import type { DurableEntries } from "../entries/durable.js";
 import type { RunInput } from "../runs/types.js";
 import { attach } from "../sessions/attach.js";
-import { cause, flow, inFlow, SessionErased } from "../sessions/cause.js";
+import { cause, flow, inFlow, Withdrawn } from "../sessions/cause.js";
 import type { SessionLog } from "../sessions/log.js";
 import type { SkillPackIndex } from "../skillpacks/index.js";
 import { slackPlace } from "../sessions/places.js";
@@ -68,9 +68,13 @@ const clock = async (tx: Tx) => (await pgTx(tx).query<{ at: Date }>("SELECT cloc
 
 type Agents = NonNullable<Config["agents"]>;
 type Keys = Given["keys"];
-/** `at`, when it was asked, only if the inbox event comes later than that. */
-type Payload = { event: PostedEvent; team: string; asked: { keys: Keys; at?: string } };
-type SubjectPayload = { event: Pick<PostedEvent, "name">; team: string; subject: string };
+/** `at`, when it was asked, only if the inbox event comes later than that. `by`: as `Cause.by`. */
+type Payload = { event: PostedEvent; team: string; asked: { keys: Keys; by?: string | null; at?: string } };
+/**
+ * `for`: for `cancel` to find it. Not `asked`: whether that was deleted is asked of the subject's newest event, and so is
+ * who asked (`Given.by`), since a later conclusion may take the delivery over.
+ */
+type SubjectPayload = { event: Pick<PostedEvent, "name">; team: string; subject: string; for: { keys: Keys } };
 /** What becomes an inbox event when a delay is over. */
 type Waiting = { kind: string; payload: Payload | SubjectPayload };
 /** Why an agent must not answer after all; null: its delivery ended already, and was counted unless the Pod or the commit's answer was lost. */
@@ -79,7 +83,7 @@ class Stopped extends Error {
     super(`stopped: ${outcome}`);
   }
 }
-type Outcome = "done" | "failed" | "over_limit" | "private_channel" | "superseded" | "deleted" | "removed" | "expired" | "overturned";
+type Outcome = "done" | "failed" | "over_limit" | "private_channel" | "superseded" | "deleted" | "cancelled" | "removed" | "expired" | "overturned" | "unconfigured_platform";
 
 const question = (reply: "none" | "thread") =>
   [
@@ -88,8 +92,22 @@ const question = (reply: "none" | "thread") =>
     reply === "thread" ? "Your answer is posted in the event's Slack thread." : "Your answer is only recorded; nobody is sent it.",
   ].join(" ");
 
+/** A run of an agent that has `actions`, for the tools that propose them. */
+export interface AgentRun {
+  agent: string;
+  event: PostedEvent;
+  /** That of the conclusions, when the event is one: `toActOn` answers for it. */
+  subject?: string | undefined;
+  channel: string;
+  threadTs: string;
+  /** A proposal was refused because the conclusion no longer holds: the run then leaves its subject open. */
+  overturned: () => void;
+}
+
 export interface AgentDeliveriesOptions {
-  cfg: Pick<Config, "slack" | "agent" | "agents">;
+  cfg: Pick<Config, "slack" | "agent" | "agents" | "triage">;
+  /** What the run of an agent with `actions` gets besides: its tools, and what they keep of it. */
+  actions?: (run: AgentRun) => Pick<RunInput, "runTools" | "keep" | "commandRan">;
   db: Transactor;
   inbox: PgInbox;
   /** Read on each delivery: they start after the entry. */
@@ -129,10 +147,28 @@ export class AgentDeliveries {
 
   /** The agents that get `event`. */
   matching(event: PostedEvent): string[] {
+    return this.knownSource(event) ? this.subscribers(event) : [];
+  }
+
+  /** For an entry, once per post: whether any agent gets it. Says which do not for its platform. */
+  takes(event: PostedEvent): boolean {
+    const names = this.subscribers(event);
+    if (this.knownSource(event)) return names.length > 0;
+    for (const name of names) this.end(name, event.name, "unconfigured_platform", { event: event.key });
+    return false;
+  }
+
+  private subscribers(event: PostedEvent): string[] {
     if (event.depth > MAX_DEPTH) return [];
     return Object.entries(this.agents)
       .filter(([name, a]) => !event.by?.includes(name) && a.on.some((on) => matches(on, event)))
       .map(([name]) => name);
+  }
+
+  /** An alert from a platform or org that `triage.platforms` does not list may be anyone's: it starts no agent. */
+  private knownSource({ data }: PostedEvent): boolean {
+    const alert = data.alert;
+    return !isObj(alert) || this.o.cfg.triage.platforms.some((p) => p.baseUrl === alert.url && typeof alert.org === "string" && Object.hasOwn(p.orgs, alert.org));
   }
 
   /** False when its channel is private and not for agents: then none of it is stored. If Slack does not say in time, `run` asks. */
@@ -157,12 +193,14 @@ export class AgentDeliveries {
   /**
    * Stores a delivery for each agent that gets the event, in the transaction that stores the event. `keys`: the sessions
    * it belongs to, its thread's too. `stored`: the event's own id in the inbox; without one the first delivery stands for
-   * it. Returns that id, if any; a random one while the delivery waits for its time.
+   * it. `by`: as `Cause.by`; what a person's run leads to is theirs to stop. Returns that id, if any; a random one while
+   * the delivery waits for its time.
    */
-  async store(tx: Tx, event: PostedEvent, o: { team: string; keys: Keys; stored?: string | undefined }): Promise<string | undefined> {
+  async store(tx: Tx, event: PostedEvent, o: { team: string; keys: Keys; by: string | null | undefined; stored?: string | undefined }): Promise<string | undefined> {
     let id = o.stored;
+    const { by } = o;
     for (const name of this.matching(event)) {
-      const add = () => this.deliver(tx, name, event, `${event.key}:${name}`, { kind: deliveryKind(name), payload: { event, team: o.team, asked: { keys: o.keys } } });
+      const add = () => this.deliver(tx, name, event, `${event.key}:${name}`, { kind: deliveryKind(name), payload: { event, team: o.team, asked: { keys: o.keys, ...(by !== undefined && { by }) } } });
       const added = await (id === undefined || flow.getStore() !== undefined ? add() : inFlow({ flowId: id }, add));
       id ??= added;
     }
@@ -252,10 +290,10 @@ export class AgentDeliveries {
     const about = event.about && { about: { ...event.about, threads: [] } };
     // A deletion in a thread that is not named here is found by the alert's key, which its session has too.
     const kept = (key: string) => !key.startsWith("slack:") || threads.some((t) => key.startsWith(sessionKey.slack(team, t.channel, "")));
-    const at = (t: About["threads"][number]): Given => ({ event: { ...event, ...about, data, channel: t.channel, threadTs: t.ts }, team, keys: [...new Set([sessionKey.slack(team, t.channel, t.ts), ...keys.filter(kept)])] as Keys });
+    const at = (t: About["threads"][number]): Given => ({ event: { ...event, ...about, data, channel: t.channel, threadTs: t.ts }, team, by: cause.getStore()?.by, keys: [...new Set([sessionKey.slack(team, t.channel, t.ts), ...keys.filter(kept)])] as Keys });
     if (!event.about) {
       const g = threads[0] && at(threads[0]);
-      if (g && (await this.asked(tx, g.keys))) await this.store(tx, g.event, g);
+      if (g && (await this.asked(tx, g.keys))) await this.store(tx, g.event, { ...g, by: g.by });
       return { data, overturned };
     }
     const givens = threads.map(at);
@@ -297,7 +335,8 @@ export class AgentDeliveries {
     else if (next.askedLast!.event === event.key && s.given?.event.key !== event.key) now.given = { ...given!, at: await clock(tx) };
     if (delivery === "start") {
       const key = `${inboxSession(name, event)}:${++now.deliveries}`;
-      await this.deliver(tx, name, now.given!.event, key, { kind: `${SUBJECT_KIND}${name}`, payload: { event: { name: event.name }, team: now.given!.team, subject } });
+      const { team, keys } = now.given!;
+      await this.deliver(tx, name, now.given!.event, key, { kind: `${SUBJECT_KIND}${name}`, payload: { event: { name: event.name }, team, subject, for: { keys } } });
       now.delivery = key;
     } else if (delivery === "end") {
       for (const t of await this.timers.pending(tx, inboxSession(name, event))) if (t.key === s.delivery) await this.timers.cancel(tx, t.id);
@@ -339,11 +378,18 @@ export class AgentDeliveries {
     const { cfg, db, inbox, log } = this.o;
     const n = cfg.agent.concurrency.subscribed;
     const worker = new InboxWorker({ db, inbox, holder, log, settleMs: 0, concurrency: n, total: n, maxEvents: 1, pollMs: 1000, ...o });
-    const handles = handler((e) => this.run(e), async (_tx, e) => this.dead(e), { erased: async (_tx, e) => this.erased(e) });
+    const handles = handler((e) => this.run(e), async (_tx, e) => this.dead(e), {
+      erased: async (_tx, e) => this.withdrawn(e, "deleted"),
+      cancelled: (e) => this.withdrawn(e, "cancelled"),
+    });
+    const onAlerts = Object.keys(this.agents).filter((name) => this.agents[name]!.on.some((on) => on.event.startsWith("alert.")));
+    if (onAlerts.length && !cfg.triage.platforms.length) log.warn({ agents: onAlerts }, "no alert starts these agents: triage.platforms lists no platform");
     for (const [name, a] of Object.entries(this.agents)) {
       // A step pack is for the routine engine alone.
       const missing = a.packs.filter((p) => packs.get(p)?.body === undefined || packs.get(p)?.pipeline);
+      const changed = (a.actions?.create_ticket?.requires ?? []).filter((r) => packs.get(r.pack)?.digest !== r.digest).map((r) => ({ pack: r.pack, pinned: r.digest, digest: packs.get(r.pack)?.digest }));
       if (missing.length) log.error({ agent: name, packs: missing }, "agent is off: these skill packs did not load. Its events wait for a Pod where they do");
+      else if (changed.length) log.error({ agent: name, changed }, "agent is off: these skill packs have another digest than `requires` pins. Its events wait; review the pack, then change the digest");
       else for (const kind of [deliveryKind(name), `${SUBJECT_KIND}${name}`]) worker.handle(kind, { ...handles, backoffMs: o.backoffMs ?? DELIVERY_BACKOFF_MS }, name);
     }
     return worker;
@@ -370,9 +416,12 @@ export class AgentDeliveries {
       if (!given) throw new Stopped("overturned");
       return { s, given };
     };
+    // A proposal refused for its conclusion leaves the subject open: a newer one that matches starts the wait again. Any
+    // other refusal ends it, as an answer does.
+    let refused = false;
     const ending = async (tx: Tx) => {
       const { delivery: _, ...s } = (await check(tx)).s;
-      await this.subjects.save(tx, name, subject, { ...s, ended: true });
+      await this.subjects.save(tx, name, subject, { ...s, ended: !refused });
     };
     let outcome: Outcome | null;
     try {
@@ -382,7 +431,7 @@ export class AgentDeliveries {
         if (err instanceof Stopped) return false;
         throw err;
       });
-      outcome = await cause.run({ ...cause.getStore()!, keys: given.keys, at: given.at! }, () => this.act(e, name, given, { stands, ending }));
+      outcome = await cause.run({ ...cause.getStore()!, keys: given.keys, by: given.by, at: given.at! }, () => this.act(e, name, given, { stands, ending, subject, overturned: () => void (refused = true) }));
     } catch (err) {
       if (!(err instanceof Stopped)) throw err;
       outcome = err.outcome;
@@ -401,9 +450,16 @@ export class AgentDeliveries {
    * How it ended. `ending` is written with the answer, and throws if that is not to be given after all; `stands` is false
    * then.
    */
-  private async act(e: InboxEvent, name: string, { event, team, keys }: Given, { stands, ending }: { stands?: (tx: Tx) => Promise<boolean>; ending?: (tx: Tx) => Promise<void> } = {}): Promise<Outcome> {
+  private async act(
+    e: InboxEvent,
+    name: string,
+    { event, team, keys }: Given,
+    { stands, ending, subject, overturned = () => {} }: { stands?: (tx: Tx) => Promise<boolean>; ending?: (tx: Tx) => Promise<void>; subject?: string; overturned?: () => void } = {},
+  ): Promise<Outcome> {
     const a = this.agents[name]!;
     const { channel } = event;
+    // Also for one stored before its platform left the configuration.
+    if (!this.knownSource(event)) return "unconfigured_platform";
     if (!(await this.readable(event))) return "private_channel";
     // Undefined: the message was deleted. Asked of Slack at most once.
     let asking: ReturnType<typeof this.threadOf> | undefined;
@@ -429,14 +485,16 @@ export class AgentDeliveries {
       commands: a.workspace === "command",
       ...(a.chain && { chain: a.chain }),
       ...(a.budget && { budget: { ...(a.budget.maxSteps && { maxSteps: a.budget.maxSteps }), ...(a.budget.wallClockSec && { wallClockSec: a.budget.wallClockSec }) } }),
+      ...(a.actions && this.o.actions?.({ agent: name, event, subject, channel, threadTs, overturned })),
     };
     const run = await this.runName(e, event);
+    const by = cause.getStore()?.by;
     const end = runEnd(this, { agent: name, name: run, channel, threadTs, event: { name: event.name, id: event.key }, depth: event.depth, by: event.by, alert: isObj(event.data.alert) ? event.data.alert : undefined, recordOnly: a.reply === "none", stands });
     try {
       const started = await startRun({
         runs,
         log: this.o.sessionLog,
-        spec: { name: run, work: "chat", route: name, key: sessionKey.slack(team, channel, threadTs), place: slackPlace(team, channel), private: false },
+        spec: { name: run, work: "chat", route: name, ...(by !== null && { askedBy: by ?? "" }), key: sessionKey.slack(team, channel, threadTs), place: slackPlace(team, channel), private: false },
         input,
         end,
       });
@@ -451,7 +509,8 @@ export class AgentDeliveries {
         const write: typeof handled.write = (fn) =>
           handled.write(async (tx) => {
             const stored = await fn(tx);
-            await ending?.(tx);
+            // Nothing when a person stopped it: the subject has no answer then.
+            if (stored !== undefined) await ending?.(tx);
             return stored;
           });
         await inboxRun.run({ ...handled, write }, () => this.reply({ kind: "slack", channel, threadTs }, r.answer));
@@ -459,8 +518,8 @@ export class AgentDeliveries {
       await end.send(r);
       return "done";
     } catch (err) {
-      if (!(err instanceof SessionErased)) throw err;
-      return "deleted";
+      if (!(err instanceof Withdrawn)) throw err;
+      return err.why === "erased" ? "deleted" : "cancelled";
     }
   }
 
@@ -484,10 +543,10 @@ export class AgentDeliveries {
     return root;
   }
 
-  /** The thread's stored content was deleted while the delivery waited. */
-  erased(e: InboxEvent): void {
+  /** The thread's stored content was deleted while the delivery waited, or a person stopped it. */
+  private withdrawn(e: InboxEvent, outcome: "deleted" | "cancelled"): void {
     const { event } = e.payload as unknown as Payload;
-    this.end(agentOf(e.kind), event.name, "deleted", { event: event.key });
+    this.end(agentOf(e.kind), event.name, outcome, { event: event.key });
   }
 
   /** Given up on; the inbox worker has logged why. */

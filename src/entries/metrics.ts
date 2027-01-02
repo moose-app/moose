@@ -10,10 +10,10 @@ import { renderRouteDecisionMetrics } from "../router/metrics.js";
 // user or question ever becomes a label.
 
 /** `peer_task`: the task store of an extension that reaches other teams' agents. */
-export type SharedStateOp = "dedupe" | "session_lock" | "triage" | "admission" | "peer_task" | "cluster_read" | "connector";
+export type SharedStateOp = "dedupe" | "session_lock" | "triage" | "admission" | "peer_task" | "cluster_read" | "connector" | "code_call";
 
 /** Shared-state (Redis) errors this process fell back on, by operation; the shared-state client counts them. */
-export const sharedStateErrors: Record<SharedStateOp, number> = { dedupe: 0, session_lock: 0, triage: 0, admission: 0, peer_task: 0, cluster_read: 0, connector: 0 };
+export const sharedStateErrors: Record<SharedStateOp, number> = { dedupe: 0, session_lock: 0, triage: 0, admission: 0, peer_task: 0, cluster_read: 0, connector: 0, code_call: 0 };
 
 /** Counts one, for a store of an extension. */
 export function countSharedStateError(op: SharedStateOp): void {
@@ -87,6 +87,8 @@ export interface MetricsOptions {
   sessionLog?: { render(): string[] };
   /** Present when ruleTickets is on. */
   ruleTickets?: { render(): string[] };
+  /** Present with actions. */
+  actions?: { metrics(): string[] };
   /** What is plugged in, last: other teams' agents and extensions (src/app/extensions.ts). */
   extensions?: { render(): string[] };
 }
@@ -124,6 +126,7 @@ export function createMetrics(o: MetricsOptions): () => string {
       ...(o.forge?.render() ?? []),
       ...(o.sessionLog?.render() ?? []),
       ...(o.ruleTickets?.render() ?? []),
+      ...(o.actions?.metrics() ?? []),
       ...(o.extensions?.render() ?? []),
       "",
     ].join("\n");

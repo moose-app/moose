@@ -72,7 +72,7 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     const sessionLog = new SessionLog({ db, places: new Places({ slack: () => slack, log: quiet }), log: quiet, retryMs: [1] });
     const inbox = new PgInbox();
     const d = new AgentDeliveries({
-      cfg: { slack: {}, agent: { concurrency: { subscribed: 4 } }, agents: o.agents ?? { one: agent() } } as never,
+      cfg: { slack: {}, agent: { concurrency: { subscribed: 4 } }, agents: o.agents ?? { one: agent() }, triage: { platforms: [{ baseUrl: "https://o2.example.com", orgs: { default: "o2" } }] } } as never,
       db, inbox, slack: () => slack, sessions: new PgSessions(), sessionLog, log: quiet, sendRetryMs: [1, 1],
       current: async (_tx, e) => ({ ...e.data, alert: { ...(e.data.alert as object), primary: !merged.has(e.about?.subject ?? "") } }),
       notifier: () => ({ ...notifier, reply: (...a) => (o.replying ?? ((store) => store()))(() => notifier.reply(...a)) }),
@@ -107,7 +107,7 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     const threads = over.threads ?? [{ channel: "C1", ts: "1.1" }];
     return {
       name: "run.completed", key, at: new Date().toISOString(), channel: threads[0]!.channel, threadTs: threads[0]!.ts, depth: 2, by: ["triage"],
-      data: { agent: "triage", state: "done", output: { verdict, summary: `said in ${key}` }, alert: { identity: "o2" } },
+      data: { agent: "triage", state: "done", output: { verdict, summary: `said in ${key}` }, alert: { identity: "o2", org: "default", url: "https://o2.example.com" } },
       about: { subject, concluded: Date.now(), answer: `record-${subject}`, ...over, threads },
     };
   };
@@ -513,7 +513,7 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     await db.transaction((tx) => new PgSessions().resolve(tx, key));
     await send(p, about("s"));
     const posted: PostedEvent = { name: "alert.posted", key: "alert.posted:C1:1.1", at: new Date().toISOString(), channel: "C1", threadTs: "1.1", depth: 1, data: {} };
-    await db.transaction((tx) => p.d.store(tx, posted, { team: "T1", keys: [key] }));
+    await db.transaction((tx) => p.d.store(tx, posted, { team: "T1", keys: [key], by: null }));
     await erase(p, key);
     await due();
     await p.fire();

@@ -382,8 +382,10 @@ export class HttpJiraClient implements JiraApi {
     try {
       r = (await this.call("GET", `/issue/${encodeURIComponent(issueId)}?fields=project,status,resolution,resolutiondate`)) as typeof r;
     } catch (err) {
-      // 403: an issue this account may not see.
-      if (err instanceof JiraError && (err.status === 404 || err.status === 403)) return undefined;
+      if (err instanceof JiraError && err.status === 404) return undefined;
+      // 403: an issue this account may not see. A proxy, an allowlist or a CAPTCHA answers it to every request, and then
+      // `me` throws too.
+      if (err instanceof JiraError && err.status === 403) return void (await this.me());
       throw err;
     }
     const f = r.fields;

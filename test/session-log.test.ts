@@ -7,7 +7,7 @@ import { inboxRun, type InboxRun } from "../src/inbox/context.js";
 import { PgInbox } from "../src/inbox/pg.js";
 import type { RunResult } from "../src/runs/types.js";
 import { attach } from "../src/sessions/attach.js";
-import { cause, SessionErased, type Cause } from "../src/sessions/cause.js";
+import { cause, Withdrawn, type Cause } from "../src/sessions/cause.js";
 import { MAX_ENTRY_BYTES } from "../src/sessions/journal.js";
 import { runRecords, SessionLog, type EraseRequest, type RunSpec } from "../src/sessions/log.js";
 import { PgSessions, RETENTION_DAYS } from "../src/sessions/pg.js";
@@ -163,6 +163,19 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
     expect(JSON.stringify(await sql("SELECT data FROM session_entries WHERE run_id IS NOT NULL"))).not.toContain("hunter2");
   });
 
+  it("keeps what a run says of its result to others in its place, and none of it when it says nothing", async () => {
+    for (const [event, told] of [["E1", { answer: "", output: { verdict: "real" } }], ["E2", undefined]] as const) {
+      await sql("TRUNCATE session_entries CASCADE");
+      await session(thread);
+      const run = await cause.run(asked(event), () => log.start(spec({ told: () => told })));
+      await log.finish(run, result({ answer: "the code says so", output: { verdict: "real", detail: "the code says so" } }));
+      const [kept] = await bodies();
+      expect(kept.output).toEqual(told?.output);
+      // `data`, which no reader gets, has the result whole.
+      expect(JSON.stringify(kept)).not.toContain("the code says so");
+    }
+  });
+
   it("records a run and its result, and of a private one only how it ended", async () => {
     await session(thread);
     for (const [event, hidden] of [["E1", false], ["E2", true]] as const) {
@@ -226,10 +239,10 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
       expect(await erase()).toEqual({ entries: 1 });
       expect(dropped).toEqual([[alert, thread]]);
       expect((await sql("SELECT state FROM runs"))[0]).toEqual({ state: "cancelled" });
-      await expect(log.finish(looking, result())).rejects.toThrow(SessionErased);
-      await expect(cause.run(c, () => log.start(spec({ name: "r:full" })))).rejects.toThrow(SessionErased);
+      await expect(log.finish(looking, result())).rejects.toThrow(Withdrawn);
+      await expect(cause.run(c, () => log.start(spec({ name: "r:full" })))).rejects.toThrow(Withdrawn);
       // A private one neither.
-      await expect(cause.run(c, () => log.start(spec({ name: "x", private: true })))).rejects.toThrow(SessionErased);
+      await expect(cause.run(c, () => log.start(spec({ name: "x", private: true })))).rejects.toThrow(Withdrawn);
       expect(await log.stillAsked(c)).toBe(false);
       expect(await bodies()).toEqual([]);
       await say(thread, "after");
@@ -352,7 +365,7 @@ describe.skipIf(!admin)("the session log on PostgreSQL", () => {
     const failed: string[] = [];
     const until = Date.now() + 2_500;
     const loop = async (what: string, fn: () => Promise<unknown>) => {
-      while (Date.now() < until) await fn().catch((err: Error & { code?: string }) => void (err instanceof SessionErased || failed.push(`${what}: ${err.code ?? ""} ${err.message}`)));
+      while (Date.now() < until) await fn().catch((err: Error & { code?: string }) => void (err instanceof Withdrawn || failed.push(`${what}: ${err.code ?? ""} ${err.message}`)));
     };
     let n = 0;
     const work = (keys: string[], key: string) => async () => {

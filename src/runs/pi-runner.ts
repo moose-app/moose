@@ -3,7 +3,7 @@ import { getCurrentTools, type AssistantMessage, type ToolCall, type ToolResultM
 import { context as otelContext, trace } from "@opentelemetry/api";
 import type { Logger } from "pino";
 import { agentChatRequest, codeResult, executedArgs, resultData, thinkingLevel, toBeforeToolCall, toolOutput, traceToolCalls, type ToolGuard } from "../agent/index.js";
-import { mayRepeat, type RunPart } from "../agent/parts.js";
+import { isConfidential, mayRepeat, type RunPart, wasConfidential } from "../agent/parts.js";
 import { isBudgetExceeded } from "../llm/breaker.js";
 import { ModelUnavailableError, isRequestError } from "../llm/client.js";
 import { isPriced, type LlmModel, type LlmModels, type ModelPolicy } from "../llm/models.js";
@@ -12,6 +12,7 @@ import { answerLang } from "../lang.js";
 import type { PeerConsult, RunConsult } from "../peers/contract.js";
 import { endChatSpan, startChatSpan, ToolSpans, traceparentOf } from "../telemetry/spans.js";
 import { packsVersion, SkillPackIndex, skillPackTools, type SkillPack } from "../skillpacks/index.js";
+import { commandLost, EXEC_TOOL } from "../sandbox/index.js";
 import { compactToBudget } from "./budget.js";
 import type { LastTurn, Step, Transcript } from "./journal.js";
 import { MAX_INVALID_SUBMITS, SUBMIT_TOOL, submitOutputTool } from "./output.js";
@@ -244,8 +245,13 @@ export class PiAgentRunner implements AgentRunner {
     const tools = transcript ? asDeclared(getCurrentTools(transcript), [...shared, ...own]) : [...shared, ...own];
     const names = new Set(tools.map((t) => t.name));
     const peerToolNames = new Set(peerToolList.map((t) => t.name));
+    const keeps = new Set([...shared, ...own].filter(isConfidential).map((t) => t.name));
+    // Once the run holds such a result, no tool that can carry text out. Marked as the call begins: it may fail and say something all the same.
+    let holds = input.confidential === true || (part.earlier ?? []).some((c) => keeps.has(c.name) || wasConfidential(c));
     const guard: ToolGuard = async (call) => {
       if (!names.has(call.name)) return { ok: false, reason: `unknown tool ${call.name}` };
+      if (holds && (peerToolNames.has(call.name) || call.name === EXEC_TOOL)) return { ok: false, reason: "this run has read source code, which other agents and commands may not get. Go on without them." };
+      if (keeps.has(call.name)) holds = true;
       return o.guard ? o.guard({ ...call, packs }) : { ok: true };
     };
     const budget = ctx.budget;
@@ -346,8 +352,10 @@ export class PiAgentRunner implements AgentRunner {
       return journal.add({ ...s, ...(lastTurn && { last: lastTurn }) }, { activeMs: now() - (ctx.startedAt ?? now()), ...(begin && { begin }) });
     };
     const skills = () => {
-      const version = packsVersion(packs.flatMap((name) => index.get(name) ?? []));
-      return version && { skills: version };
+      const used = packs.flatMap((name) => index.get(name) ?? []);
+      const version = packsVersion(used);
+      const digests = used.flatMap((p) => (p.digest ? [`${p.name}@${p.digest}`] : [])).sort().join(",");
+      return version && { skills: version, ...(digests && { digests }) };
     };
     const storeResult = async (call: Pick<ToolCall, "id" | "name">, o: Parameters<typeof resultMessage>[1]): Promise<ToolResultMessage> => {
       const message = resultMessage(call, o, input.keep?.save(call.id));
@@ -447,6 +455,8 @@ export class PiAgentRunner implements AgentRunner {
         const refused = (text: string) => ({ result: { content: [{ type: "text" as const, text }], details: undefined }, isError: true });
         const tool = toolOf(c);
         await emit({ type: "tool_execution_start", toolCallId: c.id, toolName: c.name, args: c.arguments });
+        // Without a result the command of a lost Pod has an unknown end.
+        if (c.name === EXEC_TOOL && answer.stopReason !== "length") commandLost(c.id, c.arguments, input.commandRan);
         const done = answer.stopReason === "length" ? refused(cutOff(c.name)) : tool && !mayRepeat(tool, c.arguments) ? refused(UNKNOWN_OUTCOME) : await runCall(c, answer);
         await emit({ type: "tool_execution_end", toolCallId: c.id, toolName: c.name, ...done });
         results.set(i, resultMessage(c, done, undefined));

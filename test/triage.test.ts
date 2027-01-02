@@ -18,7 +18,8 @@ import { Ledger, logsLink } from "../src/triage/ledger.js";
 import { evidenceUrl, metricsLink, o2Shortener } from "../src/triage/links.js";
 import { FIRST_LOOK_SCHEMA, FULL_SCHEMA, FULL_SCHEMA_RULE_FAULT, SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from "../src/triage/output.js";
 import { outputValidator } from "../src/runs/output.js";
-import { citedIds, groupsLine, renderFollowUp, renderPending, renderTriage, type Rendered } from "../src/triage/render.js";
+import { citedIds, groupsLine, renderFailed, renderFollowUp, renderFollowUpFailed, renderIncidentMember, renderPending, renderTriage, renderUrgentJoin, withIncident, type Rendered } from "../src/triage/render.js";
+import { slackReplySender, type ReplySlackApi } from "../src/replies/slack.js";
 import { recordKey, TRIAGE_COMMAND, TriageService, type TriageCommand, type TriageSlack } from "../src/triage/service.js";
 import { messageText, triageSlack, type SlackMessageLike, type TriageWebApi } from "../src/triage/slack.js";
 import { cleanTitle, parseAlertMessage } from "../src/triage/text.js";
@@ -1454,6 +1455,16 @@ describe("triage command", () => {
     expect(runs.inputs[0]!.context).toMatchObject({ alert: { identity: "request", o2_base_url: LIVE } });
   });
 
+  it("names the org it doesn't triage without a secret in it", async () => {
+    const token = `ghp_${"a1B2".repeat(9)}`;
+    const { slack, calls } = fakeSlack({ "C1/2.2": { ...posted(payload({ org: token })), ts: "2.2" } });
+    const t = new TriageService({ cfg, runs: fakeRuns([]), slack, state: new MemoryTriageState(), log, now: () => at });
+    await t.onCommand(asked({ threadTs: "2.2" }));
+    await settle(t);
+    const [notice] = calls.filter((c) => c.op === "notice");
+    expect(notice!.text).toContain("org [REDACTED]");
+  });
+
   it("says and logs why a request starts no triage", async () => {
     const runs = fakeRuns([{ output: out() }, { output: out() }]);
     const other = posted(payload({ base_url: "https://o2-other.example.com/" }));
@@ -1729,6 +1740,113 @@ describe("triage config", () => {
     const text = (s: string) => () => loadConfig(env, () => `${cfgYaml}  textAlerts: { enabled: true${s} }\n`);
     expect(text("")).toThrow(/needs bot ids/);
     expect(text(`, bots: ["*"]`)).not.toThrow();
+  });
+});
+
+describe("triage redaction", () => {
+  // Built up, so that no scanner takes it for a real one.
+  const token = `ghp_${"a1B2".repeat(9)}`;
+  const link = logsLink(BASE, "default", { stream_name: "k8s_events", stream_type: "logs", request_body: { query: { sql: "SELECT * FROM k8s_events WHERE reason = 'OOMKilling'", start_time: 1, end_time: 2 } } });
+  const refs = new Map([["E1", { url: link, fallbackLabel: "SQL" }]]);
+  const footer = { queries: 0, seconds: 0 };
+  const followUp = (answer: string) => renderFollowUp({ answer, refs, labels: new Map(), lang: "en", footer });
+  const sectionText = (r: Rendered) => (r.blocks[0] as { text: { text: string } }).text.text;
+  /** What the reply sender posts of a queued triage reply. */
+  const queued = async (r: Rendered) => {
+    const posted: { text: string; blocks: unknown[] }[] = [];
+    const api = { chat: { postMessage: async (m: (typeof posted)[number]) => (posted.push(m), { ts: "2" }), getPermalink: async () => ({}) } } as unknown as ReplySlackApi;
+    const body = { text: r.text, blocks: r.blocks, keepLinks: true, rendered: true };
+    await slackReplySender(api, { warn: vi.fn() }).send({ target: { team: "T1", channel: "C1" }, body, idempotencyKey: "k" } as never);
+    return { text: posted[0]!.text, blocks: posted[0]!.blocks };
+  };
+
+  it("keeps a long link that the model wrote, and still removes a token inside one", async () => {
+    // Random enough for the scan that plain text gets.
+    const query = "q8Zr2LmX9vTn4KbW7yHc1JdF6sGp3aQe0RuY5iOx";
+    const answer = followUp(`see https://logs.example.com/s?q=${query} not https://logs.example.com/s?q=${token}`);
+    expect(sectionText(answer)).toContain(`?q=${query}`);
+    expect(sectionText(answer)).not.toContain(token);
+    expect(await queued(answer)).toEqual(answer);
+  });
+
+  it("removes a secret from every text a reply shows, and leaves links and rating buttons as code wrote them", () => {
+    const render = (secret: string) => {
+      const answer = out({
+        state: `state ${secret}`,
+        summary: `summary ${secret} [E1]`,
+        problem: `problem ${secret}`,
+        cause: `cause ${secret}`,
+        impact: `impact ${secret}`,
+        rule: `rule ${secret}`,
+        duplicate_of: `duplicate ${secret}`,
+        actions: [{ action: `rotate ${secret}`, who: secret }],
+        evidence: [{ id: "E1", label: `label ${secret}` }],
+      });
+      const alert = { memberId: "m1", name: `alert ${secret}`, priority: 1, link };
+      const peer = { url: link, via: `via ${secret}`, fallbackLabel: `ran ${secret}` };
+      const triage = renderTriage({
+        out: answer,
+        refs: new Map([["E1", peer]]),
+        lang: "en",
+        phase: FULL_AT,
+        ratingKey: "triage/2026-12-06/C1-0123456789abcdef",
+        groups: [{ pod: secret }, { pod: "p2", [secret]: "x" }],
+        unreadClusters: [secret],
+        footer: { ...footer, onsetUs: 0, identity: "o2", unfinished: `why ${secret}` },
+      });
+      return [
+        triage,
+        withIncident(triage, [alert], "en"),
+        renderFollowUp({ answer: `answer ${secret} [E1] [E2]`, refs: new Map([["E1", peer], ["E2", peer]]), labels: new Map([["E1", `label ${secret}`]]), lang: "en", unreadClusters: [secret], footer }),
+        renderFailed(`why ${secret}`, "en"),
+        renderFollowUpFailed(`why ${secret}`, "en"),
+        renderIncidentMember(alert, alert, 2, "en"),
+        renderUrgentJoin(alert, "en"),
+      ];
+    };
+    const shown = JSON.stringify(render(token));
+    expect(shown).not.toContain(token);
+    expect(shown).toContain(`<${link}|[1]>`);
+    expect(render(token)[0]!.blocks.at(-1)).toEqual(render("none")[0]!.blocks.at(-1));
+  });
+
+  it("reads a secret as written, before it is escaped", () => {
+    const answer = [
+      "`password=P&ssw0rdLongSecret`",
+      "password=abcdef&tail99",
+      "token=a<b>cdefgh",
+      "<password>Zq8kfakepw</password>",
+      '<add key="DbPassword" value="Yw7jfakepw"/>',
+    ].join("\n");
+    const shown = JSON.stringify(followUp(answer));
+    for (const part of ["ssw0rd", "abcdef", "tail99", "cdefgh", "Zq8k", "Yw7j"]) expect(shown).not.toContain(part);
+  });
+
+  it("keeps citations apart from the secrets beside them", () => {
+    expect(sectionText(followUp("missing secret: [E1][E1], password=abc123[E1]"))).toBe(`missing secret: <${link}|[1]><${link}|[1]>, password=[REDACTED]<${link}|[1]>`);
+    expect(sectionText(followUp("Cookie: session=abcdef123456[E1]"))).toBe(`Cookie: session=[REDACTED]<${link}|[1]>`);
+  });
+
+  it("removes a token that a cut would halve", () => {
+    const summary = `${"y ".repeat(SHOWN_CHARS.summary / 2 - 5)}${token}`;
+    const shown = JSON.stringify(renderTriage({ out: out({ summary }), refs, lang: "en", phase: FULL_AT }));
+    expect(shown).not.toContain("ghp_");
+  });
+
+  it("keeps a link whole when its label ends in a key word, also past the reply sender", async () => {
+    const answer = renderTriage({ out: out({ evidence: [{ id: "E1", label: "Mount failures for secret: app-tls" }] }), refs, lang: "en", phase: FULL_AT });
+    const r = withIncident(answer, [{ memberId: "m1", name: "Login failed token=expired", priority: 1, link }], "en");
+    const shown = JSON.stringify(r.blocks);
+    expect(shown).toContain(`<${link}|[1] Mount failures for secret: [REDACTED]>`);
+    expect(shown).toContain(`<${link}|Login failed token=[REDACTED]>`);
+    expect(await queued(r)).toEqual({ text: r.text, blocks: r.blocks });
+  });
+
+  it("keeps a long alert name readable, also past the reply sender", async () => {
+    const name = "NodePoolCRUDLatencyBudgetFastBurn";
+    const r = withIncident({ text: name, blocks: [] }, [{ memberId: "m1", name, priority: 1 }], "en");
+    expect(JSON.stringify(r).split(name).length - 1).toBe(3);
+    expect(await queued(r)).toEqual(r);
   });
 });
 

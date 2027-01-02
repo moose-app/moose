@@ -7,7 +7,7 @@ import type { Beginning, RunJournal, Step, StoredStep, Transcript } from "../run
 import { isResult, PI_VERSION, sent, thinkingOf } from "../runs/resume.js";
 import type { Json, Tx } from "../store/index.js";
 import { PACKAGE_VERSION } from "../version.js";
-import { SessionErased } from "./cause.js";
+import { Withdrawn } from "./cause.js";
 import { countMismatch, countUnwritten, observeWrite } from "./metrics.js";
 import type { PgSessions } from "./pg.js";
 import type { Sealer } from "./seal.js";
@@ -124,7 +124,7 @@ export interface JournalOptions {
 export class SessionJournal implements RunJournal {
   readonly before?: Transcript;
   readonly check?: NonNullable<RunJournal["check"]>;
-  /** Set when the run is not to go on here: SessionErased when it is not to at all. */
+  /** Set when the run is not to go on here: Withdrawn when it is not to at all. */
   stopped?: Error;
   private abort = new AbortController();
   private count = 0;
@@ -180,8 +180,8 @@ export class SessionJournal implements RunJournal {
   private async mine(tx: Tx, set: string, values: unknown[]): Promise<void> {
     const db = pgTx(tx);
     if ((await db.query(`UPDATE runs SET ${set} WHERE id = $1 AND epoch = $2 AND state = 'running'`, values)).rowCount) return;
-    const { rows } = await db.query<{ state: string }>("SELECT state FROM runs WHERE id = $1", [this.o.run.id]);
-    if (rows[0]?.state === "cancelled") throw new SessionErased();
+    const why = await this.o.sessions.cancelled(tx, this.o.run.id);
+    if (why) throw new Withdrawn(why);
     throw new Interrupted("the run was taken over, or has to start again");
   }
 

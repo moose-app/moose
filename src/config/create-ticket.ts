@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { RULE_PART } from "../tickets/patterns.js";
 
-/** `agents.<name>.actions.create_ticket` (docs/design/034-platform-boundaries.md §3, §5). Not read by any config yet. */
+/** `agents.<name>.actions.create_ticket` (docs/design/034-platform-boundaries.md §3, §5). Agents alone have it. */
 export const createTicketSchema = z.strictObject({
   mode: z.enum(["shadow", "ask", "auto"]).default("shadow"),
   approvers: z.array(z.string().regex(/^[UWS][A-Z0-9]+$/, "a Slack user or user group id")).min(1).optional(),
