@@ -15,7 +15,7 @@ import type { Route, RouteContext } from "./routes.js";
 import { cleanPeerText, fenceLateAnswer } from "../peers/text.js";
 import { ASKER_EVENT, holdsAskerData, isRelayed } from "../replies/relayed.js";
 import { inboxRun, Interrupted } from "../inbox/context.js";
-import { cause, SessionErased } from "../sessions/cause.js";
+import { cause, Withdrawn } from "../sessions/cause.js";
 import { erasedNotice, type SessionLog } from "../sessions/log.js";
 import { slackPlace } from "../sessions/places.js";
 import { RECALL_NOTE } from "../sessions/recall.js";
@@ -290,10 +290,10 @@ export function agentRoute(
       await end?.send(r);
       return true;
     } catch (err) {
-      if (err instanceof SessionErased) {
-        deps.log.info({ taskId: task.id, route: name }, "agent route left out: the session's content was deleted");
-        // An agent's answer that nobody waits for any more is not posted either.
-        if (!arrival) await say(erasedNotice(task.text));
+      if (err instanceof Withdrawn) {
+        deps.log.info({ taskId: task.id, route: name, why: err.why }, "agent route left out: stopped, or the session's content was deleted");
+        // An agent's answer that nobody waits for any more is not posted either. Whoever stopped it was told.
+        if (!arrival && err.why === "erased") await say(erasedNotice(task.text));
         return true;
       }
       // Another Pod has the request by now, or will: it answers.

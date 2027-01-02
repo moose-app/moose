@@ -43,6 +43,7 @@ export function createWriteControls(o: {
   log: Logger;
   catalog?: Pick<CatalogStore, "names">;
   env?: NodeJS.ProcessEnv;
+  withdrawn?: Parameters<typeof createGate>[3];
 }) {
   const { cfg, db, log } = o;
   if (!db) return undefined;
@@ -53,7 +54,7 @@ export function createWriteControls(o: {
   return {
     controls,
     service,
-    gate: createGate(db, controls, log),
+    gate: createGate(db, controls, log, o.withdrawn),
     mayClaim: createJobGate(controls, cfg.writeControls.freezes),
     command: createCommands(service, log),
     ...(keys.length && { api: createApi({ keys, service, log }) }),

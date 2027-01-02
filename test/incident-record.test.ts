@@ -18,6 +18,7 @@ import { sessionKey } from "../src/store/sessions.js";
 import type { Tx } from "../src/store/index.js";
 import type { Task } from "../src/task.js";
 import type { TriageMemory } from "../src/triage/followup.js";
+import { Withdrawn } from "../src/sessions/cause.js";
 import { WriteRefused } from "../src/write-controls/gate.js";
 
 const llm = (reply: () => string, seen: string[] = []): LlmClient => ({
@@ -483,15 +484,18 @@ describe.skipIf(!admin)("incident records on PostgreSQL", () => {
         llm: llm(() => answer),
         onyx: () => onyx,
         gate: async () => {
-          throw new WriteRefused("writes are stopped");
+          throw refusal;
         },
         memory: async () => undefined,
         log: quiet,
       })!;
+      let refusal: Error = new WriteRefused("writes are stopped");
       // What the gate on Onyx would do.
       fail.kbDelete = new WriteRefused("writes are stopped");
       const run = async (text: string) => (await gated.run({ id: "g", source: "slack", actor: { id: "U1" }, text, reply: { kind: "slack", channel: "C1" }, thread: { ts: "1000.1" }, triggerTs: "3000.1", botUserId: "UBOT" }, slack)).join("\n");
       expect(await run("writeup publish 1")).toContain("writes are stopped");
+      refusal = new Withdrawn("cancelled");
+      expect(await run("writeup publish 1")).toContain("Cancelled.");
       expect(writes).toEqual([]);
       expect(await run("writeup discard")).toContain("Nothing of it is outside Slack");
     } finally {

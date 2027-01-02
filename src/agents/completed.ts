@@ -63,7 +63,7 @@ export function runEnd(d: Pick<AgentDeliveries, "matching" | "isReadable" | "sto
       // Of a private channel, or one that Slack does not describe in time, `send` takes care.
       if (!event || !team || !(await d.isReadable(event))) return undefined;
       return async (tx, keys) => {
-        if (!run.stands || (await run.stands(tx))) await d.store(tx, event, { team, keys });
+        if (!run.stands || (await run.stands(tx))) await d.store(tx, event, { team, keys, by: cause.getStore()?.by });
       };
     },
     async send(r) {

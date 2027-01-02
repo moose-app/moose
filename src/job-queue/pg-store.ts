@@ -1,6 +1,6 @@
 import { pgTx } from "../db/index.js";
 import { jsonb } from "../db/json.js";
-import { flow, SessionErased } from "../sessions/cause.js";
+import { cause, flow, Withdrawn } from "../sessions/cause.js";
 import type { SessionLog } from "../sessions/log.js";
 import { LeaseLost, type Json, type Tx } from "../store/index.js";
 import { JobActive, MAX_JOB_ATTEMPTS, type Job, type JobHost, type JobKind, type JobLease, type JobState, type NewJob, type WorkspaceJobs } from "../store/jobs.js";
@@ -55,13 +55,14 @@ export class PgWorkspaceJobs implements JobStore {
 
   async enqueue(tx: Tx, job: NewJob) {
     const db = pgTx(tx);
-    if (this.log && !(await this.log.asked(tx))) throw new SessionErased();
+    const why = await this.log?.withdrawn(tx);
+    if (why) throw new Withdrawn(why);
     // Twice: the job that was in the way may have finished between the two statements.
     for (let attempt = 0; attempt < 2; attempt++) {
       // ON CONFLICT covers the key and the active job alike, also against a transaction not yet committed.
       const added = await db.query<{ id: string }>(
-        "INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec, flow_id) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING id",
-        [job.idempotencyKey, job.sessionId, job.kind, jsonb(job.spec), flow.getStore() ?? null],
+        "INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec, flow_id, asked_by) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING id",
+        [job.idempotencyKey, job.sessionId, job.kind, jsonb(job.spec), flow.getStore() ?? null, cause.getStore()?.by ?? null],
       );
       if (added.rows[0]) return { id: added.rows[0].id, duplicate: false };
       const same = await db.query<{ id: string }>("SELECT id FROM workspace_jobs WHERE idempotency_key = $1", [job.idempotencyKey]);
@@ -174,7 +175,7 @@ export class PgWorkspaceJobs implements JobStore {
   async deferExpired(tx: Tx, ms: number) {
     await pgTx(tx).query(
       `UPDATE workspace_jobs SET lease_expires_at = now() + $1 * interval '1 millisecond'
-       WHERE state = 'running' AND lease_expires_at < now() + $1 * interval '1 millisecond'`,
+       WHERE id IN (SELECT id FROM workspace_jobs WHERE state = 'running' AND lease_expires_at < now() + $1 * interval '1 millisecond' ORDER BY id FOR UPDATE)`,
       [ms],
     );
   }

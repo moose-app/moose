@@ -10,7 +10,8 @@ import { SendError, type ReplySender } from "./sender.js";
 export type SlackTarget = { kind: "slack"; team: string; channel: string; threadTs?: string };
 /** `metadata` replaces the marker event's type; the marker's key joins its payload. */
 /** `keepLinks`: redaction leaves URLs openable (redact's keepUrls). */
-export type SlackBody = { text: string; keepLinks?: boolean; blocks?: Json[]; metadata?: { event_type: string; event_payload: { [key: string]: Json } } };
+/** `rendered`: triage's message, redacted before it was rendered. */
+export type SlackBody = { text: string; keepLinks?: boolean; rendered?: boolean; blocks?: Json[]; metadata?: { event_type: string; event_payload: { [key: string]: Json } } };
 
 export const MARKER_EVENT = "moose_reply";
 
@@ -45,11 +46,21 @@ export interface ReplySlackApi {
 /** Block Kit keys that hold identifiers, not text people read; redaction would break a button's. */
 const IDENTIFIERS = new Set(["type", "action_id", "block_id", "value"]);
 
-function redactStrings(v: Json, keepUrls: boolean): Json {
-  if (typeof v === "string") return redact(v, { keepUrls }).text;
-  if (Array.isArray(v)) return v.map((x) => redactStrings(x, keepUrls));
+/** In a rendered message: links, citation numbers, marks (also cut short) and the short word before a cut. */
+const KEPT = /(<[^<>]*>|\[\d\]|\[R[EDACT]{0,8}(?:\]|…)|[^\s<>=:"']{0,5}…)/;
+
+/** Redacts around what {@link KEPT} matches: a second pass over it would break a link or lengthen a text past Slack's limit. */
+const redactRendered = (s: string, keepUrls: boolean) =>
+  s
+    .split(KEPT)
+    .map((part, i) => (i % 2 ? part : redact(part, { names: true, keepUrls }).text))
+    .join("");
+
+function redactStrings(v: Json, clean: (s: string) => string): Json {
+  if (typeof v === "string") return clean(v);
+  if (Array.isArray(v)) return v.map((x) => redactStrings(x, clean));
   if (v === null || typeof v !== "object") return v;
-  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, IDENTIFIERS.has(k) ? x : redactStrings(x, keepUrls)]));
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, IDENTIFIERS.has(k) ? x : redactStrings(x, clean)]));
 }
 
 function parse(reply: Reply): { target: SlackTarget; body: SlackBody } {
@@ -136,7 +147,8 @@ export function slackReplySender(api: ReplySlackApi, log: Pick<Logger, "warn">):
     async send(reply) {
       const { target, body } = parse(reply);
       const keepUrls = body.keepLinks === true;
-      const redacted = redact(body.text, { keepUrls }).text;
+      const clean = (s: string) => (body.rendered === true ? redactRendered(s, keepUrls) : redact(s, { keepUrls }).text);
+      const redacted = clean(body.text);
       const message = {
         channel: target.channel,
         ...(target.threadTs && { thread_ts: target.threadTs }),
@@ -152,7 +164,7 @@ export function slackReplySender(api: ReplySlackApi, log: Pick<Logger, "warn">):
       };
       let ts: string;
       try {
-        ts = await post(body.blocks && (redactStrings(body.blocks, keepUrls) as Json[])).catch((err: unknown) => {
+        ts = await post(body.blocks && (redactStrings(body.blocks, clean) as Json[])).catch((err: unknown) => {
           if (!body.blocks || !BAD_BLOCKS.has(platformError(err) ?? "")) throw err;
           log.warn({ err, channel: target.channel }, "slack rejected blocks; retrying as text");
           return post();

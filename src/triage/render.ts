@@ -1,4 +1,5 @@
 import { esc } from "../integrations/mrkdwn.js";
+import { redact } from "../integrations/redact.js";
 import { SHOWN_ACTIONS, SHOWN_CHARS, SHOWN_EVIDENCE, type TriageOutput } from "./output.js";
 
 /** Reasons a person gives for a conclusion (triage.feedback), in place of 👍/👎. */
@@ -191,6 +192,14 @@ const context = (...texts: string[]) => ({ type: "context", elements: texts.slic
 export const CITATION = /[[(（]\s*(E\d{1,3}(?:\s*[,，、;；]\s*E\d{1,3})*)\s*[\])）]/g;
 
 /**
+ * Text the model or the alert wrote, without its secrets. Call it on the raw text, before escaping, cutting or linking.
+ * `names` keeps a long alert or rule name. A form feed ends a value before a citation, which is no part of it.
+ */
+const clean = (s: string) => redact(s.replace(/\f/g, " ").replace(CITATION, "\f$&"), { names: true, keepUrls: true }).text.replace(/\f/g, "");
+/** {@link clean}ed, cut to `n` characters and escaped. */
+const show = (s: string, n: number) => esc(cut(clean(s), n));
+
+/**
  * Numbers the cited evidence in order of first citation, then any listed but not cited: [E5] becomes [1], a link to
  * the query in O2. Ids no query of the run has are dropped.
  */
@@ -208,7 +217,7 @@ class Citations {
 
   /** `s` cut to `n` characters, escaped, with its citations as numbered links (`inline`) or plain `[n]` markers. */
   text(s: string, n: number, inline = true): string {
-    return esc(cut(s, n)).replace(CITATION, (_m, ids: string) =>
+    return show(s, n).replace(CITATION, (_m, ids: string) =>
       (ids.match(/E\d+/g) ?? [])
         .map((id) => {
           const k = this.number(id);
@@ -236,7 +245,7 @@ function linked(build: (inline: boolean) => string) {
 }
 
 /** Plain text of a field for the notification line: citations dropped. */
-const plain = (s: string) => s.replace(CITATION, "").replace(/\s+/g, " ").trim();
+const plain = (s: string) => clean(s).replace(CITATION, "").replace(/\s+/g, " ").trim();
 
 /** Every evidence id a text cites, in order of first citation. */
 export function citedIn(text: string): string[] {
@@ -253,8 +262,8 @@ export function citedIds(out: TriageOutput): string[] {
 function references(c: Citations, refs: ReadonlyMap<string, EvidenceRef>, labels: ReadonlyMap<string, string>, L: Labels) {
   const items = c.order.slice(0, SHOWN_EVIDENCE).map((id, i) => {
     const ref = refs.get(id)!;
-    const text = esc(cut(labels.get(id) ?? ref.fallbackLabel, SHOWN_CHARS.label));
-    const label = `[${i + 1}] ${ref.via ? `${esc(cut(ref.via, SHOWN_CHARS.label))}: ${text}` : text}`;
+    const text = show(labels.get(id) ?? ref.fallbackLabel, SHOWN_CHARS.label);
+    const label = `[${i + 1}] ${ref.via ? `${show(ref.via, SHOWN_CHARS.label)}: ${text}` : text}`;
     return ref.url && ref.url.length + label.length + 3 <= CONTEXT_CHARS ? `<${ref.url}|${label}>` : label;
   });
   return items.length ? context(`*${L.references}*`, ...items) : undefined;
@@ -292,10 +301,10 @@ export function renderTriage(o: {
   // Slack closes *bold* only before a space or ASCII punctuation, so a full-width colon goes inside the bold.
   const label = (l: string) => (o.lang === "zh" ? `*${l}：* ` : `*${l}:* `);
   // The verdict stands out; urgency, confidence and state follow in small grey text.
-  const details = [L.urgency[out.urgency], L.confidence(out.confidence), esc(cut(out.state, SHOWN_CHARS.state))].join(" · ");
+  const details = [L.urgency[out.urgency], L.confidence(out.confidence), show(out.state, SHOWN_CHARS.state)].join(" · ");
   const summary = (inline: boolean) => {
     const h = [`${label(L.summary)}${c.text(out.summary, SHOWN_CHARS.summary, inline)}`];
-    if (out.duplicate_of) h.push(`${label(L.duplicateOf)}${esc(cut(out.duplicate_of, SHOWN_CHARS.duplicate_of))}`);
+    if (out.duplicate_of) h.push(`${label(L.duplicateOf)}${show(out.duplicate_of, SHOWN_CHARS.duplicate_of)}`);
     return h.join("\n");
   };
   const blocks: unknown[] = [context(status), section(L.verdict[out.verdict]), context(details)];
@@ -303,7 +312,7 @@ export function renderTriage(o: {
     const head = L.groups(o.groups.length);
     blocks.push(context(`${head} ${groupsLine(o.groups, CONTEXT_CHARS - head.length - 1)}`));
   }
-  if (o.unreadClusters?.length) blocks.push(context(L.noClusterData(esc(cut(o.unreadClusters.join(", "), SHOWN_CLUSTER_CHARS)))));
+  if (o.unreadClusters?.length) blocks.push(context(L.noClusterData(show(o.unreadClusters.join(", "), SHOWN_CLUSTER_CHARS))));
   blocks.push(linked(summary));
 
   const lines = (inline: boolean) => {
@@ -319,7 +328,7 @@ export function renderTriage(o: {
 
   const actions = full ? out.actions.slice(0, SHOWN_ACTIONS) : [];
   if (actions.length) {
-    const who = (w: string) => (o.lang === "zh" ? `（${esc(cut(w, SHOWN_CHARS.who))}）` : ` (${esc(cut(w, SHOWN_CHARS.who))})`);
+    const who = (w: string) => (o.lang === "zh" ? `（${show(w, SHOWN_CHARS.who)}）` : ` (${show(w, SHOWN_CHARS.who)})`);
     blocks.push(linked((inline) => `*${L.actions}*\n${actions.map((a) => `• ${c.text(a.action, SHOWN_CHARS.action, inline)}${who(a.who)}`).join("\n")}`));
   }
 
@@ -343,7 +352,7 @@ export function renderTriage(o: {
 function footerText(L: Labels, f: TriageFooter): string {
   const at = utc(f.onsetUs);
   const onset = f.identity === "o2" ? L.onset(at) : f.identity === "text" ? L.firstPosted(at) : L.requested(at);
-  return f.unfinished ? `${L.unfinished(esc(cut(f.unfinished, 200)))} · ${onset}` : `${L.queries(f.queries, f.seconds)} · ${onset}`;
+  return f.unfinished ? `${L.unfinished(show(f.unfinished, 200))} · ${onset}` : `${L.queries(f.queries, f.seconds)} · ${onset}`;
 }
 
 /**
@@ -358,7 +367,7 @@ export function groupsLine(groups: Record<string, string>[], budget = CONTEXT_CH
   const pairs = (g: Record<string, string>, ks: string[]) =>
     ks
       .filter((k) => g[k] !== undefined)
-      .map((k) => `${k}=${g[k]}`)
+      .map((k) => clean(`${k}=${g[k]}`))
       .join(" ");
   // The shared labels get at most half the line, cut after escaping (it can grow 5×) but never inside an entity.
   const sharedText = esc(pairs(groups[0] ?? {}, shared));
@@ -407,8 +416,11 @@ export function renderUnavailable(lang: Lang): Rendered {
   return { text: t.replace(/^:warning: /, ""), blocks: [context(t)] };
 }
 
-/** The alert's stored content was deleted while it was triaged, or before. */
-export function renderStopped(lang: Lang): Rendered {
+/** A person stopped the triage, or the alert's stored content was deleted while it was triaged, or before. */
+export function renderStopped(lang: Lang, why: "erased" | "cancelled"): Rendered {
+  if (why === "cancelled") {
+    return renderNotice(lang === "zh" ? "分诊已按要求停止。@ 我发送 `triage again` 可以重新分诊。" : "The triage was stopped, as asked. Mention me with `triage again` to triage it anew.");
+  }
   return renderNotice(
     lang === "zh"
       ? "保存的内容已被删除，分诊已停止。@ 我发送 `triage again` 可以重新分诊。"
@@ -421,7 +433,7 @@ export const renderNotice = (text: string): Rendered => ({ text, blocks: [contex
 
 /** Neither run answered: what is left is to say so. */
 export function renderFailed(reason: string, lang: Lang): Rendered {
-  const t = LABELS[lang].failed(esc(cut(reason, 200)));
+  const t = LABELS[lang].failed(show(reason, 200));
   return { text: t.replace(/^:warning: /, "").replace(/\*/g, ""), blocks: [context(t)] };
 }
 
@@ -453,7 +465,7 @@ export function renderFollowUp(o: {
   const L = LABELS[o.lang];
   const c = new Citations(o.refs);
   const blocks: unknown[] = [linked((inline) => mrkdwn(c.text(o.answer.trim(), ANSWER_CHARS, inline)))];
-  if (o.unreadClusters?.length) blocks.push(context(L.noClusterData(esc(cut(o.unreadClusters.join(", "), SHOWN_CLUSTER_CHARS)))));
+  if (o.unreadClusters?.length) blocks.push(context(L.noClusterData(show(o.unreadClusters.join(", "), SHOWN_CLUSTER_CHARS))));
   const refBlock = references(c, o.refs, o.labels, L);
   if (refBlock) blocks.push(refBlock);
   blocks.push(context(L.queries(o.footer.queries, o.footer.seconds)));
@@ -468,7 +480,7 @@ export function renderFollowUpPending(lang: Lang): Rendered {
 
 /** A follow-up's run gave no answer. */
 export function renderFollowUpFailed(reason: string, lang: Lang): Rendered {
-  const t = LABELS[lang].followUpFailed(esc(cut(reason, 200)));
+  const t = LABELS[lang].followUpFailed(show(reason, 200));
   return { text: t.replace(/^:warning: /, ""), blocks: [context(t)] };
 }
 
@@ -497,13 +509,13 @@ const BUTTON_CHARS = 75;
 const INCIDENT_BLOCK = "incident";
 
 const alertLink = (a: { name: string; link?: string }) => {
-  const name = esc(cut(a.name, 200)).replace(/\|/g, "¦");
+  const name = show(a.name, 200).replace(/\|/g, "¦");
   return a.link ? `<${a.link}|${name}>` : name;
 };
 const splitButton = (L: Labels, a: IncidentAlert, i: number) => ({
   type: "button",
   action_id: `${SPLIT_ACTION}${i ? `.${i}` : ""}`,
-  text: { type: "plain_text", text: cut(L.splitOut(a.name), BUTTON_CHARS) },
+  text: { type: "plain_text", text: cut(L.splitOut(clean(a.name)), BUTTON_CHARS) },
   value: a.memberId,
 });
 
