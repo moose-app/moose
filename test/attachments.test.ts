@@ -335,7 +335,7 @@ describe("extract on large, malformed input", { timeout: 60_000 }, () => {
     ["an unterminated string", "/*\nconst x = [`\n*/\n/*\nconst y = ['\\\n*/"],
   ])("reads data after a failed read of a declaration in %s", async (_, bogus) => {
     const r = await read(script(`${bogus}\nconst ITEMS = ["${pad}"];\nconst MORE = ["second ${pad}"];`));
-    expect(r.text).toContain(`${pad}`);
+    expect(r.text).toContain(pad);
     expect(r.text).toContain(`second ${pad}`);
     expect(r.truncated).toBe(false);
   });
@@ -890,7 +890,7 @@ describe("a refused write partway", () => {
     const cancelledFrom = (n: number) => {
       const f = make(99);
       let calls = 0;
-      vi.mocked(f.onyx!.upsert).mockImplementation(async () => {
+      vi.mocked(f.onyx.upsert).mockImplementation(async () => {
         if (++calls >= n) throw new Withdrawn("cancelled");
         return { alreadyExisted: false };
       });

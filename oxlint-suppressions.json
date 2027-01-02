@@ -185,6 +185,34 @@
       "count": 1
     }
   },
+  "runner/workspace/diff.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 10
+    }
+  },
+  "runner/workspace/executor.ts": {
+    "no-unused-vars": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 4
+    }
+  },
+  "runner/workspace/git.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "runner/workspace/sync.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    }
+  },
+  "runner/workspace/workspace.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 14
+    }
+  },
   "src/a2a/ask.ts": {
     "typescript/no-explicit-any": {
       "count": 1
@@ -279,6 +307,11 @@
   "src/actions/targets.ts": {
     "typescript/no-non-null-assertion": {
       "count": 4
+    }
+  },
+  "src/actions/ticket-tool.ts": {
+    "typescript/no-explicit-any": {
+      "count": 1
     }
   },
   "src/actions/tool.ts": {
@@ -439,7 +472,7 @@
   },
   "src/agent/parts.ts": {
     "typescript/no-explicit-any": {
-      "count": 1
+      "count": 2
     }
   },
   "src/agents/deliveries.ts": {
@@ -447,7 +480,7 @@
       "count": 3
     },
     "typescript/no-non-null-assertion": {
-      "count": 20
+      "count": 21
     },
     "typescript/no-unnecessary-condition": {
       "count": 1
@@ -476,6 +509,9 @@
     }
   },
   "src/agents/outputs.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
     "typescript/restrict-template-expressions": {
       "count": 1
     }
@@ -581,7 +617,7 @@
       "count": 3
     },
     "typescript/no-non-null-assertion": {
-      "count": 9
+      "count": 8
     },
     "typescript/no-unnecessary-type-assertion": {
       "count": 1
@@ -604,6 +640,11 @@
       "count": 1
     },
     "typescript/restrict-template-expressions": {
+      "count": 1
+    }
+  },
+  "src/config/agents.ts": {
+    "typescript/no-non-null-assertion": {
       "count": 1
     }
   },
@@ -1060,7 +1101,7 @@
       "count": 10
     },
     "typescript/no-unnecessary-type-conversion": {
-      "count": 1
+      "count": 2
     }
   },
   "src/integrations/slack.ts": {
@@ -1068,6 +1109,32 @@
       "count": 2
     },
     "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    }
+  },
+  "src/investigate/access.ts": {
+    "typescript/no-explicit-any": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    }
+  },
+  "src/investigate/protocol.ts": {
+    "no-control-regex": {
+      "count": 2
+    }
+  },
+  "src/investigate/tool.ts": {
+    "typescript/no-explicit-any": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    }
+  },
+  "src/investigate/versions.ts": {
+    "typescript/no-non-null-assertion": {
       "count": 1
     }
   },
@@ -1539,7 +1606,7 @@
       "count": 1
     },
     "typescript/no-unnecessary-condition": {
-      "count": 6
+      "count": 7
     }
   },
   "src/sandbox/files.ts": {
@@ -1588,7 +1655,7 @@
   },
   "src/server.ts": {
     "prefer-const": {
-      "count": 7
+      "count": 8
     },
     "typescript/await-thenable": {
       "count": 1
@@ -1597,7 +1664,7 @@
       "count": 1
     },
     "typescript/no-non-null-assertion": {
-      "count": 71
+      "count": 79
     },
     "typescript/no-unnecessary-type-assertion": {
       "count": 5
@@ -1646,7 +1713,7 @@
   },
   "src/sessions/log.ts": {
     "typescript/no-non-null-assertion": {
-      "count": 6
+      "count": 7
     },
     "typescript/no-unnecessary-type-assertion": {
       "count": 1
@@ -1936,7 +2003,7 @@
       "count": 1
     },
     "typescript/unbound-method": {
-      "count": 1
+      "count": 2
     },
     "unicorn/no-useless-spread": {
       "count": 1
@@ -2303,9 +2370,6 @@
     "prefer-const": {
       "count": 1
     },
-    "typescript/no-meaningless-void-operator": {
-      "count": 1
-    },
     "typescript/no-unnecessary-condition": {
       "count": 2
     },
@@ -2582,6 +2646,11 @@
       "count": 1
     }
   },
+  "test/investigate.test.ts": {
+    "typescript/no-unnecessary-template-expression": {
+      "count": 1
+    }
+  },
   "test/jira-parts.test.ts": {
     "typescript/restrict-template-expressions": {
       "count": 1
@@ -2772,6 +2841,9 @@
     }
   },
   "test/run-completed.test.ts": {
+    "prefer-const": {
+      "count": 1
+    },
     "typescript/no-confusing-void-expression": {
       "count": 1
     },
@@ -2864,6 +2936,12 @@
     "typescript/no-unnecessary-type-assertion": {
       "count": 2
     },
+    "typescript/require-array-sort-compare": {
+      "count": 1
+    },
+    "typescript/restrict-plus-operands": {
+      "count": 1
+    },
     "typescript/restrict-template-expressions": {
       "count": 4
     }
@@ -2925,6 +3003,11 @@
       "count": 1
     },
     "typescript/use-unknown-in-catch-callback-variable": {
+      "count": 1
+    }
+  },
+  "test/ticket-server.test.ts": {
+    "typescript/no-unnecessary-condition": {
       "count": 1
     }
   },
@@ -3002,6 +3085,16 @@
     },
     "typescript/restrict-template-expressions": {
       "count": 3
+    }
+  },
+  "test/workspace-executor.test.ts": {
+    "require-yield": {
+      "count": 2
+    }
+  },
+  "test/workspace-ops.test.ts": {
+    "typescript/require-array-sort-compare": {
+      "count": 1
     }
   },
   "test/write-controls-postgres.test.ts": {

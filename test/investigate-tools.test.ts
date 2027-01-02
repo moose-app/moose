@@ -241,7 +241,7 @@ describe("what a run may read", () => {
     const { text, data } = await call(run, "code_read", { repo: "payment-api", path: "a.go", lines: 200 });
     // The link leads to what the model got.
     const last = /(\d+)\| line number \1 of the file\n<\/source_code>$/.exec(text)![1];
-    expect(data).toMatchObject({ label: `a.go:1-${last} @ 1.2.3`, url: expect.stringMatching(new RegExp(`#L1-${last}$`)) });
+    expect(data).toMatchObject({ label: `a.go:1-${String(last)} @ 1.2.3`, url: expect.stringMatching(new RegExp(`#L1-${String(last)}$`)) });
     expect(text.length).toBeLessThanOrEqual(1_200);
     expect(text).toContain("Cut to fit");
     expect(text).toMatch(/\n\d+\| line number \d+ of the file\n<\/source_code>$/);

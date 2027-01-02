@@ -321,7 +321,7 @@ export function createWorkspace(o: WorkspaceOptions) {
     t.gone.abort(new Error("the workspace was removed"));
     const removed = Promise.allSettled(t.trees.values())
       .then(async () => rm(await t.dir, { recursive: true, force: true }))
-      .catch((err: Error) => log.warn({ error: err.message }, "workspace not removed"))
+      .catch((err: unknown) => log.warn({ error: (err as Error).message }, "workspace not removed"))
       .finally(() => removing.delete(removed));
     removing.add(removed);
   }
@@ -413,7 +413,7 @@ export function createWorkspace(o: WorkspaceOptions) {
           if (out.toString("latin1", at, start) !== `${e.id} blob ${e.size}\n`) throw new Error("git gave another object than asked for");
           const content = out.subarray(start, start + e.size);
           at = start + e.size + 1;
-          return searchable(content) ? writeFile(join(dir, e.path), content) : undefined;
+          return searchable(content) ? writeFile(join(dir, e.path), content) : Promise.resolve();
         }),
       );
     }
@@ -489,9 +489,12 @@ export function createWorkspace(o: WorkspaceOptions) {
       const code = await ended;
       // 0 some, 1 none, 2 a pattern or a glob that it cannot read.
       // \w and its like take the most of the limit, one of each script's letters; they fit when they stand for ASCII.
-      if (code === 2 && !ascii && stderr.includes("size limit")) return await grep(tree, q, found, signal, true);
+      if (code === 2 && !ascii && stderr.includes("size limit")) {
+        await grep(tree, q, found, signal, true);
+        return;
+      }
       if (code === 2) throw new CallFailed("bad_request", stderr.trim().slice(0, 1_000) || "ripgrep refused the pattern");
-      if (code !== 0 && code !== 1) throw new Error(`rg ended with ${code ?? child.signalCode}`);
+      if (code !== 0 && code !== 1) throw new Error(`rg ended with ${String(code ?? child.signalCode)}`);
     } finally {
       child.kill("SIGKILL");
     }
@@ -527,13 +530,13 @@ export function createWorkspace(o: WorkspaceOptions) {
   function parsed<K extends keyof WorkspaceOps>(op: K, value: unknown): WorkspaceOps[K]["req"] {
     const r = requests[op].safeParse(value);
     if (!r.success) throw new CallFailed("bad_request", issuesText(r.error));
-    return r.data as WorkspaceOps[K]["req"];
+    return r.data;
   }
 
   async function answer<K extends JsonOp>(op: K, value: unknown, signal: AbortSignal): Promise<WorkspaceOps[K]["res"]> {
     const req = parsed(op, value);
     // Every operation names a repository; one that is not listed or not mirrored is found here.
-    if ("commit" in req || "from" in req) await stateOf(req.repo as string);
+    if ("commit" in req || "from" in req) await stateOf(req.repo);
     return ops[op](req, signal);
   }
 

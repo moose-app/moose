@@ -79,7 +79,7 @@ function completed({ event: e, record, run, out, unread, threads, asked, code }:
     at: new Date(run.endedAt).toISOString(),
     channel: e.channel,
     threadTs: e.ts,
-    data: { agent: "triage", run: run.id, state: run.state, complete: !unread, output: redactJson((code ? withoutText(out) : out) as unknown as Json), ...(code && { readCode: true }), alert: alertOf(e) },
+    data: { agent: "triage", run: run.id, state: run.state, complete: !unread, output: redactJson(code ? withoutText(out) : out), ...(code && { readCode: true }), alert: alertOf(e) },
     // One deeper than the alert's post, or than the request for it.
     depth: 2,
     by: ["triage"],
