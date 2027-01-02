@@ -8,8 +8,9 @@ export GIT_LITERAL_PATHSPECS=1
 format() {
   local oxfmt=node_modules/.bin/oxfmt file failed=0
   local whole=()
-  if [ ! -x "$oxfmt" ]; then
-    echo "pre-commit: oxfmt not found; skipping formatting (npm ci)" >&2
+  # Also fails without node on PATH, or with another platform's node_modules.
+  if ! "$oxfmt" --version >/dev/null 2>&1; then
+    echo "pre-commit: oxfmt cannot run; skipping formatting (npm ci)" >&2
     return 0
   fi
   while IFS= read -r -d '' file; do
@@ -24,15 +25,19 @@ format() {
     fi
   done < <(git diff --cached --name-only --diff-filter=d -z)
   if [ ${#whole[@]} -gt 0 ]; then
-    "$oxfmt" --no-error-on-unmatched-pattern "${whole[@]}"
-    git add -- "${whole[@]}"
+    # oxfmt writes the files it can parse even when another fails: stage those too.
+    "$oxfmt" --no-error-on-unmatched-pattern "${whole[@]}" || failed=1
+    git add -- "${whole[@]}" || failed=1
   fi
   return "$failed"
 }
 
-format
+# The scan runs even if formatting fails. `||` suspends set -e inside format.
+status=0
+format || status=1
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "pre-commit: gitleaks not found; skipping secret scan (brew install gitleaks)" >&2
-  exit 0
+  exit "$status"
 fi
-gitleaks git --pre-commit --staged --config .gitleaks.toml --verbose .
+gitleaks git --pre-commit --staged --config .gitleaks.toml --verbose . || status=1
+exit "$status"
