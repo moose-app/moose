@@ -25,6 +25,8 @@ export interface Snapshot {
   shows?: { firing: string; record: string };
   /** Peer images of the full run, uploaded once per thread when this snapshot is shown there. */
   peerImages?: PeerImage[];
+  /** When `rendered` links or names source code: these repositories, and the same without that for a channel that may not read them all. */
+  code?: { repos: string[]; rendered: Rendered };
 }
 
 /** A thread and the bot's reply in it: a ts once posted, "posting" while one Pod is posting it. */

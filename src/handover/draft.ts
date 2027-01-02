@@ -3,6 +3,7 @@ import { redact } from "../integrations/redact.js";
 import type { LlmClient } from "../llm/client.js";
 import { parseWith } from "../llm/json.js";
 import { CITATION } from "../triage/render.js";
+import { memoryFor } from "../triage/code.js";
 import type { TriageMemory } from "../triage/followup.js";
 
 // The handover note. Only what everyone in the company may read goes in: the caller passes such sources alone.
@@ -47,8 +48,10 @@ export interface Sources {
 
 /** The note's text fields and evidence. Without a model, or when it fails, what code knows on its own. */
 export async function draftNote(llm: LlmClient | undefined, s: Sources, onError: (err: unknown) => void): Promise<Pick<Note, Field | "evidence">> {
-  const answer = s.memory?.answer;
-  const have = new Set(s.memory?.evidence.map((e) => e.id));
+  // It goes to any colleague, whatever they may read of the repositories.
+  const memory = s.memory && memoryFor(s.memory, () => false);
+  const answer = memory?.answer;
+  const have = new Set(memory?.evidence.map((e) => e.id));
   const evidence = (answer?.evidence ?? []).filter((e) => have.has(e.id)).map((e) => ({ id: e.id, label: clean(e.label) }));
   const known: Record<Field, string> = {
     goal: s.title,

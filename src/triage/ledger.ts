@@ -3,7 +3,7 @@ import { covers } from "../cluster-reader/schema.js";
 import { type ClusterReadData, clusterReadData, K8S_TOOL } from "../cluster-reader/tool.js";
 import { splitToolName } from "../guardrails/tools.js";
 import { type CodeTool, TOOLS } from "../investigate/protocol.js";
-import { type CodeReadData, codeReadData } from "../investigate/tool.js";
+import { codeLines, type CodeReadData, codeReadData } from "../investigate/tool.js";
 import type { PeerLedger } from "../peers/contract.js";
 import type { Json } from "../store/index.js";
 
@@ -48,6 +48,8 @@ interface Saved {
 
 /** Most entries a run gets; later calls are not numbered, so the answer can't cite past what is shown. */
 const MAX_ENTRIES = 60;
+/** Shorter lines of code are too common to tell that they were copied. */
+const COPIED_CHARS = 12;
 
 /**
  * The evidence ledger of one triage run: every MCP query that ran gets an id, written before its result so the model
@@ -67,6 +69,7 @@ export class Ledger implements PeerLedger {
   private readBy = new Map<string, ClusterReadData>();
   /** What each call of a code tool brought, one that brought nothing too. */
   private codeBy = new Map<string, CodeReadData>();
+  private readonly copied = new Set<string>();
   /** Peers' answers that no `save` has had yet: they come without the id of their call. */
   private answers: Evidence[] = [];
 
@@ -77,10 +80,12 @@ export class Ledger implements PeerLedger {
    */
   constructor(
     private orgOf: (server: string) => string | undefined,
-    prior: { evidence?: readonly Evidence[]; folders?: Readonly<Record<string, string>> } = {},
+    /** `numbered`: all that took a number before, when `evidence` is only some of it. */
+    prior: { evidence?: readonly Evidence[]; numbered?: readonly Evidence[]; folders?: Readonly<Record<string, string>> } = {},
   ) {
     this.list = [...(prior.evidence ?? [])];
-    this.next = 1 + Math.max(0, ...this.list.map((e) => Number(e.id.slice(1)) || 0));
+    this.next = 1 + Math.max(0, ...(prior.numbered ?? this.list).map((e) => Number(e.id.slice(1)) || 0));
+    for (const e of this.list) this.copies(e.tool, e.args, e.output);
     for (const [alert, folder] of Object.entries(prior.folders ?? {})) this.folders.set(alert, folder);
   }
 
@@ -147,7 +152,10 @@ export class Ledger implements PeerLedger {
       this.list = [...this.list.filter((e) => !ids.includes(e.id)), ...evidence];
       this.next = Math.max(this.next, ...ids.map((id) => Number(id.slice(1)) + 1));
       this.added += evidence.length;
-      for (const e of evidence) this.learn(e);
+      for (const e of evidence) {
+        this.learn(e);
+        this.copies(e.tool, e.args, e.output);
+      }
       if (read) this.covered(read);
     }
   };
@@ -162,8 +170,10 @@ export class Ledger implements PeerLedger {
     const e = this.byCall.get(end.id);
     if (end.name && isCodeTool(end.name)) {
       // Refused or failed before the tool ran, it says nothing of itself.
-      const code = codeReadData(end.data) ?? { repos: [], label: end.name, none: "refused" as const };
+      const { text, ...code }: CodeReadData = codeReadData(end.data) ?? { repos: [], label: end.name, none: "refused" };
       this.codeBy.set(end.id, code);
+      // Past MAX_ENTRIES the model has seen it all the same.
+      this.copies(end.name, e?.args ?? { path: true }, text ?? end.output);
       if (e) e.code = { repos: code.repos, label: code.label, ...(code.url && { url: code.url }), ...(code.unseen && { unseen: code.unseen }) };
     }
     if (!e) return;
@@ -192,11 +202,20 @@ export class Ledger implements PeerLedger {
     return [...new Set(this.gaps.map((g) => g.cluster))].sort();
   }
 
+  /** The lines of code that the run has seen, as `bareLine` has them: a run that went on in another Pod knows the beginning of earlier results only. */
+  codeLines(): ReadonlySet<string> {
+    return this.copied;
+  }
+
+  private copies(tool: string, args: Record<string, unknown>, text = ""): void {
+    for (const l of codeLines(tool, args, text)) if (l.length >= COPIED_CHARS) this.copied.add(l);
+  }
+
   /** What the run's code tools brought; undefined when it called none. */
-  codeReads(): { read: boolean; unseen: string[] } | undefined {
+  codeReads(): { read: boolean; repos: string[]; unseen: string[] } | undefined {
     const all = [...this.codeBy.values()];
     if (!all.length) return undefined;
-    return { read: all.some((c) => !c.none), unseen: [...new Set(all.flatMap((c) => c.unseen ?? []))].sort() };
+    return { read: all.some((c) => !c.none), repos: [...new Set(all.flatMap((c) => c.repos))].sort(), unseen: [...new Set(all.flatMap((c) => c.unseen ?? []))].sort() };
   }
 
   clusterReads(): { gaps: readonly ClusterReadData[]; reads: readonly ClusterReadData[] } {
