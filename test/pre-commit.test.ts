@@ -23,11 +23,12 @@ describe(".githooks/pre-commit", { timeout: 60_000 }, () => {
     dir = mkdtempSync(join(tmpdir(), "moose-hook-"));
     // A stand-in gitleaks records that it ran.
     mkdirSync(join(dir, "bin"));
-    write("bin/gitleaks", '#!/bin/sh\necho ran >> "$SCANNED"\n');
+    write("bin/gitleaks", '#!/bin/sh\necho ran >> "$SCANNED"\nexit "${GITLEAKS_STATUS:-0}"\n');
     chmodSync(join(dir, "bin/gitleaks"), 0o755);
     write("scanned", "");
     env = {
-      ...process.env,
+      // Without GIT_*: run from a git hook, they would point these commands at the real repository.
+      ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
       PATH: `${join(dir, "bin")}${delimiter}${process.env.PATH ?? ""}`,
       SCANNED: join(dir, "scanned"),
       GIT_CONFIG_GLOBAL: "/dev/null",
@@ -98,15 +99,30 @@ describe(".githooks/pre-commit", { timeout: 60_000 }, () => {
     expect(scanned()).toBe(true);
   });
 
+  it.each([
+    ["formatted", clean],
+    ["unformatted", "export const b = (\n"],
+  ])("blocks the commit when gitleaks fails, staged file %s", (_, text) => {
+    env.GITLEAKS_STATUS = "1";
+    write("b.ts", text);
+    git("add", "b.ts");
+    expect(commit().status).toBe(1);
+    expect(git("log", "--format=%s")).toBe("base\n");
+  });
+
   it("leaves a symlink alone", () => {
     symlinkSync("a.ts", join(dir, "link.ts"));
     git("add", "link.ts");
-    expect(commit().status).toBe(0);
+    // `commit <path>` checks the staged blob, which for a link is its target path.
+    expect(commit("link.ts").status).toBe(0);
     expect(git("ls-files", "-s", "link.ts")).toMatch(/^120000 /);
   });
 
   it("skips formatting when oxfmt cannot run", () => {
     rmSync(join(dir, "node_modules"));
+    mkdirSync(join(dir, "node_modules/.bin"), { recursive: true });
+    write("node_modules/.bin/oxfmt", "#!/bin/sh\nexit 127\n");
+    chmodSync(join(dir, "node_modules/.bin/oxfmt"), 0o755);
     write("b.ts", ugly);
     git("add", "b.ts");
     const { status, stderr } = commit();
