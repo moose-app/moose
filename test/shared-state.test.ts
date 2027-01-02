@@ -66,8 +66,7 @@ function submit(m: RunManager, sessionId: string): RunHandle {
 }
 
 describe("redis config", () => {
-  const load = (yaml: string, env: Record<string, string> = {}) =>
-    loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", ...env }, () => yaml);
+  const load = (yaml: string, env: Record<string, string> = {}) => loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", ...env }, () => yaml);
 
   it("is off unless configured", () => {
     expect(load("").secrets.redisUrl).toBeUndefined();
@@ -86,8 +85,8 @@ describe("redis config", () => {
 describe.runIf(url)("shared state on Redis", () => {
   it("handles an event once across two Pods, and again after forget", async () => {
     const b = bot();
-    const pod1 = new RedisDedupe((await client(b)), "pod-1", quiet);
-    const pod2 = new RedisDedupe((await client(b)), "pod-2", quiet);
+    const pod1 = new RedisDedupe(await client(b), "pod-1", quiet);
+    const pod2 = new RedisDedupe(await client(b), "pod-2", quiet);
     expect(await pod1.isDuplicate("Ev1")).toBe(false);
     expect(await pod2.isDuplicate("Ev1")).toBe(true);
     const raw = new Redis(url!);
@@ -104,8 +103,8 @@ describe.runIf(url)("shared state on Redis", () => {
     const b = bot();
     const a = controlled();
     const c = controlled();
-    const m1 = manager(a.runner, new RedisSessionLock((await client(b)), quiet));
-    const m2 = manager(c.runner, new RedisSessionLock((await client(b)), quiet));
+    const m1 = manager(a.runner, new RedisSessionLock(await client(b), quiet));
+    const m2 = manager(c.runner, new RedisSessionLock(await client(b), quiet));
     const r1 = submit(m1, "s1");
     const r2 = submit(m2, "s1");
     await until(() => a.pending.length + c.pending.length === 1);
@@ -126,7 +125,7 @@ describe.runIf(url)("shared state on Redis", () => {
     const b = bot();
     const holderClient = await client(b);
     const holder = new RedisSessionLock(holderClient, quiet, 600, 200);
-    const other = new RedisSessionLock((await client(b)), quiet, 600, 200);
+    const other = new RedisSessionLock(await client(b), quiet, 600, 200);
     expect(await holder.acquire("s1", "run-a")).toBe(true);
     await new Promise((r) => setTimeout(r, 900));
     expect(await other.acquire("s1", "run-b")).toBe(false);
@@ -144,8 +143,8 @@ describe.runIf(url)("shared state on Redis", () => {
     const b = bot();
     const raw = new Redis(url!);
     clients.push(raw);
-    const a = new RedisSessionLock((await client(b)), quiet, 200, 60_000);
-    const c = new RedisSessionLock((await client(b)), quiet, 200, 60_000);
+    const a = new RedisSessionLock(await client(b), quiet, 200, 60_000);
+    const c = new RedisSessionLock(await client(b), quiet, 200, 60_000);
     expect(await a.acquire("s1", "run-a")).toBe(true);
     await c.release("s1", "run-a");
     await a.release("s1", "run-x");
@@ -160,8 +159,8 @@ describe.runIf(url)("shared state on Redis", () => {
 
   it("releases every lock it holds on shutdown", async () => {
     const b = bot();
-    const a = new RedisSessionLock((await client(b)), quiet);
-    const c = new RedisSessionLock((await client(b)), quiet);
+    const a = new RedisSessionLock(await client(b), quiet);
+    const c = new RedisSessionLock(await client(b), quiet);
     expect(await a.acquire("s1", "r1")).toBe(true);
     expect(await a.acquire("s2", "r2")).toBe(true);
     await a.releaseAll();
@@ -173,8 +172,8 @@ describe.runIf(url)("shared state on Redis", () => {
     const b = bot();
     const admin = new Redis(url!);
     clients.push(admin);
-    const dedupe = new RedisDedupe((await client(b)), "pod-1", quiet);
-    const lock = new RedisSessionLock((await client(b)), quiet);
+    const dedupe = new RedisDedupe(await client(b), "pod-1", quiet);
+    const lock = new RedisSessionLock(await client(b), quiet);
     await dedupe.isDuplicate("warm-up");
     const before = { ...sharedStateErrors };
     await admin.call("CLIENT", "PAUSE", "1000", "WRITE");
@@ -231,7 +230,22 @@ describe.runIf(url)("shared state on Redis", () => {
     expect(await pod2.snapshot("f1")).toEqual({ seq: 2, rendered: { text: "t", blocks: [] } });
     expect(await pod2.snapshot("f2")).toBeUndefined();
     // A follow-up on any Pod finds what the triage left for it.
-    const alert = { identity: "o2" as const, channel: "C1", ts: "1.1", org: "default", alertId: "a", alertName: "A", groupKey: "", groupLabels: {}, firingStartedAt: 1, status: "firing" as const, priority: null, refireCount: 0, baseUrl: "https://o2.example.com", edited: false };
+    const alert = {
+      identity: "o2" as const,
+      channel: "C1",
+      ts: "1.1",
+      org: "default",
+      alertId: "a",
+      alertName: "A",
+      groupKey: "",
+      groupLabels: {},
+      firingStartedAt: 1,
+      status: "firing" as const,
+      priority: null,
+      refireCount: 0,
+      baseUrl: "https://o2.example.com",
+      edited: false,
+    };
     const memory = { v: 1 as const, record: "triage/2026-12-06/a-0123456789abcdef", alert, evidence: [{ id: "E1", server: "o2", tool: "SearchSQL", args: {} }] };
     await pod1.remember("f1", memory);
     expect(await pod2.memory("f1")).toEqual(memory);

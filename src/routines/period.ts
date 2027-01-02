@@ -10,18 +10,7 @@ import { PeriodFailed, runPipeline, Stop, type PeriodHandle } from "./engine.js"
 import { isDeliberate } from "../write-controls/gate.js";
 import { acquireLease, LEASE_TIMING, type Lease, type LeaseTiming } from "./lease.js";
 import { DeliveryError, deliveryTargets, type OwnerNotice, type Outbox } from "./delivery.js";
-import {
-  OwnedRecord,
-  parseJson,
-  periodDir,
-  PREFIX,
-  Superseded,
-  type DeliveredRecord,
-  type DeliveredTarget,
-  type LeaseRecord,
-  type RunRecord,
-  type StepRecord,
-} from "./records.js";
+import { OwnedRecord, parseJson, periodDir, PREFIX, Superseded, type DeliveredRecord, type DeliveredTarget, type LeaseRecord, type RunRecord, type StepRecord } from "./records.js";
 import { PERIOD, periodError, previousFiring } from "./schedule.js";
 import type { RoutineType } from "./types.js";
 
@@ -61,9 +50,15 @@ export const AGENT_OUTPUT_SCHEMA: Record<string, unknown> = {
       description: `The whole message to post, in Slack mrkdwn, at most ${MAX_MESSAGE_CHARS} characters; the next period also reads its first ${MAX_SUMMARY_CHARS} as its memory`,
     },
     // No minLength: some models send "" for a field they leave out; the bundle ignores it.
-    report: { type: "string", description: "A full report, in Slack mrkdwn, attached to the message. Only when the instructions ask for a report (a full, detailed or follow-up one); otherwise leave it out" },
+    report: {
+      type: "string",
+      description: "A full report, in Slack mrkdwn, attached to the message. Only when the instructions ask for a report (a full, detailed or follow-up one); otherwise leave it out",
+    },
     // No maxLength: notes that are too long must not cost the period its message; the next period cuts them.
-    state: { type: "string", description: `Optional notes for the next period (ids to keep, open items), which reads only their first ${MAX_STATE_CHARS} characters: most important first, without closed items` },
+    state: {
+      type: "string",
+      description: `Optional notes for the next period (ids to keep, open items), which reads only their first ${MAX_STATE_CHARS} characters: most important first, without closed items`,
+    },
   },
   required: ["notify", "summary"],
   additionalProperties: false,
@@ -149,7 +144,11 @@ export function createRoutines(o: RoutinesOptions) {
     const base = `${PREFIX}${name}/`;
     const { prefixes } = await store.list(base, { delimiter: "/" });
     // dryrun/ is not a period name, so dry runs are never anyone's previous period.
-    const periods = prefixes.map((p) => p.slice(base.length, -1)).filter((p) => PERIOD.test(p) && p < period).sort().reverse();
+    const periods = prefixes
+      .map((p) => p.slice(base.length, -1))
+      .filter((p) => PERIOD.test(p) && p < period)
+      .sort()
+      .reverse();
     const scan = periods.slice(0, MAX_PREVIOUS_SCAN);
     // In small batches, newest first: usually the first one is it, and a run of failed periods is not read one by one.
     for (let i = 0; i < scan.length; i += PREVIOUS_BATCH) {
@@ -455,7 +454,15 @@ export function createRoutines(o: RoutinesOptions) {
     try {
       r = await p.refreshing(
         o.jobs.runJob(
-          { routine: p.i.name, period: p.i.period, dryRun: p.i.dryRun, input, outputSchema: AGENT_OUTPUT_SCHEMA, instructions: routine.instructions, ...(routine.budget && { budget: routine.budget }) },
+          {
+            routine: p.i.name,
+            period: p.i.period,
+            dryRun: p.i.dryRun,
+            input,
+            outputSchema: AGENT_OUTPUT_SCHEMA,
+            instructions: routine.instructions,
+            ...(routine.budget && { budget: routine.budget }),
+          },
           { caller: p.i.caller, signal: p.signal, ...(p.traceparent && { traceparent: p.traceparent }) },
         ),
       );
@@ -629,7 +636,15 @@ export function createRoutines(o: RoutinesOptions) {
     while (active.size) await Promise.all([...active.values()].map((a) => a.done));
   }
 
-  return { fire, status, drain, idle, get draining() { return draining; } };
+  return {
+    fire,
+    status,
+    drain,
+    idle,
+    get draining() {
+      return draining;
+    },
+  };
 }
 
 export type Routines = ReturnType<typeof createRoutines>;

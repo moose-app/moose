@@ -66,9 +66,18 @@ export async function gather(o: ContextSources, mr: { project: string; iid: numb
   const plan = await attempt("ci plan", () => planLogs(o, mr), []);
   const section = (title: string, items: string[]) => (items.length ? `## ${title}\n${items.join("\n")}` : "");
   const text = [
-    section("Services this change touches", refs.services.map((s) => `- ${s.name} (team ${s.team})`)),
-    section("Past incidents of these services", refs.incidents.map((i) => `- ${i.title}`)),
-    section("Open tickets that may be related", refs.tickets.map((t) => `- ${t.key}: ${t.summary}`)),
+    section(
+      "Services this change touches",
+      refs.services.map((s) => `- ${s.name} (team ${s.team})`),
+    ),
+    section(
+      "Past incidents of these services",
+      refs.incidents.map((i) => `- ${i.title}`),
+    ),
+    section(
+      "Open tickets that may be related",
+      refs.tickets.map((t) => `- ${t.key}: ${t.summary}`),
+    ),
   ]
     .filter(Boolean)
     .join("\n\n");

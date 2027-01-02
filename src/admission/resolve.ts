@@ -23,8 +23,7 @@ export interface ResolverOptions {
   log: Pick<Logger, "warn">;
 }
 
-const aborted = (signal: AbortSignal) =>
-  new Promise<undefined>((resolve) => (signal.aborted ? resolve(undefined) : signal.addEventListener("abort", () => resolve(undefined), { once: true })));
+const aborted = (signal: AbortSignal) => new Promise<undefined>((resolve) => (signal.aborted ? resolve(undefined) : signal.addEventListener("abort", () => resolve(undefined), { once: true })));
 
 /** Verdicts by group_key; a group the deadline cut off is absent. */
 export function createResolver(o: ResolverOptions) {
@@ -117,7 +116,8 @@ export function createResolver(o: ResolverOptions) {
         computed.set(fp.get(g.group_key)!, v);
         link(v, fp.get(g.group_key)!);
         // Deferred and duplicate hold for one firing, recovered and recently_sent for one moment: not for the TTL.
-        if (cacheable && d.reason !== "degraded" && d.reason !== "deferred" && d.reason !== "duplicate" && d.reason !== "recovered" && d.reason !== "recently_sent") await cache.set(fp.get(g.group_key)!, v, d.verdict === "suppress" ? o.ttlSec.suppress : o.ttlSec.admit);
+        if (cacheable && d.reason !== "degraded" && d.reason !== "deferred" && d.reason !== "duplicate" && d.reason !== "recovered" && d.reason !== "recently_sent")
+          await cache.set(fp.get(g.group_key)!, v, d.verdict === "suppress" ? o.ttlSec.suppress : o.ttlSec.admit);
       });
       await before(Promise.all(work));
     } finally {

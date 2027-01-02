@@ -52,9 +52,16 @@ export async function startRun(o: {
   const journal = logged?.journal;
   // A call under way stores nothing until it ends: a stop has to reach it all the same.
   const stop = new AbortController();
-  const watch = log && logged && setInterval(() => void log.cancelled(logged).then((why) => {
-    if (why && !stop.signal.aborted) stop.abort(new Withdrawn(why));
-  }), log.watchMs);
+  const watch =
+    log &&
+    logged &&
+    setInterval(
+      () =>
+        void log.cancelled(logged).then((why) => {
+          if (why && !stop.signal.aborted) stop.abort(new Withdrawn(why));
+        }),
+      log.watchMs,
+    );
   watch?.unref();
   const interrupted = async (): Promise<never> => {
     // The run may be over for good: stopped, or its session's content deleted.
@@ -71,13 +78,16 @@ export async function startRun(o: {
     await log?.notStarted(logged);
     return submitted;
   }
-  const result = submitted.run.result.then(async (r) => {
-    if (stop.signal.aborted || journal?.stopped || (event && r.errorType === "interrupted")) return interrupted();
-    if (logged && r.state === "waiting") throw await log!.wait(logged, r);
-    const storing = logged && (await o.end?.storing(r));
-    if ((await log?.finish(logged, r, storing)) && storing) o.end!.stored = true;
-    return r;
-  }).catch(fail).finally(() => clearInterval(watch));
+  const result = submitted.run.result
+    .then(async (r) => {
+      if (stop.signal.aborted || journal?.stopped || (event && r.errorType === "interrupted")) return interrupted();
+      if (log && logged && r.state === "waiting") throw await log.wait(logged, r);
+      const storing = logged && (await o.end?.storing(r));
+      if ((await log?.finish(logged, r, storing)) && storing) o.end!.stored = true;
+      return r;
+    })
+    .catch(fail)
+    .finally(() => clearInterval(watch));
   // Whoever started it may do something else before waiting for it.
   result.catch(() => {});
   return { ok: true, result, ...given };

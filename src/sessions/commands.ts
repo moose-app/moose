@@ -95,7 +95,11 @@ export class SessionCommands {
     const audience: Audience = kind === "public" && !shared ? { kind: "org" } : { kind: "place", place: slackPlace(team, channel), ...((shared || kind === "unknown") && { external: true }) };
     const here: Here = { event: task.id, user: task.actor.id, team, channel, audience, key: sessionKey.slack(team, channel, task.thread.ts) };
 
-    const [, verb, arg] = task.text.trim().toLowerCase().replace(/[\s.!?]+$/, "").split(/\s+/);
+    const [, verb, arg] = task.text
+      .trim()
+      .toLowerCase()
+      .replace(/[\s.!?]+$/, "")
+      .split(/\s+/);
     if (verb === "undo") return this.undo(here);
     if (verb === "delete") return this.erase(here, arg === "confirm");
     const m = MERGE.exec(task.text);
@@ -184,10 +188,7 @@ export class SessionCommands {
       const taskId = await this.o.tasks.forSession(tx, last.into);
       const [task] = taskId ? await this.o.tasks.list(tx, { id: taskId }) : [];
       const record = await this.records.get(tx, last.into);
-      const stays = [
-        ...(task && new Date(task.createdAt) >= last.at ? ["a task"] : []),
-        ...(record && record.state !== "discarded" && record.updatedAt >= last.at ? ["an incident record"] : []),
-      ];
+      const stays = [...(task && new Date(task.createdAt) >= last.at ? ["a task"] : []), ...(record && record.state !== "discarded" && record.updatedAt >= last.at ? ["an incident record"] : [])];
       return `Undone: the latest merged session is on its own again. Anything added or changed since the merge stays with the session that had absorbed it${stays.length ? `, including ${stays.join(" and ")}` : ""}.`;
     });
   }
@@ -228,13 +229,18 @@ export class SessionCommands {
       }
       const out = this.o.sessionLog
         ? await this.o.sessionLog.erase(tx, {
-            sessionId, actor, may, event: here.event, ...(asked && { askedAt: new Date(asked) }),
+            sessionId,
+            actor,
+            may,
+            event: here.event,
+            ...(asked && { askedAt: new Date(asked) }),
             // Nobody's: an alert started it, for everyone in its channel.
             mayStop: (by) => by === undefined || by === here.user || this.admins.has(here.user),
           })
         : await this.sessions.erase(tx, sessionId, actor, may, { first: async (_root, keys) => void (await this.o.onErase?.(tx, keys)) });
       if ("refused" in out) {
-        if (out.refused === "job") return "A coding or review job of this session is still going, or its result is on its way. Send this again when it is done; one that no runner has touched for an hour does not count.";
+        if (out.refused === "job")
+          return "A coding or review job of this session is still going, or its result is on its way. Send this again when it is done; one that no runner has touched for an hour does not count.";
         if (out.refused === "run") return "I'm still working on someone else's request in this session. Send this again when I have answered it, or ask an admin.";
         return no;
       }

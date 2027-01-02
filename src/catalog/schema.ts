@@ -18,7 +18,10 @@ const oncall = z
     name: text,
     // Whoever is on call now is this group's membership, or behind the schedule's link; the catalog holds no shifts.
     slack: slackMember.optional(),
-    url: z.string().regex(/^https?:\/\/[^\s<>|]+$/, "an http(s) URL").optional(),
+    url: z
+      .string()
+      .regex(/^https?:\/\/[^\s<>|]+$/, "an http(s) URL")
+      .optional(),
   })
   .refine((o) => o.slack !== undefined || o.url !== undefined, "needs slack (a user or user group) or url (the schedule)");
 
@@ -59,9 +62,7 @@ const service = z.strictObject({
   alerts: z
     .array(
       z.strictObject({
-        match: z
-          .record(z.string().regex(/^[A-Za-z_][\w.-]*$/, "a label name"), pattern)
-          .refine((m) => Object.keys(m).length > 0, "needs at least one label"),
+        match: z.record(z.string().regex(/^[A-Za-z_][\w.-]*$/, "a label name"), pattern).refine((m) => Object.keys(m).length > 0, "needs at least one label"),
       }),
     )
     .default([]),

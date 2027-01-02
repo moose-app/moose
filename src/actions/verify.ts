@@ -41,9 +41,7 @@ const SQL_AT_ONCE = 5;
 type Obj = Record<string, any>;
 
 const podLine = (p: Obj): string => {
-  const containers = ((p.containers ?? []) as Obj[])
-    .filter((c) => c.ready !== true)
-    .map((c) => [c.name, c.reason ?? c.state, c.restarts ? `${c.restarts} restarts` : ""].filter(Boolean).join(" "));
+  const containers = ((p.containers ?? []) as Obj[]).filter((c) => c.ready !== true).map((c) => [c.name, c.reason ?? c.state, c.restarts ? `${c.restarts} restarts` : ""].filter(Boolean).join(" "));
   return [`${p.name} ${p.phase ?? ""}`.trim(), p.reason, ...containers].filter(Boolean).join(", ");
 };
 
@@ -198,7 +196,11 @@ export async function checkAlert(o: AlertCheckOptions, alert: AlertRef, restarte
       const past = pastExpr(q.promql as string, labels, op, value);
       return past && { id: `g${i}`, promql: `max(max_over_time(${past}[${minutes}m:1m]))`, kind: "now" as const };
     });
-    const got = await live.run({ org: alert.org, evaluation: { end_time: now * 1000 } }, queries.filter((x) => !!x), { budgetMs: TIMEOUT_MS, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    const got = await live.run(
+      { org: alert.org, evaluation: { end_time: now * 1000 } },
+      queries.filter((x) => !!x),
+      { budgetMs: TIMEOUT_MS, signal: AbortSignal.timeout(TIMEOUT_MS) },
+    );
     states = groups.map((_, i) => {
       const points = (got.get(`g${i}`) ?? []).flatMap((s) => s.values.slice(-1).map(([, v]) => Number(v)));
       return points.length ? points.some((v) => v === 1) : undefined;
@@ -244,7 +246,13 @@ export async function checkAlert(o: AlertCheckOptions, alert: AlertRef, restarte
     // Of several groups that do not all fire, the firing ones may be another service's.
     const ours = groups.length === 1 || firing.length === asked || firing.some(own);
     if (ours) return { status: "firing", detail: `past its threshold in the last ${minutes} min` };
-    const named = firing.map((g) => Object.entries(g).map(([k, v]) => `${k}=${v}`).join(",")).join("; ");
+    const named = firing
+      .map((g) =>
+        Object.entries(g)
+          .map(([k, v]) => `${k}=${v}`)
+          .join(","),
+      )
+      .join("; ");
     return unknown(`still past its threshold for ${named}, which may not be this Deployment's`);
   }
   if (states.includes(undefined)) return unknown("its results do not settle it");

@@ -24,8 +24,14 @@ const agentSchema = z.strictObject({
   url: urlSchema,
   tokenFromEnv: z.string().regex(ENV_NAME).optional(),
   // The runs that may ask it; routine runs never do.
-  entries: z.array(z.enum(["triage", "slack", "o2"])).min(1).default(["triage", "slack", "o2"]),
-  mode: z.array(z.enum(["delegate", "consult"])).min(1).default(["consult"]), // consult: ask_agent in runs; delegate: a router route
+  entries: z
+    .array(z.enum(["triage", "slack", "o2"]))
+    .min(1)
+    .default(["triage", "slack", "o2"]),
+  mode: z
+    .array(z.enum(["delegate", "consult"]))
+    .min(1)
+    .default(["consult"]), // consult: ask_agent in runs; delegate: a router route
   // Slack and triage places; both empty: everywhere.
   allowedChannels: z.array(z.string().min(1)).default([]),
   allowedDmUsers: z.array(z.string().min(1)).default([]),

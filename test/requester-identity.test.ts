@@ -1,12 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  checkSlackIdentity,
-  createSlackReader,
-  REQUESTER_REFUSAL,
-  resolveRequesterIdentity,
-  type SlackIdentity,
-  type SlackWebApi,
-} from "../src/integrations/slack.js";
+import { checkSlackIdentity, createSlackReader, REQUESTER_REFUSAL, resolveRequesterIdentity, type SlackIdentity, type SlackWebApi } from "../src/integrations/slack.js";
 
 const human = (over: Partial<SlackIdentity> = {}): SlackIdentity => ({
   email: "Asker@Example.com",
@@ -164,10 +157,7 @@ describe("SlackReader.userIdentity", () => {
   });
 
   it("recovers after a transient auth.test rejection while refusing the request that saw it", async () => {
-    const test = vi
-      .fn<() => Promise<{ team_id: string }>>()
-      .mockRejectedValueOnce(new Error("rate_limited"))
-      .mockResolvedValue({ team_id: "T1" });
+    const test = vi.fn<() => Promise<{ team_id: string }>>().mockRejectedValueOnce(new Error("rate_limited")).mockResolvedValue({ team_id: "T1" });
     const api = {
       conversations: { replies: vi.fn(), info: vi.fn() },
       users: { info: vi.fn(async () => ({ user: { team_id: "T1", profile: { email: "a@example.com" } } })) },

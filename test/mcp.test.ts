@@ -29,8 +29,7 @@ const o2Policy: McpServerPolicy = {
   innerAllow: ["SearchSQL", "StreamList", "ListDashboards"],
   argAllow: { manage_rules: { operation: ["list", "get"] } },
 };
-const guardFor = (servers: McpServerPolicy[] = [o2Policy], outputChars = 16_000) =>
-  new McpGuard({ servers, maxArgChars: 2000, outputChars, limits, now: () => NOW });
+const guardFor = (servers: McpServerPolicy[] = [o2Policy], outputChars = 16_000) => new McpGuard({ servers, maxArgChars: 2000, outputChars, limits, now: () => NOW });
 
 /** A fake O2-like MCP server over Streamable HTTP (stateless): records every call and the request headers. */
 class FakeMcp {
@@ -529,10 +528,21 @@ describe("McpGuard", () => {
   });
 
   it("has a call made again only for the tools listed as repeatable", () => {
-    const guard = guardFor([{ ...o2Policy, repeatable: ["SearchSQL", "GetAlert"] }, { ...o2Policy, name: "other" }]);
+    const guard = guardFor([
+      { ...o2Policy, repeatable: ["SearchSQL", "GetAlert"] },
+      { ...o2Policy, name: "other" },
+    ]);
     const may = (name: string, args: unknown = {}) => guard.mayRepeat(name, args);
     expect([may("o2__SearchSQL"), may("o2__tools_call", { tool: "GetAlert" }), may("o2__tools_call", { tool: "SearchSQL" })]).toEqual([true, true, true]);
-    expect([may("o2__StreamList"), may("o2__tools_call", { tool: "CreateAlert" }), may("o2__tools_call"), may("o2__tools_call", "x"), may("other__SearchSQL"), may("none__SearchSQL"), may("read_skill")]).toEqual(Array(7).fill(false));
+    expect([
+      may("o2__StreamList"),
+      may("o2__tools_call", { tool: "CreateAlert" }),
+      may("o2__tools_call"),
+      may("o2__tools_call", "x"),
+      may("other__SearchSQL"),
+      may("none__SearchSQL"),
+      may("read_skill"),
+    ]).toEqual(Array(7).fill(false));
   });
 
   it("allows only argPatternAllow path patterns, for the outer tool and the inner tool of tools_call", () => {
@@ -542,7 +552,8 @@ describe("McpGuard", () => {
         argPatternAllow: { SearchSQL: { path: ["/users/{userId}/files/", "/reports/summary"] } },
       },
     ]);
-    const inner = (args: Record<string, unknown>) => p.check({ name: "o2__tools_call", args: { tool: "SearchSQL", args: { request_body: { query: { sql: "SELECT 1 LIMIT 1", start_time: NOW_US - HOUR_US, end_time: NOW_US } }, path: args.path } } });
+    const inner = (args: Record<string, unknown>) =>
+      p.check({ name: "o2__tools_call", args: { tool: "SearchSQL", args: { request_body: { query: { sql: "SELECT 1 LIMIT 1", start_time: NOW_US - HOUR_US, end_time: NOW_US } }, path: args.path } } });
     expect(inner({ path: "/users/U123/files/a/report.txt" })).toEqual({ ok: true });
     expect(inner({ path: "/reports/summary" })).toEqual({ ok: true });
     expect(inner({ path: "/reports/summary/" })).toEqual({ ok: false, reason: 'SearchSQL path must match one of /users/{userId}/files/, /reports/summary, not "/reports/summary/"' });
@@ -552,7 +563,10 @@ describe("McpGuard", () => {
     // The outer parameter of tools_call is checked before its inner tool runs.
     const outer = guardFor([{ ...o2Policy, argPatternAllow: { tools_call: { detail: ["/reports/"] } } }]);
     expect(outer.check({ name: "o2__tools_call", args: { tool: "StreamList", args: {}, detail: "/reports/x" } })).toEqual({ ok: true });
-    expect(outer.check({ name: "o2__tools_call", args: { tool: "StreamList", args: {}, detail: "/other/x" } })).toEqual({ ok: false, reason: 'tools_call detail must match one of /reports/, not "/other/x"' });
+    expect(outer.check({ name: "o2__tools_call", args: { tool: "StreamList", args: {}, detail: "/other/x" } })).toEqual({
+      ok: false,
+      reason: 'tools_call detail must match one of /reports/, not "/other/x"',
+    });
   });
 
   it("caps the argument size", () => {
@@ -565,7 +579,10 @@ describe("McpGuard", () => {
     expect(g.check(sql({ sql: "SELECT 1 LIMIT 10", ...range }))).toEqual({ ok: true });
     expect(g.check(sql({ sql: "SELECT 1 LIMIT 10" }))).toMatchObject({ ok: false, reason: expect.stringContaining("microseconds") });
     expect(g.check(sql({ sql: "SELECT 1 LIMIT 10", start_time: NOW - 3600_000, end_time: NOW }))).toMatchObject({ ok: false, reason: expect.stringContaining("16 digits") });
-    expect(g.check(sql({ sql: "SELECT 1 LIMIT 10", start_time: NOW_US, end_time: NOW_US - 1 }))).toEqual({ ok: false, reason: `end_time must be after start_time; the current time is ${NOW_US} microseconds (2026-11-07T12:00:00.000Z)` });
+    expect(g.check(sql({ sql: "SELECT 1 LIMIT 10", start_time: NOW_US, end_time: NOW_US - 1 }))).toEqual({
+      ok: false,
+      reason: `end_time must be after start_time; the current time is ${NOW_US} microseconds (2026-11-07T12:00:00.000Z)`,
+    });
     expect(g.check(sql({ sql: "SELECT 1", ...range }))).toEqual({ ok: false, reason: "the SQL needs a LIMIT at the end" });
     expect(g.check(sql({ sql: "SELECT 1 LIMIT 5000", ...range }))).toMatchObject({ ok: false, reason: expect.stringContaining("LIMIT 5000 is above 1000") });
     expect(g.check({ name: "o2__SearchSQL", args: {} })).toEqual({ ok: false, reason: "SearchSQL needs request_body.query.sql" });
@@ -710,12 +727,25 @@ describe("McpGuard", () => {
     expect(g.prepare("o2__tools_call", { tool: "ListAlerts", args: { alert_name_substring: "disk" } })).toEqual({ tool: "ListAlerts", args: { alert_name_substring: "disk" }, detail: "full" });
     const full = {
       list: [
-        { alert_id: "k1", name: "Disk Full", folder_id: "f3", folder_name: "Storage", stream_type: "metrics", enabled: true, is_real_time: false, last_triggered_at: 1794000000000000, condition: { sql: "SELECT secret_query" }, trigger_condition: { period: 5 } },
+        {
+          alert_id: "k1",
+          name: "Disk Full",
+          folder_id: "f3",
+          folder_name: "Storage",
+          stream_type: "metrics",
+          enabled: true,
+          is_real_time: false,
+          last_triggered_at: 1794000000000000,
+          condition: { sql: "SELECT secret_query" },
+          trigger_condition: { period: 5 },
+        },
         { name: "no id" },
       ],
     };
     const r = g.result("o2__tools_call", { tool: "ListAlerts" }, JSON.stringify(full), false);
-    expect(r.data?.alerts).toEqual([{ alert_id: "k1", name: "Disk Full", folder_id: "f3", folder_name: "Storage", stream_type: "metrics", enabled: true, is_real_time: false, last_triggered_at: 1794000000000000 }]);
+    expect(r.data?.alerts).toEqual([
+      { alert_id: "k1", name: "Disk Full", folder_id: "f3", folder_name: "Storage", stream_type: "metrics", enabled: true, is_real_time: false, last_triggered_at: 1794000000000000 },
+    ]);
     expect(r.text).not.toContain("secret_query");
     expect(JSON.parse(r.text)).toEqual({ total: 1, items: r.data?.alerts });
   });
@@ -750,8 +780,7 @@ describe("McpGuard", () => {
 const requesterKeypair = () => generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }).toString();
 const REQUESTER_KEY = requesterKeypair();
 const REQUESTER_NOW = Date.parse("2026-12-16T12:00:00Z");
-const requesterSignerFor = (o: Record<string, unknown> = {}): McpRequesterSigner =>
-  createMcpRequesterSigner({ issuer: "requester-bot", key: REQUESTER_KEY, now: () => REQUESTER_NOW, ...o });
+const requesterSignerFor = (o: Record<string, unknown> = {}): McpRequesterSigner => createMcpRequesterSigner({ issuer: "requester-bot", key: REQUESTER_KEY, now: () => REQUESTER_NOW, ...o });
 
 /** Verifies each request's bearer JWT against the signer's JWKS; records what it saw. */
 const requesterAuth = (signer: McpRequesterSigner, seen: { token: string; header: Record<string, unknown>; claims: Record<string, unknown>; ok: boolean }[]) => {
@@ -942,7 +971,9 @@ describe("mcp config", () => {
   });
 
   it("refuses duplicate names, names with underscores and servers without an allowlist", () => {
-    expect(() => load("mcp:\n  servers:\n    - { name: o2, url: http://a.example.com/mcp, allowTools: [x] }\n    - { name: o2, url: http://b.example.com/mcp, allowTools: [x] }\n")).toThrow(/duplicate MCP server/);
+    expect(() => load("mcp:\n  servers:\n    - { name: o2, url: http://a.example.com/mcp, allowTools: [x] }\n    - { name: o2, url: http://b.example.com/mcp, allowTools: [x] }\n")).toThrow(
+      /duplicate MCP server/,
+    );
     expect(() => load("mcp:\n  servers:\n    - { name: o2_prod, url: http://a.example.com/mcp, allowTools: [x] }\n")).toThrow(/lowercase/);
     expect(() => load("mcp:\n  servers:\n    - { name: o2, url: http://a.example.com/mcp, allowTools: [] }\n")).toThrow();
   });
@@ -956,10 +987,7 @@ describe("mcp config", () => {
     ...over,
   });
   const withKey = (yaml: Record<string, unknown>, extra: Record<string, string> = {}) =>
-    loadConfig(
-      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY, ...extra },
-      () => stringify(yaml),
-    );
+    loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f", MCP_REQUESTER_SIGNING_KEY: REQUESTER_KEY, ...extra }, () => stringify(yaml));
 
   it("defaults auth to service, audience unset, arg pattern allow empty and requester TTL 30", () => {
     const cfg = load("mcp:\n  servers:\n    - { name: o2, url: http://a.example.com/mcp, allowTools: [x] }\n");
@@ -993,7 +1021,9 @@ describe("mcp config", () => {
   });
 
   it("takes as repeatable only tools it allows, and the inner ones of tools_call by their own names", () => {
-    const server = (...repeatable: string[]) => ({ mcp: { servers: [{ name: "o2", url: "https://o2.example.com/mcp", allowTools: ["SearchSQL", "tools_call"], innerAllow: ["GetAlert"], repeatable }] } });
+    const server = (...repeatable: string[]) => ({
+      mcp: { servers: [{ name: "o2", url: "https://o2.example.com/mcp", allowTools: ["SearchSQL", "tools_call"], innerAllow: ["GetAlert"], repeatable }] },
+    });
     expect(withKey(server("SearchSQL", "GetAlert")).mcp.servers[0]!.repeatable).toEqual(["SearchSQL", "GetAlert"]);
     expect(() => withKey(server("DeleteAlert"))).toThrow("DeleteAlert is in neither allowTools nor innerAllow");
     expect(() => withKey(server("tools_call"))).toThrow("list the tools that tools_call may run again");
@@ -1063,8 +1093,12 @@ describe("mcp config", () => {
     const route = (over: Record<string, unknown>) => ({ routes: { ask: { description: "ask", packs: ["p"], ...over } } });
     // A requester route answers the asker alone, whether ephemeral or DM-only.
     const requester = withLog;
-    expect(() => withKey(requesterBase({ ...requester, routes: { ask: { description: "ask tools", packs: ["p"], mcp: ["tools"], ephemeral: true, waits: true } } }), env)).toThrow(/not for a route that answers the asker alone/);
-    expect(() => withKey(requesterBase({ ...requester, routes: { ask: { description: "ask tools", packs: ["p"], mcp: ["tools"], allowedDmUsers: ["U1"], waits: true } } }), env)).toThrow(/not for a route that answers the asker alone/);
+    expect(() => withKey(requesterBase({ ...requester, routes: { ask: { description: "ask tools", packs: ["p"], mcp: ["tools"], ephemeral: true, waits: true } } }), env)).toThrow(
+      /not for a route that answers the asker alone/,
+    );
+    expect(() => withKey(requesterBase({ ...requester, routes: { ask: { description: "ask tools", packs: ["p"], mcp: ["tools"], allowedDmUsers: ["U1"], waits: true } } }), env)).toThrow(
+      /not for a route that answers the asker alone/,
+    );
     // An ephemeral route without a requester server is refused too.
     expect(() => withKey({ skillPacks: { packs: ["p"] }, ...withLog, ...route({ ephemeral: true, waits: true }) }, env)).toThrow(/not for a route that answers the asker alone/);
     // Valid: a service route that answers everyone.
@@ -1072,8 +1106,12 @@ describe("mcp config", () => {
     expect(ok.routes.ask!.waits).toBe(true);
     // Without the inbox or the resumed session log, it needs both.
     expect(() => withKey({ skillPacks: { packs: ["p"] }, mcp: { servers }, ...route({ mcp: ["o2"], waits: true }) }, env)).toThrow(/needs inbox\.slack and sessionLog\.runs: resume/);
-    expect(() => withKey({ skillPacks: { packs: ["p"] }, mcp: { servers }, database: withLog.database, sessionLog: withLog.sessionLog, ...route({ mcp: ["o2"], waits: true }) }, env)).toThrow(/needs inbox\.slack and sessionLog\.runs: resume/);
-    expect(() => withKey({ skillPacks: { packs: ["p"] }, mcp: { servers }, database: withLog.database, inbox: withLog.inbox, ...route({ mcp: ["o2"], waits: true }) }, env)).toThrow(/needs inbox\.slack and sessionLog\.runs: resume/);
+    expect(() => withKey({ skillPacks: { packs: ["p"] }, mcp: { servers }, database: withLog.database, sessionLog: withLog.sessionLog, ...route({ mcp: ["o2"], waits: true }) }, env)).toThrow(
+      /needs inbox\.slack and sessionLog\.runs: resume/,
+    );
+    expect(() => withKey({ skillPacks: { packs: ["p"] }, mcp: { servers }, database: withLog.database, inbox: withLog.inbox, ...route({ mcp: ["o2"], waits: true }) }, env)).toThrow(
+      /needs inbox\.slack and sessionLog\.runs: resume/,
+    );
   });
 
   it("requires ephemeral replies on a channel route with a requester server, unless it is DM-only", () => {
@@ -1136,9 +1174,7 @@ describe("mcp config", () => {
     expect(neutralizeLinks("see TOOLS.EXAMPLE.COM:443/x", ok)).toBe("see TOOLS.EXAMPLE.COM:443/x");
     expect(neutralizeLinks("see www.tools.example.com/x", ok)).toBe("see [link removed]");
     // An allowed http(s) URL is consumed as one match, so a hostname in its path is not touched.
-    expect(neutralizeLinks("https://tools.example.com/p/evil.example.com then evil.example.com/y", ok)).toBe(
-      "https://tools.example.com/p/evil.example.com then [link removed]",
-    );
+    expect(neutralizeLinks("https://tools.example.com/p/evil.example.com then evil.example.com/y", ok)).toBe("https://tools.example.com/p/evil.example.com then [link removed]");
     // Ordinary text, file names, versions, abbreviations and email addresses are left alone.
     const plain = "config.yaml src/router/agent.ts index.ts v1.2.3 node.js foo.bar() e.g. i.e. user@evil.example.com";
     expect(neutralizeLinks(plain, ok)).toBe(plain);

@@ -39,11 +39,21 @@ describe("cluster-reader chart RBAC", () => {
     const pod = "/api/v1/namespaces/payments/pods/api-0";
     expect(allowed(rules, "GET", pod)).toBe(true);
     expect(allowed(rules, "GET", `${pod}/log`)).toBe(true);
-    for (const path of ["/api/v1/secrets", "/api/v1/namespaces/payments/secrets", "/api/v1/namespaces/payments/secrets/db", "/api/v1/namespaces/payments/configmaps/app", `${pod}/exec`, `${pod}/portforward`, `${pod}/attach`, "/api/v1/namespaces/payments/serviceaccounts/default/token"]) {
+    for (const path of [
+      "/api/v1/secrets",
+      "/api/v1/namespaces/payments/secrets",
+      "/api/v1/namespaces/payments/secrets/db",
+      "/api/v1/namespaces/payments/configmaps/app",
+      `${pod}/exec`,
+      `${pod}/portforward`,
+      `${pod}/attach`,
+      "/api/v1/namespaces/payments/serviceaccounts/default/token",
+    ]) {
       for (const method of ["GET", "POST"]) expect(allowed(rules, method, path), `${method} ${path}`).toBe(false);
     }
     for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
-      for (const path of [pod, "/apis/apps/v1/namespaces/payments/deployments/api", "/api/v1/nodes/n1", "/api/v1/namespaces/payments/events/e"]) expect(allowed(rules, method, path), `${method} ${path}`).toBe(false);
+      for (const path of [pod, "/apis/apps/v1/namespaces/payments/deployments/api", "/api/v1/nodes/n1", "/api/v1/namespaces/payments/events/e"])
+        expect(allowed(rules, method, path), `${method} ${path}`).toBe(false);
     }
   });
 
@@ -61,7 +71,9 @@ const helm = spawnSync("helm", ["version", "--short"]).status === 0;
 describe.skipIf(!helm)("cluster-reader chart, rendered", () => {
   const render = (...set: string[]) =>
     parseAllDocuments(
-      execFileSync("helm", ["template", "t", "deploy/helm/cluster-reader", "--namespace", "ops", "-f", "deploy/helm/cluster-reader/ci/full-values.yaml", ...set.flatMap((s) => ["--set-json", s])], { encoding: "utf8" }),
+      execFileSync("helm", ["template", "t", "deploy/helm/cluster-reader", "--namespace", "ops", "-f", "deploy/helm/cluster-reader/ci/full-values.yaml", ...set.flatMap((s) => ["--set-json", s])], {
+        encoding: "utf8",
+      }),
     )
       .map((d) => d.toJS() as Record<string, any> | null)
       .filter((d): d is Record<string, any> => !!d);
@@ -87,7 +99,11 @@ describe.skipIf(!helm)("cluster-reader chart, rendered", () => {
     expect(d.securityContext).toMatchObject({ runAsNonRoot: true, seccompProfile: { type: "RuntimeDefault" } });
     expect(d.containers).toHaveLength(1);
     const c = d.containers[0];
-    expect(c).toMatchObject({ command: ["node", "dist/index.js"], args: ["cluster-reader"], securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } } });
+    expect(c).toMatchObject({
+      command: ["node", "dist/index.js"],
+      args: ["cluster-reader"],
+      securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
+    });
     expect(c.ports).toBeUndefined();
     expect(c.env).toEqual([
       { name: "MOOSE_URL", value: "https://relay.example.com" },
@@ -107,7 +123,9 @@ describe.skipIf(!helm)("cluster-reader chart, rendered", () => {
   it("opens the bot's relay port and routes /clusters/v1/ with a cluster configured and no peer", () => {
     const bot = (...set: string[]) =>
       parseAllDocuments(
-        execFileSync("helm", ["template", "t", "deploy/helm/moose", "--set", "image.repository=r,image.tag=t,existingSecret=s,peerRelay.ingress.enabled=true", ...set.flatMap((s) => ["--set", s])], { encoding: "utf8" }),
+        execFileSync("helm", ["template", "t", "deploy/helm/moose", "--set", "image.repository=r,image.tag=t,existingSecret=s,peerRelay.ingress.enabled=true", ...set.flatMap((s) => ["--set", s])], {
+          encoding: "utf8",
+        }),
       )
         .map((d) => d.toJS() as Record<string, any> | null)
         .filter((d) => d?.metadata?.name?.endsWith("-relay")) as Record<string, any>[];

@@ -91,7 +91,9 @@ function expectContract(events: Event[]) {
 }
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: KEY };
-const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `llm:
+const cfg = loadConfig(
+  { ...base, MOOSE_CONFIG: "f" },
+  () => `llm:
   baseUrl: http://gw.test/v1
   models:
     flash: { id: flash-model, reasoning: true }
@@ -107,7 +109,8 @@ mcp:
 o2Gateway:
   enabled: true
   orgs: { default: o2, ${PROD}: o2prod }
-`);
+`,
+);
 
 const index = new SkillPackIndex(new Map([["o2-query-assistant", { name: "o2-query-assistant", description: "O2 SQL", body: "Check the schema first.", refs: new Map() }]]));
 
@@ -142,7 +145,15 @@ const L1B = { dashboard_id: "d2", title: "L1 Links", folder_id: "default", folde
 const SQL = `SELECT namespace, count(*) AS errors FROM "app_logs" WHERE level = 'error' GROUP BY namespace ORDER BY errors DESC`;
 const T0 = 1793869200000000;
 const T1 = 1793872800000000;
-const searchResult = JSON.stringify({ took: 85, hits: [{ namespace: "payments", errors: 41 }, { namespace: "auth", errors: 9 }, { namespace: "web", errors: 7 }], total: 3 });
+const searchResult = JSON.stringify({
+  took: 85,
+  hits: [
+    { namespace: "payments", errors: 41 },
+    { namespace: "auth", errors: 9 },
+    { namespace: "web", errors: 7 },
+  ],
+  total: 3,
+});
 // SearchSQL with `agent_options.output_format: "csv"`, as O2 returns it: `hits` emptied, the rows in `data`.
 const csvResult = JSON.stringify({
   took: 155,
@@ -221,8 +232,7 @@ function stubRunner(fn: (input: RunInput, ctx: RunContext) => Promise<RunOutcome
   };
   return { runner, inputs };
 }
-const hang = (_i: RunInput, ctx: RunContext) =>
-  new Promise<RunOutcome>((_, reject) => ctx.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+const hang = (_i: RunInput, ctx: RunContext) => new Promise<RunOutcome>((_, reject) => ctx.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
 
 function post(url: string, o: { path?: string; key?: string | null; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal } = {}) {
   const headers: Record<string, string> = { ...request.headers, ...o.headers };
@@ -282,15 +292,7 @@ describe("O2 entry: a full turn", () => {
     const events = parse(await res.text());
     expectContract(events);
     const ev = data(events);
-    expect(ev.map((e) => e.type)).toEqual([
-      "title",
-      "tool_call", "tool_result",
-      "tool_call", "tool_result",
-      "tool_call", "tool_result",
-      "message_delta",
-      "navigation_action",
-      "complete",
-    ]);
+    expect(ev.map((e) => e.type)).toEqual(["title", "tool_call", "tool_result", "tool_call", "tool_result", "tool_call", "tool_result", "message_delta", "navigation_action", "complete"]);
     expect(ev[0]).toEqual({ type: "title", title: "Why did these errors increase?" });
     // Inner O2 names, never the server prefix or tools_call.
     expect(ev.filter((e) => e.type === "tool_call").map((e) => e.tool)).toEqual(["StreamSchema", "SearchSQL", "SearchSQL"]);
@@ -359,7 +361,11 @@ describe("O2 entry: a full turn", () => {
     expectContract(events);
     expect(events[0]).toEqual({ type: ": ping" });
     expect(data(events).some((e) => e.type === "title")).toBe(false);
-    expect(data(events).filter((e) => e.type === "message_delta").map((e) => e.content)).toEqual(["Looking at the error rate.", "\n\nErrors rose in payments."]);
+    expect(
+      data(events)
+        .filter((e) => e.type === "message_delta")
+        .map((e) => e.content),
+    ).toEqual(["Looking at the error rate.", "\n\nErrors rose in payments."]);
     expect(inputs[0]).toMatchObject({
       source: "o2",
       sessionId: SESSION,
@@ -635,7 +641,10 @@ describe("O2 entry: ends of a run", () => {
     expectContract(events);
     const ev = data(events);
     expect(ev.at(-1)!.type).toBe("complete");
-    const text = ev.filter((e) => e.type === "message_delta").map((e) => e.content).join("");
+    const text = ev
+      .filter((e) => e.type === "message_delta")
+      .map((e) => e.content)
+      .join("");
     expect(text).toContain("AI is temporarily unavailable");
     expect(text).toContain("currentSQLQuery");
   });
@@ -650,7 +659,12 @@ describe("O2 entry: ends of a run", () => {
     const ev = data(parse(await (await post(url, { body: { ...request.body, query: "为什么错误变多了?" } })).text()));
     expect(ev.find((e) => e.type === "tool_call")!.message).toBe("运行 SQL 查询");
     expect(ev.find((e) => e.type === "tool_result")!.message).toBe("返回 3 行");
-    expect(ev.filter((e) => e.type === "message_delta").map((e) => e.content).join("")).toContain("AI 暂时不可用");
+    expect(
+      ev
+        .filter((e) => e.type === "message_delta")
+        .map((e) => e.content)
+        .join(""),
+    ).toContain("AI 暂时不可用");
   });
 
   it("ends a budget-exhausted run's answer with a budget_exhausted error", async () => {
@@ -963,7 +977,12 @@ describe("O2 entry: pasted images", () => {
     const { runner, inputs } = stubRunner(done);
     const { url } = await serve(runner, { images: { limits, sees: () => true } });
     const svg = Buffer.from("<svg onload=alert(1)/>").toString("base64");
-    const res = await post(url, { body: turn([{ data: PNG, mime_type: "image/svg+xml", filename: "a.png" }, { data: svg, mime_type: "image/png", filename: "b<x>.png" }]) });
+    const res = await post(url, {
+      body: turn([
+        { data: PNG, mime_type: "image/svg+xml", filename: "a.png" },
+        { data: svg, mime_type: "image/png", filename: "b<x>.png" },
+      ]),
+    });
     expect(res.status).toBe(200);
     await res.text();
     const input = inputs[0]!;
@@ -992,7 +1011,10 @@ describe("O2 entry: pasted images", () => {
   it("runs on o2Gateway.chain, and asks whether that chain sees images", async () => {
     const asked: string[] = [];
     const sees = (chain: string) => (asked.push(chain), true);
-    for (const [gw, chain] of [[{ chain: "premium" }, "premium"], [{}, undefined]] as const) {
+    for (const [gw, chain] of [
+      [{ chain: "premium" }, "premium"],
+      [{}, undefined],
+    ] as const) {
       const { runner, inputs } = stubRunner(done);
       const { url } = await serve(runner, { images: { limits, sees }, gw });
       await (await post(url, { body: turn([{ data: PNG, filename: "a.png" }]) })).text();

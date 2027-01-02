@@ -6,17 +6,7 @@ import { endRunSpan, spanTraceId, startRunSpan, withSpan } from "../telemetry/sp
 import { contextPackage, notice, type DegradeReason } from "./degrade.js";
 import type { RunJournal } from "./journal.js";
 import { RateLimiter, limitKey } from "./limits.js";
-import {
-  RunAbort,
-  RunError,
-  type AgentRunner,
-  type RunInput,
-  type RunObserver,
-  type RunOutcome,
-  type RunResult,
-  type RunSource,
-  type RunState,
-} from "./types.js";
+import { RunAbort, RunError, type AgentRunner, type RunInput, type RunObserver, type RunOutcome, type RunResult, type RunSource, type RunState } from "./types.js";
 
 export interface RunManagerOptions {
   runner: AgentRunner;
@@ -69,10 +59,7 @@ export interface SubmitOptions {
   journal?: RunJournal;
 }
 
-export type SubmitResult =
-  | { ok: true; run: RunHandle }
-  | { ok: false; code: "rate_limited"; message: string; retryAfterSec: number }
-  | { ok: false; code: "shutting_down"; message: string };
+export type SubmitResult = { ok: true; run: RunHandle } | { ok: false; code: "rate_limited"; message: string; retryAfterSec: number } | { ok: false; code: "shutting_down"; message: string };
 
 export interface RunHandle {
   readonly id: string;
@@ -180,9 +167,7 @@ export class RunManager {
     const result = new Promise<RunResult>((r) => (resolve = r));
     const id = this.o.newId?.() ?? randomUUID();
     // The requester JWT names the run for the server's audit log; only the manager knows the run's id.
-    const stamped = input.mcp?.asRequester
-      ? { ...input, mcp: { ...input.mcp, asRequester: { ...input.mcp.asRequester, runId: id } } }
-      : input;
+    const stamped = input.mcp?.asRequester ? { ...input, mcp: { ...input.mcp, asRequester: { ...input.mcp.asRequester, runId: id } } } : input;
     const run: Run = {
       id,
       input: stamped,
@@ -442,8 +427,7 @@ export class RunManager {
       const kind = why.kind === "interrupted" ? "interrupted" : "cancelled";
       return { ...partial, state: "cancelled", answer: notice(kind, run.input.question), reason: why.message, errorType: kind };
     }
-    const degradeKind: DegradeReason =
-      run.controller.signal.aborted && why instanceof RunAbort ? "deadline" : err instanceof RunError ? err.kind : "error";
+    const degradeKind: DegradeReason = run.controller.signal.aborted && why instanceof RunAbort ? "deadline" : err instanceof RunError ? err.kind : "error";
     const message = (err as Error)?.message ?? String(err);
     if (degradeKind === "error") this.o.log?.error({ err, runId: run.id }, "agent run crashed");
     if (partial.answer) return { ...partial, answer: partial.answer, state: "failed", reason: message, errorType: degradeKind };
@@ -472,33 +456,35 @@ export class RunManager {
       durationMs: this.now() - (run.startedAt ?? run.enqueuedAt) + this.spent(run),
     };
     // One summary line per run (§15): enough to chart volume, cost and outcomes from the logs.
-    run.inContext(() => this.o.log?.info(
-      {
-        runId: run.id,
-        source: run.input.source,
-        session: run.input.sessionId,
-        user: run.input.user,
-        ...(run.rateLimitExempt && { rateLimitExempt: true }),
-        state: result.state,
-        degraded: result.degraded ?? false,
-        reason: result.reason,
-        errorType: result.errorType,
-        steps: result.steps,
-        toolCalls: result.toolCalls,
-        inputTokens: result.usage.inputTokens,
-        outputTokens: result.usage.outputTokens,
-        cacheReadTokens: result.usage.cacheReadTokens ?? 0,
-        cacheWriteTokens: result.usage.cacheWriteTokens ?? 0,
-        ...(result.usage.stopReasons && { stopReasons: result.usage.stopReasons }),
-        ...(result.usage.maxResponseOutputTokens !== undefined && { maxResponseOutputTokens: result.usage.maxResponseOutputTokens }),
-        ...(result.usage.maxOutputTokens !== undefined && { maxOutputTokens: result.usage.maxOutputTokens }),
-        model: result.model,
-        effort: result.effort,
-        durationMs: result.durationMs,
-        queuedMs: (run.startedAt ?? this.now()) - run.enqueuedAt,
-      },
-      "agent run finished",
-    ));
+    run.inContext(() =>
+      this.o.log?.info(
+        {
+          runId: run.id,
+          source: run.input.source,
+          session: run.input.sessionId,
+          user: run.input.user,
+          ...(run.rateLimitExempt && { rateLimitExempt: true }),
+          state: result.state,
+          degraded: result.degraded ?? false,
+          reason: result.reason,
+          errorType: result.errorType,
+          steps: result.steps,
+          toolCalls: result.toolCalls,
+          inputTokens: result.usage.inputTokens,
+          outputTokens: result.usage.outputTokens,
+          cacheReadTokens: result.usage.cacheReadTokens ?? 0,
+          cacheWriteTokens: result.usage.cacheWriteTokens ?? 0,
+          ...(result.usage.stopReasons && { stopReasons: result.usage.stopReasons }),
+          ...(result.usage.maxResponseOutputTokens !== undefined && { maxResponseOutputTokens: result.usage.maxResponseOutputTokens }),
+          ...(result.usage.maxOutputTokens !== undefined && { maxOutputTokens: result.usage.maxOutputTokens }),
+          model: result.model,
+          effort: result.effort,
+          durationMs: result.durationMs,
+          queuedMs: (run.startedAt ?? this.now()) - run.enqueuedAt,
+        },
+        "agent run finished",
+      ),
+    );
     if (run.span) {
       endRunSpan(run.span, {
         ...result,

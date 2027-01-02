@@ -106,10 +106,7 @@ export function createSlack(
   /** Slack's Web API code when it rejected the message's blocks or their size (only these errors retry as text). */
   const rejectedBlocks = (err: unknown): string | undefined => {
     const code = (err as { data?: { error?: unknown } } | undefined)?.data?.error;
-    return typeof code === "string" &&
-      (code === "invalid_blocks" || code === "invalid_blocks_format" || code === "msg_blocks_too_long" || code === "msg_too_long")
-      ? code
-      : undefined;
+    return typeof code === "string" && (code === "invalid_blocks" || code === "invalid_blocks_format" || code === "msg_blocks_too_long" || code === "msg_too_long") ? code : undefined;
   };
 
   // As queued replies are before they are posted; their links came with the answer or were built by code.
@@ -242,11 +239,7 @@ export function createSlack(
           channel,
           threadTs: input.threadTs ?? ts,
         };
-        const decision = authorize(
-          { allowedChannels: input.dm ? [] : cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers },
-          channel,
-          user,
-        );
+        const decision = authorize({ allowedChannels: input.dm ? [] : cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, channel, user);
         // Before the router, and whatever the allowlists say of an SRE: no model is asked.
         const answer = await command?.(text, user, !!input.viaApp, decision.ok);
         if (answer !== undefined) {
@@ -361,9 +354,7 @@ export function createSlack(
       // An SRE's `stop` / `resume` is never stored, and is acked at once.
       if (e?.user && cfg.writeControls.sre.includes(e.user) && parseCommand((e.text ?? "").replace(/<@[^>]*>/g, " ")) !== undefined) return process(event);
       const toInbox =
-        e?.type === "app_mention" || (e?.type === "message" && e.channel_type === "im")
-          ? durable.on.slack
-          : (e?.type === "message" || e?.type?.startsWith("message_metadata_")) && durable.on.triage;
+        e?.type === "app_mention" || (e?.type === "message" && e.channel_type === "im") ? durable.on.slack : (e?.type === "message" || e?.type?.startsWith("message_metadata_")) && durable.on.triage;
       if (!toInbox) return process(event);
       let ack: Parameters<typeof event.ack> | undefined;
       await process({ ...event, ack: async (...args) => void (ack = args) });
@@ -527,11 +518,7 @@ export function createSlack(
     const user = body.user.id;
     if (!channel) return;
     // As for the request: in a DM the channels do not count.
-    const decision = authorize(
-      { allowedChannels: channel.startsWith("D") ? [] : cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers },
-      channel,
-      user,
-    );
+    const decision = authorize({ allowedChannels: channel.startsWith("D") ? [] : cfg.slack.allowedChannels, allowedUsers: cfg.slack.allowedUsers }, channel, user);
     if (!decision.ok) {
       await safely("respond", () => respond({ response_type: "ephemeral", replace_original: false, text: `Sorry, ${decision.reason}.` }).then(() => {}), { actionId });
       return;

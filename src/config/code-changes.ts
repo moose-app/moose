@@ -46,7 +46,8 @@ export function codeChangesIssues(cfg: {
   if (!Object.values(cfg.jobQueue.runners).some((r) => r.kinds.includes("code") && (r.hosts?.includes("gitlab") ?? true))) add([], "needs a jobQueue runner of kind code that serves gitlab");
   if (!cfg.writeControls.sre.length) add([], "needs writeControls.sre: only they may ask for changes");
   for (const [name, r] of Object.entries(c.repos)) {
-    if (cfg.gitlab && !cfg.gitlab.projects.includes(r.project) && !projectList(cfg.gitlab.projects).underGroup(r.project)) add(["repos", name, "project"], "must be one of gitlab.projects, or under a group/* there");
+    if (cfg.gitlab && !cfg.gitlab.projects.includes(r.project) && !projectList(cfg.gitlab.projects).underGroup(r.project))
+      add(["repos", name, "project"], "must be one of gitlab.projects, or under a group/* there");
     // A wildcard entry is no project.
     if (r.project.includes("*")) add(["repos", name, "project"], "must be a project path, not a wildcard");
   }

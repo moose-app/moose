@@ -75,7 +75,11 @@ export class TaskRefused extends Error {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Stored and shown text: secrets scrubbed, and no NUL or lone surrogate (a cut pair too), which PostgreSQL refuses. */
-const clean = (text: string, max: number) => redact(text.replaceAll("\0", "")).text.trim().slice(0, max).replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
+const clean = (text: string, max: number) =>
+  redact(text.replaceAll("\0", ""))
+    .text.trim()
+    .slice(0, max)
+    .replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
 /** As clean, on one line: a title or next step is one entry of a list. */
 const line = (text: string, max: number) => clean(text.replace(/\s+/g, " "), max);
 
@@ -222,7 +226,11 @@ export class PgTasks {
     }
     const title = line(o.title, MAX_TITLE) || "Untitled task";
     const { rows } = await db.query<{ id: string }>("INSERT INTO tasks (session_id, title, source, owner, team) VALUES ($1, $2, $3, $4, $5) RETURNING id", [
-      root, title, o.source, o.owner ?? null, o.team ?? null,
+      root,
+      title,
+      o.source,
+      o.owner ?? null,
+      o.team ?? null,
     ]);
     const id = rows[0]!.id;
     await this.audit(tx, id, o.actor, "create", null, { title, owner: o.owner ?? null, team: o.team ?? null });
@@ -323,7 +331,8 @@ export class PgTasks {
       "SELECT created_at, target->>'kind' AS platform, state, receipt->>'url' AS url, skip AS reason FROM reply_outbox WHERE session_id = ANY($1) ORDER BY seq DESC LIMIT $2",
       [members, MAX_TIMELINE],
     );
-    for (const r of replies.rows.reverse()) items.push({ type: "reply", at: r.created_at.toISOString(), platform: r.platform, state: r.state, url: r.url, ...(r.reason !== null && { reason: r.reason }) });
+    for (const r of replies.rows.reverse())
+      items.push({ type: "reply", at: r.created_at.toISOString(), platform: r.platform, state: r.state, url: r.url, ...(r.reason !== null && { reason: r.reason }) });
     // Timers have no creation time: their due time places them.
     const timers = await db.query<{ due_at: Date; state: string }>("SELECT due_at, state FROM timers WHERE session_id = ANY($1) ORDER BY due_at DESC LIMIT $2", [members, MAX_TIMELINE]);
     for (const t of timers.rows.reverse()) items.push({ type: "timer", at: t.due_at.toISOString(), state: t.state, dueAt: t.due_at.toISOString() });
@@ -353,9 +362,7 @@ export class PgTasks {
     const task = await this.lock(tx, id);
     const suggestion = task.next_step_by === "person";
     await pgTx(tx).query(
-      suggestion
-        ? "UPDATE tasks SET suggested_next_step = $2, updated_at = now() WHERE id = $1"
-        : "UPDATE tasks SET next_step = $2, next_step_by = 'agent', updated_at = now() WHERE id = $1",
+      suggestion ? "UPDATE tasks SET suggested_next_step = $2, updated_at = now() WHERE id = $1" : "UPDATE tasks SET next_step = $2, next_step_by = 'agent', updated_at = now() WHERE id = $1",
       [id, next],
     );
     await this.audit(tx, id, "agent", suggestion ? "suggest" : "next_step", { nextStep: suggestion ? task.suggested_next_step : task.next_step }, { nextStep: next });
@@ -531,7 +538,11 @@ export class PgTasks {
 
   private async audit(tx: Tx, task: string, actor: string, action: string, before: Json, after: Json): Promise<void> {
     await pgTx(tx).query("INSERT INTO task_events (task_id, actor, action, before, after) VALUES ($1, $2, $3, $4, $5)", [
-      task, actor, action, before && JSON.stringify(before), after && JSON.stringify(after),
+      task,
+      actor,
+      action,
+      before && JSON.stringify(before),
+      after && JSON.stringify(after),
     ]);
   }
 }

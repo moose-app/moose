@@ -14,7 +14,7 @@ const MAX_WAITS = 8;
 const RESERVE_MS = 30 * 60_000;
 const MINUTE = 60_000;
 
-export function waitTool(o: { db: Transactor; timers: Timers }, part: Pick<RunPart, "earlier" | "runCall" | "waitUntil">): AgentTool<any> {
+export function waitTool(o: { db: Transactor; timers: Timers }, part: Pick<RunPart, "earlier" | "runCall" | "waitUntil">): AgentTool {
   let made = (part.earlier ?? []).filter((c) => c.name === WAIT_TOOL && !c.isError).length;
   const say = (text: string, isError = false) => ({ content: [{ type: "text" as const, text }], details: undefined, ...(isError && { isError }) });
   return repeatable({
@@ -50,5 +50,5 @@ export function waitTool(o: { db: Transactor; timers: Timers }, part: Pick<RunPa
         return waits({ kind: "timer", id, at: dueAt.toISOString() });
       });
     },
-  } satisfies AgentTool<any>);
+  } satisfies AgentTool);
 }

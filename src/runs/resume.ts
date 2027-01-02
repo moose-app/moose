@@ -26,10 +26,14 @@ export const callsOf = (m: AssistantMessage): ToolCall[] => m.content.filter((c)
 /** One that failed or was cut off is not part of what is sent later. */
 export const stands = (m: AgentMessage): boolean => !isAnswer(m) || (m.stopReason !== "error" && m.stopReason !== "aborted");
 
-const detail = (m: AgentMessage, key: string): Json | undefined => (isResult(m) ? ((m.details as Record<string, Json> | undefined)?.[key]) : undefined);
+const detail = (m: AgentMessage, key: string): Json | undefined => (isResult(m) ? (m.details as Record<string, Json> | undefined)?.[key] : undefined);
 
 /** A call's result as pi sends it. Of `details`, which no model sees and which may hold a whole query result, only what going on needs. */
-export function resultMessage(call: Pick<ToolCall, "id" | "name">, o: { result: { content?: ToolResultMessage["content"]; details?: unknown }; isError: boolean; durationMs?: number }, noted: Json | undefined): ToolResultMessage {
+export function resultMessage(
+  call: Pick<ToolCall, "id" | "name">,
+  o: { result: { content?: ToolResultMessage["content"]; details?: unknown }; isError: boolean; durationMs?: number },
+  noted: Json | undefined,
+): ToolResultMessage {
   const args = executedArgs(o.result);
   const kept = (o.result.details as Record<string, unknown> | undefined)?.[KEPT];
   const details = {
@@ -106,7 +110,7 @@ export function openTools(steps: readonly Step[]): Set<string> {
  * The tools that a run which has waited was told of and that are gone now, by name. Of its open calls also those that
  * take other arguments: what such a call waited for would be lost to it.
  */
-export function goneTools({ system, steps }: Transcript, now: readonly AgentTool<any>[]): string[] {
+export function goneTools({ system, steps }: Transcript, now: readonly Tool[]): string[] {
   const open = openTools(steps);
   const byName = new Map(now.map((t) => [t.name, t]));
   return getCurrentTools([system, ...steps.map((s) => s.message)])

@@ -118,10 +118,14 @@ describe.skipIf(!admin)("reply outbox and timers on PostgreSQL", { timeout: 30_0
     let binds = 0;
     const sessions = { bind: async (tx: Tx) => void (await pgTx(tx).query(binds++ ? "SELECT 1" : "SELECT nope")) };
     const delivery = replyDelivery({ db, outbox, sessions, senders: { x: sender }, holder: "w", log, leaseMs: 200 });
-    await (await delivery.tick()).done;
+    await (
+      await delivery.tick()
+    ).done;
     expect(await db.transaction((tx) => outbox.list(tx, session))).toMatchObject([{ state: "sending" }]);
     await new Promise((r) => setTimeout(r, 400));
-    await (await delivery.tick()).done;
+    await (
+      await delivery.tick()
+    ).done;
     expect([posts, binds]).toEqual([1, 2]);
     expect(await db.transaction((tx) => outbox.list(tx, session))).toMatchObject([{ state: "sent" }]);
   });

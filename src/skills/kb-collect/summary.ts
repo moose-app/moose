@@ -69,23 +69,17 @@ const REDUCE_SYSTEM = SYSTEM.replace(
   "You are given ordered working notes extracted from consecutive parts of one long Slack thread, plus its opening and closing messages. Turn them into",
 );
 
-export async function ask<T>(
-  llm: LlmClient,
-  system: string,
-  user: string,
-  schema: z.ZodType<T>,
-  purpose: Purpose,
-): Promise<T> {
+export async function ask<T>(llm: LlmClient, system: string, user: string, schema: z.ZodType<T>, purpose: Purpose): Promise<T> {
   const base = [
     { role: "system" as const, content: system },
     { role: "user" as const, content: user },
   ];
   let lastError = "";
   for (let attempt = 0; attempt < 2; attempt++) {
-    const r = await llm.chat(
-      attempt === 0 ? base : [...base, { role: "user" as const, content: `Your previous reply was invalid (${lastError}). Reply with the JSON object only.` }],
-      { json: true, purpose },
-    );
+    const r = await llm.chat(attempt === 0 ? base : [...base, { role: "user" as const, content: `Your previous reply was invalid (${lastError}). Reply with the JSON object only.` }], {
+      json: true,
+      purpose,
+    });
     try {
       return parseWith(schema, r.text);
     } catch (err) {
@@ -128,12 +122,7 @@ export interface ThreadSummary {
  * Single pass when the transcript fits `budgetChars`; otherwise map-reduce: extract notes from each
  * consecutive part, then summarize the notes together with the opening and closing messages.
  */
-export async function summarizeThread(
-  llm: LlmClient,
-  p: Prepared,
-  hint: string,
-  budgetChars: number,
-): Promise<ThreadSummary> {
+export async function summarizeThread(llm: LlmClient, p: Prepared, hint: string, budgetChars: number): Promise<ThreadSummary> {
   const transcript = transcriptOf(p.msgs);
   if (transcript.length <= budgetChars) {
     const s = await ask(llm, SYSTEM, `${hintOf(hint)}<thread>\n${transcript}\n</thread>`, summarySchema, "summary");
@@ -142,9 +131,7 @@ export async function summarizeThread(
 
   const parts = chunk(p.msgs, Math.floor(budgetChars * 0.6));
   // Bounded parallelism: faster than one by one, without hammering the gateway. Order is preserved.
-  const notes = await mapLimit(parts, 3, (part) =>
-    ask(llm, NOTES_SYSTEM, `<thread_part>\n${transcriptOf(part)}\n</thread_part>`, notesSchema, "notes"),
-  );
+  const notes = await mapLimit(parts, 3, (part) => ask(llm, NOTES_SYSTEM, `<thread_part>\n${transcriptOf(part)}\n</thread_part>`, notesSchema, "notes"));
   const edge = (ms: Msg[]) => ms.map(line).join("\n");
   const user =
     `${hintOf(hint)}<notes>\n${notes.map((n, i) => `Part ${i + 1} of ${notes.length}: ${JSON.stringify(n)}`).join("\n")}\n</notes>\n\n` +
@@ -170,9 +157,7 @@ export interface RenderMeta {
 export function renderMarkdown(s: Summary, meta: RenderMeta): string {
   const section = (h: string, body: string) => (body.trim() ? `## ${h}\n${body.trim()}\n\n` : "");
   const list = (xs: string[]) => xs.map((x) => `- ${x}`).join("\n");
-  const key = meta.evidence
-    .map((e) => `- ${e.url ? `[#${e.n}](${e.url})` : `#${e.n}`} ${e.who} (${e.when}): ${e.snippet}`)
-    .join("\n");
+  const key = meta.evidence.map((e) => `- ${e.url ? `[#${e.n}](${e.url})` : `#${e.n}`} ${e.who} (${e.when}): ${e.snippet}`).join("\n");
   const notes = [
     `Source: ${meta.permalink}`,
     meta.participants.length ? `Participants: ${meta.participants.join(", ")}` : "",

@@ -40,12 +40,17 @@ export interface CheckedExtension {
 function describe(name: string, issue: z.core.$ZodIssue): string {
   const path = ["extensions", name, ...issue.path.map(String)].join(".");
   const wants =
-    issue.code === "invalid_type" ? ` (expected ${issue.expected})`
-    : issue.code === "invalid_format" ? ` (expected ${issue.format})`
-    : issue.code === "too_small" ? ` (minimum ${issue.minimum})`
-    : issue.code === "too_big" ? ` (maximum ${issue.maximum})`
-    : issue.code === "unrecognized_keys" ? ` (${issue.keys.join(", ")})`
-    : "";
+    issue.code === "invalid_type"
+      ? ` (expected ${issue.expected})`
+      : issue.code === "invalid_format"
+        ? ` (expected ${issue.format})`
+        : issue.code === "too_small"
+          ? ` (minimum ${issue.minimum})`
+          : issue.code === "too_big"
+            ? ` (maximum ${issue.maximum})`
+            : issue.code === "unrecognized_keys"
+              ? ` (${issue.keys.join(", ")})`
+              : "";
   return `${path}: ${issue.code}${wants}`;
 }
 
@@ -183,7 +188,10 @@ export class Extensions {
     const ms = this.o.stopTimeoutMs ?? STOP_TIMEOUT_MS;
     const deadline = performance.now() + 2 * ms;
     // Its failure is the caller's of `setup` or `start`.
-    await bounded(this.busy.catch(() => {}), ms);
+    await bounded(
+      this.busy.catch(() => {}),
+      ms,
+    );
     let ok = true;
     let left = this.live.length;
     for (const { log, parts } of this.live.toReversed()) {

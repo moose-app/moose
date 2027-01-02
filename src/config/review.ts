@@ -10,7 +10,14 @@ export const reviewSchema = z.strictObject({
   mode: z.enum(["off", "shadow", "manual", "auto"]).default("off"),
   // The operating team's own repositories, each one of or within gitlab.projects, or one of github.repos. No other is
   // reviewed. `group/*` is GitLab's alone.
-  projects: z.array(z.string().min(1).refine((p) => !p.includes("*") || isProjectEntry(p), "a wildcard is group/* alone, at the end")).default([]),
+  projects: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .refine((p) => !p.includes("*") || isProjectEntry(p), "a wildcard is group/* alone, at the end"),
+    )
+    .default([]),
   // Other commands a comment may give the bot (docs/design/030), on `projects`; needs manual or auto. `ask` needs a
   // `command` runner; `improve` runs on the review runner.
   commands: z.array(z.enum(["ask", "improve"])).default([]),
@@ -64,7 +71,10 @@ export function reviewIssues(cfg: {
     const onGitlab = group === undefined ? gitlab.includes(p) || listed.underGroup(p) : listed.coversGroup(group);
     // A job no runner serves would stay queued for good.
     const host = github.includes(p) ? "github" : onGitlab ? "gitlab" : undefined;
-    for (const [kind, of] of [["review", runners], ["command", asks ? answering : []]] as const) {
+    for (const [kind, of] of [
+      ["review", runners],
+      ["command", asks ? answering : []],
+    ] as const) {
       if (host && of.length && !of.some((r) => r.hosts?.includes(host) ?? true)) add(["projects"], `${p} is on ${host}, which no jobQueue runner of kind ${kind} serves (hosts)`);
     }
     if ((cfg.gitlab || cfg.github) && !onGitlab && !github.includes(p)) add(["projects"], `${p} is not one of gitlab.projects or github.repos`);

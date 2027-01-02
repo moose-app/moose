@@ -31,8 +31,34 @@ export class UnsupportedFileError extends Error {
 }
 
 const TEXT_EXT = new Set([
-  "txt", "md", "markdown", "csv", "tsv", "log", "json", "jsonl", "yaml", "yml", "xml", "toml", "ini", "conf", "cfg",
-  "sql", "sh", "py", "js", "ts", "go", "java", "rs", "tf", "properties", "env", "diff", "patch",
+  "txt",
+  "md",
+  "markdown",
+  "csv",
+  "tsv",
+  "log",
+  "json",
+  "jsonl",
+  "yaml",
+  "yml",
+  "xml",
+  "toml",
+  "ini",
+  "conf",
+  "cfg",
+  "sql",
+  "sh",
+  "py",
+  "js",
+  "ts",
+  "go",
+  "java",
+  "rs",
+  "tf",
+  "properties",
+  "env",
+  "diff",
+  "patch",
 ]);
 
 const LEGACY: Record<string, string> = {
@@ -303,7 +329,10 @@ function keyAliases(script: string): Record<string, string> {
   const out: Record<string, string> = {};
   if (!m) return out;
   // Collapsed first: splitting on `\s+` rescans a run of spaces from each one.
-  for (const part of m[1]!.replace(/\s+/g, " ").trim().split(/ (?=[\w$]+=)/)) {
+  for (const part of m[1]!
+    .replace(/\s+/g, " ")
+    .trim()
+    .split(/ (?=[\w$]+=)/)) {
     const kv = /^([\w$]+)=(.+)$/.exec(part);
     if (kv) out[kv[1]!] = kv[2]!.trim();
   }
@@ -466,7 +495,12 @@ const normLine = (l: string) => l.trim().replace(/\d+/g, "#").replace(/\s+/g, " 
  * numbers aside) and table-of-contents lines. They add nothing to an answer and bury the real text.
  */
 export function cleanPages(pages: string[]): string[] {
-  const lines = pages.map((p) => p.split("\n").map((l) => l.trim()).filter(Boolean));
+  const lines = pages.map((p) =>
+    p
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean),
+  );
   const seen = new Map<string, number>();
   for (const ls of lines) for (const k of new Set(ls.map(normLine))) seen.set(k, (seen.get(k) ?? 0) + 1);
   // Only meaningful with enough pages to tell furniture from a phrase that happens to recur.
@@ -556,7 +590,7 @@ export function parseDelimited(text: string, delimiter: string): string[][] {
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
     if (quoted) {
-      if (ch === '"' && text[i + 1] === '"') (field += '"'), i++;
+      if (ch === '"' && text[i + 1] === '"') ((field += '"'), i++);
       else if (ch === '"') quoted = false;
       else field += ch;
     } else if (ch === '"' && field === "") quoted = true;
@@ -582,7 +616,9 @@ async function xlsxSections(buf: Buffer, maxChars: number): Promise<ExtractedSec
       if (budget <= 0) return;
       const cells: string[] = [];
       row.eachCell({ includeEmpty: true }, (c, col) => {
-        cells[col - 1] = cellText(c.master.type === ExcelJS.ValueType.Formula ? c.master.result : c.value).replace(/\s+/g, " ").trim();
+        cells[col - 1] = cellText(c.master.type === ExcelJS.ValueType.Formula ? c.master.result : c.value)
+          .replace(/\s+/g, " ")
+          .trim();
       });
       const line = rr.line(cells);
       if (line === undefined) return;
@@ -594,19 +630,27 @@ async function xlsxSections(buf: Buffer, maxChars: number): Promise<ExtractedSec
   return out;
 }
 
-const xmlText = (xml: string, tag: string) =>
-  [...xml.matchAll(new RegExp(`<a:${tag}(?:\\s[^<>]*)?>([^<]*)</a:${tag}>`, "g"))].map((m) => decodeEntities(m[1]!));
+const xmlText = (xml: string, tag: string) => [...xml.matchAll(new RegExp(`<a:${tag}(?:\\s[^<>]*)?>([^<]*)</a:${tag}>`, "g"))].map((m) => decodeEntities(m[1]!));
 
 async function pptxSections(buf: Buffer): Promise<ExtractedSection[]> {
   const zip = await JSZip.loadAsync(buf);
   const num = (p: string) => Number(/(\d+)\.xml$/.exec(p)?.[1] ?? 0);
-  const slides = Object.keys(zip.files).filter((p) => /^ppt\/slides\/slide\d+\.xml$/.test(p)).sort((a, b) => num(a) - num(b));
+  const slides = Object.keys(zip.files)
+    .filter((p) => /^ppt\/slides\/slide\d+\.xml$/.test(p))
+    .sort((a, b) => num(a) - num(b));
   const out: ExtractedSection[] = [];
   for (const p of slides) {
     const n = num(p);
-    const body = xmlText(await zip.file(p)!.async("string"), "t").join(" ").replace(/\s+/g, " ").trim();
+    const body = xmlText(await zip.file(p)!.async("string"), "t")
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim();
     const notesFile = zip.file(`ppt/notesSlides/notesSlide${n}.xml`);
-    const notes = notesFile ? xmlText(await notesFile.async("string"), "t").join(" ").trim() : "";
+    const notes = notesFile
+      ? xmlText(await notesFile.async("string"), "t")
+          .join(" ")
+          .trim()
+      : "";
     const text = [body, notes && `Speaker notes: ${notes}`].filter(Boolean).join("\n");
     if (text) out.push(...splitText(text, `Slide ${n}`));
   }
@@ -647,7 +691,9 @@ export async function extract(buf: Buffer, name: string, mimetype: string | unde
         const text = decodeText(buf);
         if (e === "csv" || e === "tsv") {
           const rr = new RowRenderer();
-          const lines = parseDelimited(text, e === "tsv" ? "\t" : ",").map((r) => rr.line(r)).filter((l): l is string => l !== undefined);
+          const lines = parseDelimited(text, e === "tsv" ? "\t" : ",")
+            .map((r) => rr.line(r))
+            .filter((l): l is string => l !== undefined);
           sections = splitText(lines.join("\n"), "Table");
         } else sections = splitText(text, "Text");
         break;

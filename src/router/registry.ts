@@ -15,7 +15,22 @@ import type { PeerRoute } from "../peers/contract.js";
 import type { SessionLog } from "../sessions/log.js";
 import type { Notifier, Task } from "../task.js";
 import { agentRoute } from "./agent.js";
-import { DEFAULT_TRIGGERS, admissionRoute, codeChangeRoute, codeRoute, flowRoute, handoverRoute, identityRoute, incidentRecordRoute, sessionRoute, tasksRoute, trigger, triageRoutes, type Route, type TriageRouteHooks } from "./routes.js";
+import {
+  DEFAULT_TRIGGERS,
+  admissionRoute,
+  codeChangeRoute,
+  codeRoute,
+  flowRoute,
+  handoverRoute,
+  identityRoute,
+  incidentRecordRoute,
+  sessionRoute,
+  tasksRoute,
+  trigger,
+  triageRoutes,
+  type Route,
+  type TriageRouteHooks,
+} from "./routes.js";
 
 export interface RegistryDeps {
   cfg: Pick<Config, "routes"> & Partial<Pick<Config, "agents">> & { actions?: Pick<Config["actions"], "clusters">; mcp?: Pick<Config["mcp"], "servers" | "requester"> };
@@ -58,7 +73,6 @@ export interface RegistryDeps {
   waiting?: Parameters<typeof agentRoute>[2]["waiting"];
   log: Logger;
 }
-
 
 /**
  * The route registry, in the order triggers are checked and the LLM reads it: the code skills, triage's two routes,

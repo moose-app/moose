@@ -164,7 +164,12 @@ export class PgRuleTickets {
 
   /** `ready`: the last check becomes possible then. */
   async retry(tx: Tx, d: Due, inMs: number, ready?: Date): Promise<void> {
-    await pgTx(tx).query("UPDATE rule_tickets SET lease = NULL, due_at = clock_timestamp() + make_interval(secs => $3), ready_at = coalesce($4, ready_at) WHERE id = $1 AND lease = $2", [d.id, d.lease, inMs / 1000, ready ?? null]);
+    await pgTx(tx).query("UPDATE rule_tickets SET lease = NULL, due_at = clock_timestamp() + make_interval(secs => $3), ready_at = coalesce($4, ready_at) WHERE id = $1 AND lease = $2", [
+      d.id,
+      d.lease,
+      inMs / 1000,
+      ready ?? null,
+    ]);
   }
 
   /** Saves the replay. `lost`: the row was dropped or is another replica's by now; the result is not saved. */
@@ -200,11 +205,12 @@ export const ruleTicketRecords = {
   async purge(tx: Tx): Promise<number> {
     let most = 0;
     // In the order of the locks above.
-    for (const [table, only] of [["rule_firings", ""], ["rule_overturns", ""], ["rule_tickets", "AND state = 'shadow'"]] as const) {
-      const r = await pgTx(tx).query(
-        `DELETE FROM ${table} WHERE id IN (SELECT id FROM ${table} WHERE created_at < now() - make_interval(days => $1) ${only} LIMIT $2)`,
-        [RETENTION_DAYS, PURGE_BATCH],
-      );
+    for (const [table, only] of [
+      ["rule_firings", ""],
+      ["rule_overturns", ""],
+      ["rule_tickets", "AND state = 'shadow'"],
+    ] as const) {
+      const r = await pgTx(tx).query(`DELETE FROM ${table} WHERE id IN (SELECT id FROM ${table} WHERE created_at < now() - make_interval(days => $1) ${only} LIMIT $2)`, [RETENTION_DAYS, PURGE_BATCH]);
       most = Math.max(most, r.rowCount ?? 0);
     }
     return most;

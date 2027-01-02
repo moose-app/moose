@@ -74,7 +74,9 @@ export class WriteControlService {
     const warning = this.warning(s);
     const did = warning ? "recorded a stop of" : "stopped";
     const note = this.note(s);
-    this.announce(`:octagonal_sign: <@${actor}> ${did} *${s.level}* for ${plain(describeScope(s.scope))}. Reason: ${plain(s.reason)}\nStop \`${id}\`${warning ? `\n:warning: ${warning}` : ""}${note ? `\n:information_source: ${note}` : ""}`);
+    this.announce(
+      `:octagonal_sign: <@${actor}> ${did} *${s.level}* for ${plain(describeScope(s.scope))}. Reason: ${plain(s.reason)}\nStop \`${id}\`${warning ? `\n:warning: ${warning}` : ""}${note ? `\n:information_source: ${note}` : ""}`,
+    );
     return id;
   }
 
@@ -97,7 +99,8 @@ export class WriteControlService {
     });
     const problems = unknown.length ? [`${unknown.join("; ")}. Values are compared exactly: if one is misspelt, stop again`] : [];
     const type = scope.actionType;
-    if (level === "actions" && type !== undefined && (WRITE_ONLY as readonly string[]).includes(type)) problems.push(`\`stop actions\` does not cover ${code(type)}: use \`stop writes action=${type}\``);
+    if (level === "actions" && type !== undefined && (WRITE_ONLY as readonly string[]).includes(type))
+      problems.push(`\`stop actions\` does not cover ${code(type)}: use \`stop writes action=${type}\``);
     if (!problems.length) return undefined;
     return `This stop may not stop what you meant: ${problems.join("; ")}. It is in force until you resume it.`;
   }
@@ -113,27 +116,29 @@ export class WriteControlService {
   async resume(actor: string, stopId: string, reason: string): Promise<ResumeResult> {
     this.sre(actor);
     const given = redact(reason.trim()).text;
-    const result = await this.o.db.transaction<ResumeResult>(async (tx) => {
-      const stop = (await this.o.controls.active(tx)).find((s) => s.id === stopId);
-      if (!stop) throw new Refused("conflict", "There is no active stop with that id.");
-      const cluster = stop.scope.cluster;
-      const prod = cluster === undefined || !this.o.cfg.nonProdClusters.includes(cluster);
-      const first = this.counted(stop);
-      if (prod && first && first.actor !== actor) {
-        await this.o.controls.resume(tx, { stopId, actor, reason: given || first.reason });
-        return { resumed: true, stop };
-      }
-      if (!given) throw new Refused("bad_request", prod && first ? "Another SRE has to confirm: you asked to resume this stop." : "Resuming needs a reason.");
-      if (!prod) {
-        await this.o.controls.resume(tx, { stopId, actor, reason: given });
-        return { resumed: true, stop };
-      }
-      await this.o.controls.requestResume(tx, { stopId, actor, reason: given });
-      return { resumed: false, stop, requestedBy: actor };
-    }).catch((err: unknown) => {
-      if (err instanceof NoActiveStop) throw new Refused("conflict", "That stop has just been ended by another resume. See `stop status` for what still holds.");
-      throw err;
-    });
+    const result = await this.o.db
+      .transaction<ResumeResult>(async (tx) => {
+        const stop = (await this.o.controls.active(tx)).find((s) => s.id === stopId);
+        if (!stop) throw new Refused("conflict", "There is no active stop with that id.");
+        const cluster = stop.scope.cluster;
+        const prod = cluster === undefined || !this.o.cfg.nonProdClusters.includes(cluster);
+        const first = this.counted(stop);
+        if (prod && first && first.actor !== actor) {
+          await this.o.controls.resume(tx, { stopId, actor, reason: given || first.reason });
+          return { resumed: true, stop };
+        }
+        if (!given) throw new Refused("bad_request", prod && first ? "Another SRE has to confirm: you asked to resume this stop." : "Resuming needs a reason.");
+        if (!prod) {
+          await this.o.controls.resume(tx, { stopId, actor, reason: given });
+          return { resumed: true, stop };
+        }
+        await this.o.controls.requestResume(tx, { stopId, actor, reason: given });
+        return { resumed: false, stop, requestedBy: actor };
+      })
+      .catch((err: unknown) => {
+        if (err instanceof NoActiveStop) throw new Refused("conflict", "That stop has just been ended by another resume. See `stop status` for what still holds.");
+        throw err;
+      });
     const what = `*${result.stop.level}* for ${plain(describeScope(result.stop.scope))} (stop \`${stopId}\`)`;
     this.o.log.info({ stopId, actor, resumed: result.resumed }, result.resumed ? "writes resumed" : "resume awaits a second SRE");
     this.announce(
@@ -154,7 +159,9 @@ export class WriteControlService {
       await record?.(tx);
     });
     this.o.log.info({ actionId: e.actionId, requester: e.requester, approver }, "freeze exemption approved");
-    this.announce(`:unlock: <@${approver}> exempted action \`${plain(e.actionId)}\`, requested by ${/^[UW][A-Z0-9]+$/.test(e.requester) ? `<@${e.requester}>` : e.requester}, from change freezes. Reason: ${plain(e.reason)}`);
+    this.announce(
+      `:unlock: <@${approver}> exempted action \`${plain(e.actionId)}\`, requested by ${/^[UW][A-Z0-9]+$/.test(e.requester) ? `<@${e.requester}>` : e.requester}, from change freezes. Reason: ${plain(e.reason)}`,
+    );
   }
 
   /** Active stops, and freezes that have not ended. */

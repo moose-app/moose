@@ -33,8 +33,7 @@ interface Fence {
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /** Slack resolves plain @here/@channel/@everyone in block mrkdwn; a word joiner after @ keeps them literal. */
-export const defuseMentions = (s: string): string =>
-  s.replace(/(?<![\p{L}\p{N}])@(here|channel|everyone)(?![\p{L}\p{N}])/giu, "@\u2060$1");
+export const defuseMentions = (s: string): string => s.replace(/(?<![\p{L}\p{N}])@(here|channel|everyone)(?![\p{L}\p{N}])/giu, "@\u2060$1");
 
 /** Cut a string to `max` chars without splitting a surrogate pair; returns the cut length. */
 function cutAt(s: string, max: number): number {
@@ -134,11 +133,7 @@ function sectionBlocks(text: string): SectionBlock[] {
       continue;
     }
     const open = fenceOpen(line);
-    if (
-      open &&
-      line.length + 1 + 2 + 1 + open.close.length <= MAX_SECTION_CHARS &&
-      open.reopen.length + 1 + 2 + 1 + open.close.length <= MAX_SECTION_CHARS
-    ) {
+    if (open && line.length + 1 + 2 + 1 + open.close.length <= MAX_SECTION_CHARS && open.reopen.length + 1 + 2 + 1 + open.close.length <= MAX_SECTION_CHARS) {
       // Give the fence its own section room: flush prose so the opener always leaves space for content and its closer.
       if (buf) {
         pushBlock(buf);
@@ -265,8 +260,7 @@ const isSeparator = (line: string): boolean => {
 const isRow = (line: string): boolean => line.includes("|") && line.trim() !== "" && !fenceOpen(line);
 
 /** Cell text outside code spans: `[label](url)` becomes `label (url)`, paired `**bold**` loses its markers. */
-const cleanPlainCell = (s: string): string =>
-  s.replace(/\[([^\]]*)\]\(([^)]+)\)/g, "$1 ($2)").replace(/\*\*(.+?)\*\*/g, "$1");
+const cleanPlainCell = (s: string): string => s.replace(/\[([^\]]*)\]\(([^)]+)\)/g, "$1 ($2)").replace(/\*\*(.+?)\*\*/g, "$1");
 
 /**
  * Table cell text: trimmed, escaped pipes unescaped; a matched backtick code span keeps its contents exactly and
@@ -319,8 +313,7 @@ function cleanCell(cell: string): string {
   return cleaned || "-";
 }
 
-const blockTextChars = (b: Block): number =>
-  b.type === "section" ? b.text.text.length : b.rows.reduce((n, r) => n + r.reduce((m, c) => m + c.text.length, 0), 0);
+const blockTextChars = (b: Block): number => (b.type === "section" ? b.text.text.length : b.rows.reduce((n, r) => n + r.reduce((m, c) => m + c.text.length, 0), 0));
 
 /**
  * Render an agent answer as Slack blocks: GFM tables (outside code fences) become `table` blocks with `raw_text`

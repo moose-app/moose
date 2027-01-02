@@ -16,11 +16,5 @@ export interface MaybeDm {
  * with optional text, so it passes and the router decides what to do with it.
  */
 export function isDmMessage(e: MaybeDm): e is MaybeDm & { channel_type: "im"; user: string; text: string } {
-  return (
-    e.channel_type === "im" &&
-    !e.bot_id &&
-    (e.subtype === undefined || e.subtype === "file_share") &&
-    Boolean(e.user) &&
-    e.text !== undefined
-  );
+  return e.channel_type === "im" && !e.bot_id && (e.subtype === undefined || e.subtype === "file_share") && Boolean(e.user) && e.text !== undefined;
 }

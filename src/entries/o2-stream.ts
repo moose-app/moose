@@ -194,7 +194,10 @@ export class O2Turn {
           );
         }
         this.pendingNav = { kind: "dashboard", dashboard: d };
-        return { content: [{ type: "text", text: `When your answer is done, the user's page opens the dashboard ${JSON.stringify(d.title)} (folder ${d.folder_name ?? d.folder_id}).` }], details: undefined };
+        return {
+          content: [{ type: "text", text: `When your answer is done, the user's page opens the dashboard ${JSON.stringify(d.title)} (folder ${d.folder_name ?? d.folder_id}).` }],
+          details: undefined,
+        };
       },
     };
   }
@@ -325,4 +328,3 @@ export class O2Turn {
     this.o.res.end();
   }
 }
-

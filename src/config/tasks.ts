@@ -15,7 +15,5 @@ export const tasksApiSchema = z
 /** Each caller's keys: the current one, then the next one when its env var is set. */
 export function tasksApiKeys(env: NodeJS.ProcessEnv, callers: z.infer<typeof tasksApiSchema>["callers"], others: (string | undefined)[]): Record<string, string[]> {
   const read = keyReader(env, "tasksApi.callers", others);
-  return Object.fromEntries(
-    Object.entries(callers).map(([name, c]) => [name, [read(name, c.keyFromEnv), ...(c.nextKeyFromEnv && env[c.nextKeyFromEnv] ? [read(name, c.nextKeyFromEnv)] : [])]]),
-  );
+  return Object.fromEntries(Object.entries(callers).map(([name, c]) => [name, [read(name, c.keyFromEnv), ...(c.nextKeyFromEnv && env[c.nextKeyFromEnv] ? [read(name, c.nextKeyFromEnv)] : [])]]));
 }

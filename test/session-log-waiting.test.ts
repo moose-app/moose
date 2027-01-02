@@ -32,7 +32,11 @@ const admin = process.env.MOOSE_TEST_DATABASE_URL;
 const ASK_TS = "1796549900.000001";
 const silent = pino({ level: "silent" });
 
-const calls = (...c: [string, Record<string, unknown>, string][]) => fauxAssistantMessage(c.map(([name, args, id]) => fauxToolCall(name, args as never, { id })), { stopReason: "toolUse" });
+const calls = (...c: [string, Record<string, unknown>, string][]) =>
+  fauxAssistantMessage(
+    c.map(([name, args, id]) => fauxToolCall(name, args as never, { id })),
+    { stopReason: "toolUse" },
+  );
 const says = (text: string) => fauxAssistantMessage(fauxText(text));
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: undefined });
 
@@ -44,7 +48,13 @@ const question: ActionType<{ q: string }> = {
   scope: () => ({ environment: "test", production: false }),
   approvers: { from: "route" },
   card: (p) => ({ title: "Question", facts: [["Q", p.q]] }),
-  run: { by: "nobody", options: () => [{ value: "yes", label: "Yes" }, { value: "no", label: "No" }] },
+  run: {
+    by: "nobody",
+    options: () => [
+      { value: "yes", label: "Yes" },
+      { value: "no", label: "No" },
+    ],
+  },
 };
 
 /** Something that Moose does itself once UBOSS approves it. */
@@ -76,8 +86,15 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
     let s = services.get(p);
     if (!s) {
       s = new ActionService({
-        cfg: actionsSchema.parse({}), db: p.db, sessionLog: p.sessionLog, types: [question, deed], routes: { kb: { actions: { question: { approvers: ["UBOSS"] }, deed: { approvers: ["UBOSS"] } } } },
-        controls: { check: async () => ({ allowed: true }) }, auditors: [], log: silent, groupMembers: async () => [],
+        cfg: actionsSchema.parse({}),
+        db: p.db,
+        sessionLog: p.sessionLog,
+        types: [question, deed],
+        routes: { kb: { actions: { question: { approvers: ["UBOSS"] }, deed: { approvers: ["UBOSS"] } } } },
+        controls: { check: async () => ({ allowed: true }) },
+        auditors: [],
+        log: silent,
+        groupMembers: async () => [],
         cards: { post: async (_c: string, thread: string) => (cards.push(thread), `9.${cards.length}`), update: async () => {}, notice: async () => {} },
       } as never);
       services.set(p, s);
@@ -91,42 +108,66 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
   /** `before`: what happens once the question is asked, before its call waits. */
   const askTool = (p: () => Pod, part: RunPart, before?: (id: string) => unknown): AgentTool<any> =>
     repeatable({
-      name: "ask_boss", label: "a", description: "Asks", parameters: obj({ q: str() }) as never,
+      name: "ask_boss",
+      label: "a",
+      description: "Asks",
+      parameters: obj({ q: str() }) as never,
       execute: async (call: string, a: { q: string }) => {
-        const made = await service(p()).proposeAction({ type: a.q === "do it" ? "deed" : "question", route: "kb", params: { q: a.q }, requester: "U7", reason: "r", channel: "C1", threadTs: ASK_TS, runCall: part.runCall?.(call) });
+        const made = await service(p()).proposeAction({
+          type: a.q === "do it" ? "deed" : "question",
+          route: "kb",
+          params: { q: a.q },
+          requester: "U7",
+          reason: "r",
+          channel: "C1",
+          threadTs: ASK_TS,
+          runCall: part.runCall?.(call),
+        });
         if (!made.ok) return { ...text(made.message), isError: true };
         const { id, state, choice } = made.action;
-        if (!["pending", "approved", "executing"].includes(state)) return text(`${state}: ${choice}`);
+        if (!["pending", "approved", "executing"].includes(state)) return text(`${state}: ${String(choice)}`);
         await before?.(id);
         return waits({ kind: "action", id });
       },
     } satisfies AgentTool<any>);
   const jobTool = (p: () => Pod, part: RunPart): AgentTool<any> =>
     repeatable({
-      name: "build", label: "b", description: "Builds", parameters: obj({}) as never,
+      name: "build",
+      label: "b",
+      description: "Builds",
+      parameters: obj({}) as never,
       execute: async (call: string) => {
         const jobs = new PgWorkspaceJobs(p().sessionLog);
         return p().db.transaction(async (tx) => {
           const sessionId = (await new PgSessions().find(tx, `slack:T1:C1:${ASK_TS}`))!;
-          const { id } = await jobs.enqueue(tx, { idempotencyKey: `run:${part.runCall!(call)}`, sessionId, kind: "command", spec: {} } as never);
+          const { id } = await jobs.enqueue(tx, { idempotencyKey: `run:${part.runCall!(call)!}`, sessionId, kind: "command", spec: {} } as never);
           const job = (await jobs.get(tx, id))!;
           return job.state === "queued" || job.state === "running" ? waits({ kind: "job", id }) : text(`build ${job.state}`);
         });
       },
     } satisfies AgentTool<any>);
   const query = repeatable({
-    name: "o2__SearchSQL", label: "q", description: "Runs a query", parameters: obj({ q: str() }) as never,
+    name: "o2__SearchSQL",
+    label: "q",
+    description: "Runs a query",
+    parameters: obj({ q: str() }) as never,
     execute: async (_id: string, a: { q: string }) => (ran.push(a.q), text(`rows of ${a.q}`)),
   } satisfies AgentTool<any>);
 
   type Model = (n: number, text: string) => AssistantMessage | "hang";
   const start = (model: Model, o: Partial<PodOptions> & { tools?: AgentTool<any>[]; slots?: number; maxSteps?: number; before?: (p: Pod, id: string) => unknown; without?: string } = {}): Pod => {
     const p: Pod = pod({
-      url, name: `p${pods.length}`, logged: true, runs: "resume", waits: true,
+      url,
+      name: `p${pods.length}`,
+      logged: true,
+      runs: "resume",
+      waits: true,
       runTools: (part) => [askTool(() => p, part, o.before && ((id) => o.before!(p, id))), jobTool(() => p, part)].filter((t) => t.name !== o.without),
       ...o,
       agent: {
-        tools: o.tools ?? [query], ...(o.slots && { concurrency: o.slots }), ...(o.maxSteps && { maxSteps: o.maxSteps }),
+        tools: o.tools ?? [query],
+        ...(o.slots && { concurrency: o.slots }),
+        ...(o.maxSteps && { maxSteps: o.maxSteps }),
         model: (m, context, options) => {
           asked.push(context);
           const reply = model(context.messages.filter((x) => x.role === "assistant").length, transcriptText(context));
@@ -138,11 +179,17 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
     return p;
   };
   const texts = async () => (await sql(url, "SELECT text FROM fake_slack ORDER BY seq")).map((r) => r.text as string);
-  const buttons = async () => (await sql(url, "SELECT blocks FROM fake_slack WHERE blocks IS NOT NULL ORDER BY seq")).flatMap((r) => ((r.blocks ?? []) as any[]).flatMap((b) => b.elements ?? [])).filter((e) => e.type === "button") as { action_id: string; value: string }[];
+  const buttons = async () =>
+    (await sql(url, "SELECT blocks FROM fake_slack WHERE blocks IS NOT NULL ORDER BY seq"))
+      .flatMap((r) => ((r.blocks ?? []) as any[]).flatMap((b) => b.elements ?? []))
+      .filter((e) => e.type === "button") as { action_id: string; value: string }[];
   /** Every event is handled, and every reply posted: that comes after. */
   const idle = () =>
     expect
-      .poll(async () => (await sql(url, "SELECT 1 FROM inbox_events WHERE state NOT IN ('done', 'dead') UNION ALL SELECT 1 FROM reply_outbox WHERE state IN ('pending', 'sending')")).length, { timeout: 20_000, interval: 30 })
+      .poll(async () => (await sql(url, "SELECT 1 FROM inbox_events WHERE state NOT IN ('done', 'dead') UNION ALL SELECT 1 FROM reply_outbox WHERE state IN ('pending', 'sending')")).length, {
+        timeout: 20_000,
+        interval: 30,
+      })
       .toBe(0);
   const runs = () => sql(url, "SELECT id, state, epoch, resumes, active_ms::int AS ms, waiting_for AS waiting, extract(epoch FROM ended_at - created_at) * 1000 AS took FROM runs ORDER BY created_at");
   const states = async () => (await runs()).map((r) => r.state);
@@ -172,7 +219,10 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
   });
   beforeEach(async () => {
     [asked, ran, cards] = [[], [], []];
-    await sql(url, "TRUNCATE fake_slack, inbox_events, session_leases, reply_outbox, sessions, session_keys, session_entries, session_merges, session_erasures, run_stops, workspace_jobs, actions, action_audit, timers, runs, run_prompts CASCADE");
+    await sql(
+      url,
+      "TRUNCATE fake_slack, inbox_events, session_leases, reply_outbox, sessions, session_keys, session_entries, session_merges, session_erasures, run_stops, workspace_jobs, actions, action_audit, timers, runs, run_prompts CASCADE",
+    );
   });
   afterEach(async () => {
     await Promise.all(pods.splice(0).map((p) => p.stop()));
@@ -185,14 +235,14 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
 
   /** A query and a wait at once, another query, the answer. */
   const later: Model = (n) => [calls(["o2__SearchSQL", { q: "a" }, "c1"], ["wait", { minutes: 30 }, "c2"]), calls(["o2__SearchSQL", { q: "b" }, "c3"]), says("the answer")][n]!;
-  const asks: Model = (n, t) => (n === 0 ? calls(["ask_boss", { q: "go?" }, "c1"]) : says(`done with ${/(\w+: \w+)\s*$/.exec(t)?.[1]}`));
+  const asks: Model = (n, t) => (n === 0 ? calls(["ask_boss", { q: "go?" }, "c1"]) : says(`done with ${/(\w+: \w+)\s*$/.exec(t)![1]!}`));
 
   it("stops without a slot or a lease, and goes on with all it had once its timer fires", async () => {
     const p = start(later);
     await p.mention("Ev1", ASK_TS, "ask why");
     await waiting();
     expect(await texts()).toEqual([expect.stringMatching(/^Waiting for: <!date\^\d+\^\{date_short_pretty\} \{time\}\|.* UTC>\. Then I go on here by myself/)]);
-    expect(await buttons()).toEqual([expect.objectContaining({ action_id: "kb:cancel", value: `${(await runs())[0]!.id}|en` })]);
+    expect(await buttons()).toEqual([expect.objectContaining({ action_id: "kb:cancel", value: `${String((await runs())[0]!.id)}|en` })]);
     expect(p.agent!.stats()).toEqual({ running: 0, queued: 0 });
     expect(await sql(url, "SELECT 1 FROM session_leases WHERE held")).toEqual([]);
     expect(ran).toEqual(["a"]);
@@ -278,7 +328,7 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
     await p.mention("Ev1", ASK_TS, "ask");
     await waiting();
     const jobs = new PgWorkspaceJobs(p.sessionLog);
-    const got = (await db.transaction((tx) => jobs.claim(tx, { kind: "command" as never, runnerId: "r", ttlMs: 60_000 })))!;
+    const got = (await db.transaction((tx) => jobs.claim(tx, { kind: "command", runnerId: "r", ttlMs: 60_000 })))!;
     for (let i = 0; i < 2; i++) await db.transaction((tx) => jobs.complete(tx, got.lease, { state: "succeeded", result: {} }));
     await ended("done");
     await db.transaction((tx) => jobs.complete(tx, got.lease, { state: "succeeded", result: {} }));
@@ -329,7 +379,13 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
   it.each([
     ["it began to wait", note("waits")],
     ["it was to go on", note("went on after it had waited")],
-    ["it had its outcome", (() => { let n = 0; return (e: NewEntry) => e.kind === "model" && ++n === 3; })()],
+    [
+      "it had its outcome",
+      (() => {
+        let n = 0;
+        return (e: NewEntry) => e.kind === "model" && ++n === 3;
+      })(),
+    ],
     ["it had ended", (e: NewEntry) => e.kind === "result"],
   ])("is finished by another Pod when its own is lost after %s", async (_, diesAfter) => {
     const a = start(asks, { diesAfter });
@@ -391,7 +447,12 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
       await p.mention("Ev2", "1796549900.000009", "ask two", ASK_TS);
       await waiting(2);
       const two = (await runs())[1]!.id;
-      expect(await p.click("U7", (await buttons()).find((b) => b.value.startsWith(two))!)).toBe(CANCELLED);
+      expect(
+        await p.click(
+          "U7",
+          (await buttons()).find((b) => b.value.startsWith(two))!,
+        ),
+      ).toBe(CANCELLED);
       expect(await states()).toEqual(["waiting", "cancelled"]);
       await fire();
       await ended("done", "cancelled");
@@ -494,7 +555,10 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
   });
 
   const SORRY = "Something went wrong handling that. It has been logged.";
-  it.each([["and it was given up", true], ["before it is given up", false]])("does not go on, or start again, once its day is over, %s", async (_, purged) => {
+  it.each([
+    ["and it was given up", true],
+    ["before it is given up", false],
+  ])("does not go on, or start again, once its day is over, %s", async (_, purged) => {
     const a = start(asks, { packs: ["p"] });
     await a.mention("Ev1", ASK_TS, "ask");
     await waiting();
@@ -517,7 +581,10 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
     expect({ asked: asked.length, cards: cards.length, runs: (await runs()).length }).toEqual({ asked: 1, cards: 1, runs: 1 });
   });
 
-  it.each<[string, Partial<PodOptions>]>([["with the log switched off", { logged: false }], ["under `runs: record`", { runs: "record" }]])("does not start again %s: it would ask for the same approval once more", async (_, o) => {
+  it.each<[string, Partial<PodOptions>]>([
+    ["with the log switched off", { logged: false }],
+    ["under `runs: record`", { runs: "record" }],
+  ])("does not start again %s: it would ask for the same approval once more", async (_, o) => {
     const a = start((n, t) => (n === 0 ? calls(["ask_boss", { q: "go?" }, "c1"], ["wait", { minutes: 5 }, "c2"]) : asks(n, t)));
     await a.mention("Ev1", ASK_TS, "ask");
     await waiting();
@@ -545,9 +612,18 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
     const [{ id, event }] = (await sql(url, "SELECT id, event_id AS event FROM runs")) as [{ id: string; event: string }];
     const key = `slack:T1:C1:${ASK_TS}`;
     const spec = { name: "answer", work: "chat" as const, route: "kb", key, place: "slack:T1:C1", private: false };
-    const run = (fails = false) => ({ owner: "x", team: "T1", signal: new AbortController().signal, write: <T>(fn: (tx: Tx) => Promise<T>) => (fails ? Promise.reject(new Error("transaction rolled back")) : db.transaction(fn)), replies: 0, pending: new Set<Promise<unknown>>() });
+    const run = (fails = false) => ({
+      owner: "x",
+      team: "T1",
+      signal: new AbortController().signal,
+      write: <T>(fn: (tx: Tx) => Promise<T>) => (fails ? Promise.reject(new Error("transaction rolled back")) : db.transaction(fn)),
+      replies: 0,
+      pending: new Set<Promise<unknown>>(),
+    });
     const begin = (goesOn: boolean, fails = false) =>
-      cause.run({ keys: [key], at: new Date().toISOString(), event: { id: event, key: "slack:Ev1" } }, () => inboxRun.run(run(fails), () => p.sessionLog.start({ ...spec, ...(goesOn && { goesOn }) })));
+      cause.run({ keys: [key], at: new Date().toISOString(), event: { id: event, key: "slack:Ev1" } }, () =>
+        inboxRun.run(run(fails), () => p.sessionLog.start({ ...spec, ...(goesOn && { goesOn }) })),
+      );
     // Its event is handled again, and then asks for a new one.
     await expect(begin(true)).rejects.toThrow(Interrupted);
     expect(await states()).toEqual(["queued"]);
@@ -638,7 +714,11 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
       await again();
       await waiting();
     }
-    expect((await sql(url, "SELECT body->>'note' AS note FROM session_entries WHERE kind = 'note' ORDER BY seq")).map((r) => r.note)).toEqual(["waits", "went on after it had waited", "cannot go on yet"]);
+    expect((await sql(url, "SELECT body->>'note' AS note FROM session_entries WHERE kind = 'note' ORDER BY seq")).map((r) => r.note)).toEqual([
+      "waits",
+      "went on after it had waited",
+      "cannot go on yet",
+    ]);
   });
 
   it("does not go on twice when its first event is handled again", async () => {
@@ -676,7 +756,11 @@ describe.skipIf(!admin)("runs that wait", { timeout: 40_000 }, () => {
     expect(asked).toHaveLength(1);
   });
 
-  it.each([["with `runs: record`", { runs: "record" as const }], ["for the asker alone", { ephemeral: true }], ["without `waits`", { waits: false }]])("is not offered %s", async (_, o) => {
+  it.each([
+    ["with `runs: record`", { runs: "record" as const }],
+    ["for the asker alone", { ephemeral: true }],
+    ["without `waits`", { waits: false }],
+  ])("is not offered %s", async (_, o) => {
     const p = start(() => says("the answer"), o);
     await p.mention("Ev1", ASK_TS, "ask");
     await idle();

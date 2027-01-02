@@ -56,17 +56,18 @@ export async function watched(tx: Tx): Promise<CodeChange[]> {
 
 /** The flow of a merge request that Moose opened: its job's. */
 export async function mergeRequestFlow(tx: Tx, project: string, iid: number): Promise<string | undefined> {
-  const { rows } = await pgTx(tx).query<{ flow: string | null }>(
-    "SELECT j.flow_id AS flow FROM code_changes c JOIN workspace_jobs j ON j.id = c.job_id WHERE c.project = $1 AND c.mr_iid = $2",
-    [project, iid],
-  );
+  const { rows } = await pgTx(tx).query<{ flow: string | null }>("SELECT j.flow_id AS flow FROM code_changes c JOIN workspace_jobs j ON j.id = c.job_id WHERE c.project = $1 AND c.mr_iid = $2", [
+    project,
+    iid,
+  ]);
   return rows[0]?.flow ?? undefined;
 }
 
 /** The merge requests that Moose opened, each with its latest job: of these jobs, or the one named. */
 export async function openedRequests(tx: Tx, of: { jobs: string[] } | { project: string; iid: number }): Promise<{ jobId: string; project: string; iid: number }[]> {
   const [where, values] = "jobs" in of ? ["job_id = ANY($1)", [of.jobs]] : ["project = $1 AND mr_iid = $2 AND job_id IS NOT NULL", [of.project, of.iid]];
-  return (await pgTx(tx).query<{ jobId: string; project: string; iid: number }>(`SELECT job_id AS "jobId", project, mr_iid AS iid FROM code_changes WHERE mr_iid IS NOT NULL AND ${where}`, values)).rows;
+  return (await pgTx(tx).query<{ jobId: string; project: string; iid: number }>(`SELECT job_id AS "jobId", project, mr_iid AS iid FROM code_changes WHERE mr_iid IS NOT NULL AND ${where}`, values))
+    .rows;
 }
 
 /** Where the session's running or open changes were asked for. */

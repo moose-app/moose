@@ -35,7 +35,10 @@ const request = (name: string, labels: Record<string, string>[], extra: object =
 });
 
 const fakeLog = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() });
-const cfg = loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", K: "k", O2_ADMISSION_KEY: "a", MOOSE_CONFIG: "f" }, () => "jobsApi: { enabled: true, callers: { job: { keyFromEnv: K } } }\nadmission: { enabled: true }").admission;
+const cfg = loadConfig(
+  { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", K: "k", O2_ADMISSION_KEY: "a", MOOSE_CONFIG: "f" },
+  () => "jobsApi: { enabled: true, callers: { job: { keyFromEnv: K } } }\nadmission: { enabled: true }",
+).admission;
 
 function setup(o: Partial<AdmissionOptions> = {}, now?: () => number) {
   let text = CATALOG;
@@ -87,7 +90,10 @@ describe("admission route", () => {
   it("logs a distinct answer once a day, without other labels", async () => {
     let t = Date.parse("2026-01-01T12:00:00Z");
     const { ask, lines } = setup({}, () => t);
-    const req = request("Disk full", [{ namespace: "x", pod: "a" }, { namespace: "x", pod: "b" }]);
+    const req = request("Disk full", [
+      { namespace: "x", pod: "a" },
+      { namespace: "x", pod: "b" },
+    ]);
     await ask(req);
     await ask(req);
     expect(lines()).toEqual([{ org: "default", alertId: fixture.alert.id, alert: "Disk full", labels: { namespace: "x" }, ...SRE, basis: "not_found", id: expect.any(String) }]);
@@ -106,7 +112,14 @@ describe("admission route", () => {
 
   it("leaves the field out when the lookup throws", async () => {
     const log = fakeLog();
-    const route = createRouter({ catalog: { route: () => { throw new Error("boom"); } }, log });
+    const route = createRouter({
+      catalog: {
+        route: () => {
+          throw new Error("boom");
+        },
+      },
+      log,
+    });
     const { ask } = setup({ route });
     const res = await ask(request("A", [{}]));
     expect(res[0]).toMatchObject({ verdict: "admit", reason: "none" });

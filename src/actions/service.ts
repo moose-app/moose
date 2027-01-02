@@ -178,14 +178,19 @@ export class ActionService {
     this.timer = setInterval(() => void (this.sweeping = this.sweep().catch((err) => this.o.log.error({ err }, "expired actions not swept"))), ms);
     this.timer.unref();
     if (this.botTypes().length || this.queueTypes().length) {
-      this.bot = poll("bot actions", BOT_MS, async (stopped) => {
-        // In turns: a queue that fails slowly is due again before it is drained.
-        while (!stopped()) {
-          const bot = await this.runOne();
-          const queued = !stopped() && (await this.runQueued());
-          if (!bot && !queued) break;
-        }
-      }, this.o.log);
+      this.bot = poll(
+        "bot actions",
+        BOT_MS,
+        async (stopped) => {
+          // In turns: a queue that fails slowly is due again before it is drained.
+          while (!stopped()) {
+            const bot = await this.runOne();
+            const queued = !stopped() && (await this.runQueued());
+            if (!bot && !queued) break;
+          }
+        },
+        this.o.log,
+      );
     }
   }
 
@@ -281,7 +286,11 @@ export class ActionService {
   }
 
   metrics(): string[] {
-    return ["# HELP moose_actions_total Proposals of actions, by what became of them at once.", "# TYPE moose_actions_total counter", ...[...this.proposals].map(([labels, n]) => `moose_actions_total{${labels}} ${n}`)];
+    return [
+      "# HELP moose_actions_total Proposals of actions, by what became of them at once.",
+      "# TYPE moose_actions_total counter",
+      ...[...this.proposals].map(([labels, n]) => `moose_actions_total{${labels}} ${n}`),
+    ];
   }
 
   /** Proposes any other registered type. Nothing runs. */
@@ -781,7 +790,8 @@ export class ActionService {
             continue;
           }
           if ((await this.store.sameTarget(tx, a)).some((b) => b.state === "executing" || b.state === "unknown")) continue;
-          const decision: WriteDecision = this.hashOf(a) === a.paramsHash ? await this.o.controls.check(tx, this.writeTarget(a)!, a.decidedAt!) : { allowed: false, by: "stop", reason: "parameters do not match the approval" };
+          const decision: WriteDecision =
+            this.hashOf(a) === a.paramsHash ? await this.o.controls.check(tx, this.writeTarget(a)!, a.decidedAt!) : { allowed: false, by: "stop", reason: "parameters do not match the approval" };
           if (!decision.allowed) {
             if (decision.by === "unavailable") throw new Error(decision.reason);
             // A freeze ends; a stop voids the approval for good.
@@ -811,7 +821,13 @@ export class ActionService {
           // Stopped while this claim was under way: the approval stays for another Pod.
           if (this.stopping) return undefined;
           await this.store.set(tx, a.id, "executing", { executor });
-          const note = !restart ? undefined : !checksVersion ? "the Deployment's version is not checked: the executor is older" : a.version ? undefined : "no version was recorded: the executor is to change nothing";
+          const note = !restart
+            ? undefined
+            : !checksVersion
+              ? "the Deployment's version is not checked: the executor is older"
+              : a.version
+                ? undefined
+                : "no version was recorded: the executor is to change nothing";
           await step(a, "claimed", executor, note);
           changed.push(a.id);
           return a;
@@ -922,9 +938,7 @@ export class ActionService {
     const lists = this.lists(a);
     if (!lists?.length) return true;
     try {
-      const [first, ...rest] = await Promise.all(
-        lists.map(async (l) => new Set((await Promise.all(l.map(async (x) => (x.startsWith("S") ? this.o.groupMembers(x) : [x])))).flat())),
-      );
+      const [first, ...rest] = await Promise.all(lists.map(async (l) => new Set((await Promise.all(l.map(async (x) => (x.startsWith("S") ? this.o.groupMembers(x) : [x])))).flat())));
       return ![...first!].some((user) => rest.every((list) => list.has(user)));
     } catch (err) {
       this.o.log.warn({ err, actionId: a.id }, "approvers not read; an SRE may resolve");
@@ -1056,7 +1070,9 @@ export class ActionService {
           if (free === decision.allowed ? !a.decidedAt || b.decidedAt! < a.decidedAt : free) ahead = b;
         }
         if (ahead) {
-          const why = { approved: "is approved and has not run; it may run first", executing: "is running", unknown: "has an unknown result, so the target is locked until a person checks it" }[ahead.state as "approved" | "executing" | "unknown"];
+          const why = { approved: "is approved and has not run; it may run first", executing: "is running", unknown: "has an unknown result, so the target is locked until a person checks it" }[
+            ahead.state as "approved" | "executing" | "unknown"
+          ];
           // An approved one may yet be held, so no order is promised.
           const lead = ahead.state === "approved" ? "Also open" : a.state === "pending" ? "Will wait" : "Waiting";
           notes.push(`:lock: ${lead}: action \`${ahead.id}\` on the same ${a.type === RESTART ? "Deployment" : "target"} ${why}.`);

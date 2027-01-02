@@ -90,10 +90,10 @@ export class PgHandovers {
 
   /** Which of these tasks the user has a draft of, or anyone an offer. */
   async taken(tx: Tx, taskIds: string[], user: string): Promise<Set<string>> {
-    const { rows } = await pgTx(tx).query<{ task_id: string }>(
-      "SELECT task_id FROM task_handovers WHERE task_id = ANY($1::uuid[]) AND (state = 'offered' OR (state = 'draft' AND from_user = $2))",
-      [taskIds, user],
-    );
+    const { rows } = await pgTx(tx).query<{ task_id: string }>("SELECT task_id FROM task_handovers WHERE task_id = ANY($1::uuid[]) AND (state = 'offered' OR (state = 'draft' AND from_user = $2))", [
+      taskIds,
+      user,
+    ]);
     return new Set(rows.map((r) => r.task_id));
   }
 
@@ -129,10 +129,10 @@ export class PgHandovers {
 
   /** The offer, once across replicas, while `owner` (the task's) is still the one who sent it. */
   async markReminded(tx: Tx, id: string, owner: string): Promise<Handover | undefined> {
-    const { rows } = await pgTx(tx).query<Row>(
-      "UPDATE task_handovers SET reminded_at = now() WHERE id = $1 AND state = 'offered' AND reminded_at IS NULL AND from_owner = $2 RETURNING *",
-      [id, owner],
-    );
+    const { rows } = await pgTx(tx).query<Row>("UPDATE task_handovers SET reminded_at = now() WHERE id = $1 AND state = 'offered' AND reminded_at IS NULL AND from_owner = $2 RETURNING *", [
+      id,
+      owner,
+    ]);
     return rows[0] && of(rows[0]);
   }
 

@@ -71,7 +71,11 @@ describe.skipIf(!admin)("the flow's id on PostgreSQL", { timeout: 40_000 }, () =
     db = new Database({ url, poolSize: 8, queryTimeoutMs: 5000, log: quiet });
     await sql(FAKE_SLACK_SQL);
   });
-  beforeEach(() => sql(`TRUNCATE ${TABLES}, fake_slack, session_leases, sessions, session_keys, session_entries, session_merges, session_erasures, run_prompts, action_audit, action_follow_ups, alert_incidents, code_changes, tasks, task_events, task_handovers, gitlab_reconcile CASCADE`));
+  beforeEach(() =>
+    sql(
+      `TRUNCATE ${TABLES}, fake_slack, session_leases, sessions, session_keys, session_entries, session_merges, session_erasures, run_prompts, action_audit, action_follow_ups, alert_incidents, code_changes, tasks, task_events, task_handovers, gitlab_reconcile CASCADE`,
+    ),
+  );
   afterEach(async () => {
     await Promise.all([...workers.splice(0).map((w) => w.drain(1000)), ...pods.splice(0).map((p) => p.stop())]);
   });
@@ -88,24 +92,41 @@ describe.skipIf(!admin)("the flow's id on PostgreSQL", { timeout: 40_000 }, () =
   const idle = () => expect.poll(async () => (await sql("SELECT 1 FROM inbox_events WHERE kind <> 'timer' AND state NOT IN ('done', 'dead')")).length, { timeout: 20_000, interval: 50 }).toBe(0);
 
   function actions(sessionLog?: ReturnType<typeof pod>["sessionLog"]) {
-    const catalog = Catalog.from([{ name: "c.yaml", text: `
+    const catalog = Catalog.from([
+      {
+        name: "c.yaml",
+        text: `
 default: { team: d, channels: [C0DEF], oncall: { name: d, url: "https://example.com/d" } }
 services:
   - { name: api, team: pay, channels: [C0PAY], oncall: { name: o, slack: ${OWNER} }, runtime: [{ cluster: prod-1, namespaces: [pay, pay2] }] }
-` }]);
+`,
+      },
+    ]);
     const checked = new Set<string>();
     const lines: Record<string, unknown>[] = [];
     const log = pino({ mixin: flowAttribute }, { write: (l: string) => void lines.push(JSON.parse(l)) });
     const post = async () => "1.1";
     const service = new ActionService({
       cfg: actionsSchema.parse({ clusters: { "prod-1": { environment: "production", namespaces: ["pay", "pay2"] } }, verify: { enabled: true } }),
-      db, controls: new PgWriteControls(writeControlsSchema.parse({ sre: [OWNER], onCall: [OWNER], freezes: [] }).freezes), catalog, sessionLog, log, auditors: [OWNER],
+      db,
+      controls: new PgWriteControls(writeControlsSchema.parse({ sre: [OWNER], onCall: [OWNER], freezes: [] }).freezes),
+      catalog,
+      sessionLog,
+      log,
+      auditors: [OWNER],
       cards: { post, update: async () => {}, notice: async () => {} },
       groupMembers: async () => [],
     } as never);
     const checks = new FollowUps({
-      db, service, cards: { post }, sessionLog, log, settleMinutes: 0, recheckMinutes: 0,
-      cluster: async (t: { namespace: string }) => (checked.add(`${t.namespace} ${flow.getStore()}`), { status: "ok" as const, detail: "d", pods: [] }), alert: async () => ({ status: "clear", detail: "x" }),
+      db,
+      service,
+      cards: { post },
+      sessionLog,
+      log,
+      settleMinutes: 0,
+      recheckMinutes: 0,
+      cluster: async (t: { namespace: string }) => (checked.add(`${t.namespace} ${flow.getStore()}`), { status: "ok" as const, detail: "d", pods: [] }),
+      alert: async () => ({ status: "clear", detail: "x" }),
     });
     return { service, checks, checked, lines };
   }
@@ -117,7 +138,10 @@ services:
     let a!: ReturnType<typeof actions>;
     const tickets = new Tickets({ db, jira: {} as never, log: quiet, settled: { test: async () => {} } } as never);
     const act: AgentTool<any> = {
-      name: "act", label: "a", description: "Acts", parameters: obj({}) as never,
+      name: "act",
+      label: "a",
+      description: "Acts",
+      parameters: obj({}) as never,
       execute: async () => {
         // Two flows with one target would share its action.
         const n = acted++;
@@ -138,7 +162,11 @@ services:
         tools: [act],
         model: (m, context, options) => {
           sent.push(structuredClone({ context: JSON.parse(JSON.stringify(context)), headers: options?.headers, metadata: options?.metadata }));
-          return scripted([context.messages.some((x) => x.role === "assistant") || JSON.stringify(context.messages).includes("go on") ? say("the answer") : callTool("act", {}, "c1")])(m, context, options);
+          return scripted([context.messages.some((x) => x.role === "assistant") || JSON.stringify(context.messages).includes("go on") ? say("the answer") : callTool("act", {}, "c1")])(
+            m,
+            context,
+            options,
+          );
         },
       },
     });
@@ -171,17 +199,27 @@ services:
     const jobs = new PgWorkspaceJobs();
     const worker = new InboxWorker({ db, inbox, holder: "jobs", log: quiet, settleMs: 0, concurrency: 2, pollMs: 20 });
     workers.push(worker);
-    worker.handle("job_done", jobDoneHandler({ db, jobs, log: quiet, byKind: { code: {
-      async run({ events: [e], sessionId }) {
-        const key = `slack:T1:C1:${sessionId}`;
-        await tx((t) => sessions.resolve(t, key));
-        await p.sessionLog.start({ name: e!.id, work: "chat", route: "after", key, place: "slack:T1:C1", private: false });
-        const r = p.agent!.submit({ source: "slack", sessionId, question: "go on" });
-        if (!r.ok) throw new Error(r.code);
-        const { answer } = await r.run.result;
-        return async (t) => void (await outbox.add(t, { idempotencyKey: `after:${e!.id}`, sessionId, target: { kind: "x", channel: "x" }, body: { text: answer } }));
-      },
-    } } }));
+    worker.handle(
+      "job_done",
+      jobDoneHandler({
+        db,
+        jobs,
+        log: quiet,
+        byKind: {
+          code: {
+            async run({ events: [e], sessionId }) {
+              const key = `slack:T1:C1:${sessionId}`;
+              await tx((t) => sessions.resolve(t, key));
+              await p.sessionLog.start({ name: e!.id, work: "chat", route: "after", key, place: "slack:T1:C1", private: false });
+              const r = p.agent!.submit({ source: "slack", sessionId, question: "go on" });
+              if (!r.ok) throw new Error(r.code);
+              const { answer } = await r.run.result;
+              return async (t) => void (await outbox.add(t, { idempotencyKey: `after:${e!.id}`, sessionId, target: { kind: "x", channel: "x" }, body: { text: answer } }));
+            },
+          },
+        },
+      }),
+    );
     await tx(async (t) => {
       for (let i = 0; i < 2; i++) {
         const claimed = (await jobs.claim(t, { kind: "code", runnerId: "r", ttlMs: 60_000 }))!;
@@ -201,8 +239,17 @@ services:
   });
 
   it("keeps the id when a message is delivered again and another Pod goes on with its run", async () => {
-    const query = repeatable({ name: "o2__SearchSQL", label: "q", description: "q", parameters: obj({}) as never, execute: async () => ({ content: [{ type: "text" as const, text: "rows" }], details: {} }) } satisfies AgentTool<any>);
-    const agent: PodOptions["agent"] = { tools: [query], model: (m, c, o) => scripted([c.messages.some((x) => x.role === "assistant") ? say("the answer") : callTool("o2__SearchSQL", {}, "c1")])(m, c, o) };
+    const query = repeatable({
+      name: "o2__SearchSQL",
+      label: "q",
+      description: "q",
+      parameters: obj({}) as never,
+      execute: async () => ({ content: [{ type: "text" as const, text: "rows" }], details: {} }),
+    } satisfies AgentTool<any>);
+    const agent: PodOptions["agent"] = {
+      tools: [query],
+      model: (m, c, o) => scripted([c.messages.some((x) => x.role === "assistant") ? say("the answer") : callTool("o2__SearchSQL", {}, "c1")])(m, c, o),
+    };
     let n = 0;
     const lost = start({ agent, diesAfter: (e: NewEntry) => e.kind === "model" && ++n === 2 });
     await lost.mention("Ev1", "1796549900.000001", "ask why");
@@ -234,7 +281,14 @@ services:
     const START = 1796549774980630;
     /** One after the other on one host, so that the first leads. */
     const alert = (p: ReturnType<typeof pod>, ts: string, n: number) =>
-      p.alert(`Ev${n}`, ts, { alert_id: `a${Math.floor(n)}`, alert_name: `Alert${Math.floor(n)}`, group_key: `g${n}`, group_labels: { host: "h1" }, firing_started_at: START + n * 1e6, priority: n === 1 ? 3 : 1 });
+      p.alert(`Ev${n}`, ts, {
+        alert_id: `a${Math.floor(n)}`,
+        alert_name: `Alert${Math.floor(n)}`,
+        group_key: `g${n}`,
+        group_labels: { host: "h1" },
+        firing_started_at: START + n * 1e6,
+        priority: n === 1 ? 3 : 1,
+      });
     const grouped = (n: number) => expect.poll(async () => (await sql("SELECT 1 FROM alert_incident_members WHERE NOT is_primary")).length, { timeout: 10_000 }).toBe(n);
     /** Holds the runs of the first alert until released. */
     const held = () => {
@@ -244,7 +298,8 @@ services:
     };
     const named = (i: RunInput) => (i.context as { alert: { name: string } }).alert.name;
     /** Each alert's event, by the alert's ts. */
-    const events = async () => Object.fromEntries((await sql("SELECT id, payload::text AS p FROM inbox_events WHERE kind = 'triage.alert'")).map((e) => [[A, B, C].find((ts) => e.p.includes(ts))!, e.id as string]));
+    const events = async () =>
+      Object.fromEntries((await sql("SELECT id, payload::text AS p FROM inbox_events WHERE kind = 'triage.alert'")).map((e) => [[A, B, C].find((ts) => e.p.includes(ts))!, e.id as string]));
     const runsOf = async (ts: string) => (await sql("SELECT flow_id FROM runs WHERE $1 = ANY(keys) ORDER BY created_at", [`slack:T1:C1:${ts}`])).map((r) => r.flow_id as string | null);
     const repliesOf = async (ts: string) => (await sql("SELECT DISTINCT flow_id FROM reply_outbox WHERE target->>'threadTs' = $1", [ts])).map((r) => r.flow_id as string | null);
     const seenByNobody = async (p: ReturnType<typeof pod>) => {
@@ -367,10 +422,12 @@ services:
     const jobs = new PgWorkspaceJobs();
     const worker = new InboxWorker({ db, inbox, holder: "w", log: quiet, settleMs: 0, concurrency: 1, pollMs: 20 });
     workers.push(worker);
-    worker.handle("old", { run: async () => async (t) => {
-      await outbox.add(t, { idempotencyKey: "r", sessionId: s, target: { kind: "x", channel: "x" }, body: {} });
-      await inbox.add(t, { source: "t", dedupeKey: "2", sessionId: s, kind: "later", payload: {} });
-    } });
+    worker.handle("old", {
+      run: async () => async (t) => {
+        await outbox.add(t, { idempotencyKey: "r", sessionId: s, target: { kind: "x", channel: "x" }, body: {} });
+        await inbox.add(t, { source: "t", dedupeKey: "2", sessionId: s, kind: "later", payload: {} });
+      },
+    });
     worker.start();
     await expect.poll(async () => (await sql("SELECT state, last_error FROM inbox_events WHERE kind = 'old'"))[0]!, { timeout: 5000 }).toEqual({ state: "done", last_error: null });
     await tx(async (t) => {
@@ -388,10 +445,12 @@ services:
     const [jobs, tasks] = [new PgWorkspaceJobs(), new PgTasks({ jobs: new PgWorkspaceJobs(), timers, inbox })];
     const session = (await tx((t) => sessions.resolve(t, "slack:T1:C1:1.1"))).sessionId;
     const task = await tx((t) => tasks.create(t, { sessionId: session, title: "x", source: "slack", actor: "t" }));
-    await inFlow({ flowId: id }, () => tx(async (t) => {
-      await jobs.enqueue(t, job(session));
-      await outbox.add(t, { idempotencyKey: "handover:h1:offer", sessionId: session, target: { kind: "x", channel: "x" }, body: {}, skip: "x" });
-    }));
+    await inFlow({ flowId: id }, () =>
+      tx(async (t) => {
+        await jobs.enqueue(t, job(session));
+        await outbox.add(t, { idempotencyKey: "handover:h1:offer", sessionId: session, target: { kind: "x", channel: "x" }, body: {}, skip: "x" });
+      }),
+    );
     expect(await tx((t) => new PgHandovers().offerFlow(t, "h1"))).toBe(id);
     expect(await tx((t) => new PgHandovers().offerFlow(t, "h2"))).toBeNull();
     await tx(async (t) => {
@@ -413,7 +472,13 @@ services:
     const seen: unknown[] = [];
     const notes = [1, 2].map((id) => ({ id, body: "@moose fix it", system: false, author: { id: 2, username: "dev" }, created_at: new Date().toISOString() }));
     const entry = createGitlabEntry({
-      cfg: gitlabSchema.parse({ baseUrl: "https://git.example.com", projects: ["g/p"] }), secret: "s".repeat(32), db, inbox, sessions, outbox, log: quiet,
+      cfg: gitlabSchema.parse({ baseUrl: "https://git.example.com", projects: ["g/p"] }),
+      secret: "s".repeat(32),
+      db,
+      inbox,
+      sessions,
+      outbox,
+      log: quiet,
       api: {
         me: async () => ({ id: 1, username: "moose" }),
         member: async () => ({ state: "active", access_level: 30 }),
@@ -437,7 +502,10 @@ services:
     const id = randomUUID();
     const session = (await tx((t) => sessions.resolve(t, "slack:T1:C1:1.1"))).sessionId;
     const made = await inFlow({ flowId: id }, () => tx((t) => new PgWorkspaceJobs().enqueue(t, job(session))));
-    await sql("INSERT INTO code_changes (session_id, job_id, repo, project, branch, target_branch, requester, instruction, reply_to, origin, mr_iid) VALUES ($1, $2, 'app', 'g/p', 'b', 'main', 'U1', 'x', '{}', '{}', 7)", [session, made.id]);
+    await sql(
+      "INSERT INTO code_changes (session_id, job_id, repo, project, branch, target_branch, requester, instruction, reply_to, origin, mr_iid) VALUES ($1, $2, 'app', 'g/p', 'b', 'main', 'U1', 'x', '{}', '{}', 7)",
+      [session, made.id],
+    );
     const note = (n: number) => ({ id: n, body: "@moose why?", system: false, author: { id: 2, username: "dev" }, created_at: new Date(Date.now() - 5 * 60_000).toISOString() });
     const fetch: typeof globalThis.fetch = async (input) => {
       const path = new URL(String(input)).pathname.replace("/api/v4", "");
@@ -448,8 +516,15 @@ services:
       return iid ? Response.json([{ id: `d${iid}`, notes: [note(Number(iid))] }]) : new Response("{}", { status: 404 });
     };
     const entry = createGitlabEntry({
-      cfg: gitlabSchema.parse({ baseUrl: "https://git.example.com", projects: ["g/p"] }), secret: "s".repeat(32),
-      api: new GitlabApi({ baseUrl: "https://git.example.com", token: "tok", fetch }), db, inbox, sessions, outbox, recordFlow: mergeRequestFlow, log: quiet,
+      cfg: gitlabSchema.parse({ baseUrl: "https://git.example.com", projects: ["g/p"] }),
+      secret: "s".repeat(32),
+      api: new GitlabApi({ baseUrl: "https://git.example.com", token: "tok", fetch }),
+      db,
+      inbox,
+      sessions,
+      outbox,
+      recordFlow: mergeRequestFlow,
+      log: quiet,
     });
     await entry.reconcile();
     const events = await sql("SELECT id, flow_id, payload->>'iid' AS iid FROM inbox_events ORDER BY iid");

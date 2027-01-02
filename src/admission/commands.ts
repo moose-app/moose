@@ -7,11 +7,7 @@ import type { AdmissionMarkers } from "./state.js";
 // Slack commands: release and off markers (docs/design/013 §8) and reviews of decisions (§10). Operators only; only the sender sees a reply.
 
 export type Review = "correct" | "wrong" | "unsure";
-export type AdmissionCommand =
-  | { kind: "release"; id: string }
-  | { kind: "off"; rule: string; sec: number }
-  | { kind: "on"; rule: string }
-  | { kind: "review"; review: Review; ids: string[] };
+export type AdmissionCommand = { kind: "release"; id: string } | { kind: "off"; rule: string; sec: number } | { kind: "on"; rule: string } | { kind: "review"; review: Review; ids: string[] };
 
 export const RELEASE_TTL_SEC = 7200;
 export const OFF_DEFAULT_SEC = 7200;
@@ -21,11 +17,16 @@ export const REVIEW_MAX_IDS = 50;
 /** The route's fixed triggers (router `trigger()` allows trailing punctuation); wrong arguments are answered by `run`. */
 export const ADMISSION_TRIGGERS = ["admission\\s+(?:release|off|on)\\b.*", "admission\\s+review\\b[\\s\\S]*"]; // review ids may be one per line
 
-export const ADMISSION_USAGE = "Usage: `admission release <adm_id>`, `admission off <rule name> [30m|2h]` (at most 24h, default 2h), `admission on <rule name>`, `admission review <correct|wrong|unsure> <adm_id> [<adm_id>...]` (at most 50).";
+export const ADMISSION_USAGE =
+  "Usage: `admission release <adm_id>`, `admission off <rule name> [30m|2h]` (at most 24h, default 2h), `admission on <rule name>`, `admission review <correct|wrong|unsure> <adm_id> [<adm_id>...]` (at most 50).";
 
 const decisionId = (s: string) => /^`?(adm_[a-z0-9]+)`?$/i.exec(s)?.[1]?.toLowerCase();
 
-const unquote = (s: string) => s.trim().replace(/^[`"'“”]+|[`"'“”]+$/g, "").trim();
+const unquote = (s: string) =>
+  s
+    .trim()
+    .replace(/^[`"'“”]+|[`"'“”]+$/g, "")
+    .trim();
 
 /** The command in a request; undefined when it is not one, `error` when it is but cannot be read. */
 export function parseAdmissionCommand(raw: string): AdmissionCommand | { error: string } | undefined {

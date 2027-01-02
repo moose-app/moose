@@ -102,7 +102,12 @@ export async function buildCases(store: ArtifactStore): Promise<{ cases: EvalCas
       }
       // Each note goes to its author's latest click of that label before it.
       for (const n of notes) {
-        const of = n && history.filter((h) => h.record === record && h.user === n.user && h.label === n.label && h.at <= n.at).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
+        const of =
+          n &&
+          history
+            .filter((h) => h.record === record && h.user === n.user && h.label === n.label && h.at <= n.at)
+            .sort((a, b) => a.at.localeCompare(b.at))
+            .at(-1);
         if (of) of.note = n.note!;
       }
     }

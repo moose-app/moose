@@ -82,16 +82,25 @@ async function setup(o: Partial<DeliveryOptions> = {}) {
   const sessions = new MemorySessions(db);
   const slack = fakeSlack();
   const { sessionId } = await db.transaction((tx) => sessions.resolve(tx, "alert:o:1"));
-  const options = (over: Partial<DeliveryOptions> = {}): DeliveryOptions => ({ db, outbox, sessions, senders: { slack: slackReplySender(slack.api, log) }, holder: "w", log, leaseMs: LEASE, laneGapMs: 0, ...o, ...over });
+  const options = (over: Partial<DeliveryOptions> = {}): DeliveryOptions => ({
+    db,
+    outbox,
+    sessions,
+    senders: { slack: slackReplySender(slack.api, log) },
+    holder: "w",
+    log,
+    leaseMs: LEASE,
+    laneGapMs: 0,
+    ...o,
+    ...over,
+  });
   /** A worker's `run` is one claim, delivered. */
   const worker = (over: Partial<DeliveryOptions> = {}) => {
     const delivery = replyDelivery(options(over));
     return async (stopped?: () => boolean) => void (await (await delivery.tick(stopped)).done);
   };
   const add = (r: Partial<NewReply> = {}) =>
-    db.transaction((tx) =>
-      outbox.add(tx, { idempotencyKey: randomUUID(), sessionId, target: { kind: "slack", team: "T1", channel: "C1", threadTs: "1.0" }, body: { text: "done" }, ...r }),
-    );
+    db.transaction((tx) => outbox.add(tx, { idempotencyKey: randomUUID(), sessionId, target: { kind: "slack", team: "T1", channel: "C1", threadTs: "1.0" }, body: { text: "done" }, ...r }));
   const replies = () => db.transaction((tx) => outbox.list(tx, sessionId));
   return { db, outbox, sessions, sessionId, slack, options, worker, add, replies };
 }
@@ -281,7 +290,11 @@ describe("reply delivery", () => {
     await run();
     await run();
     expect(limited).toBe(1);
-    expect((await s.replies()).map((r) => [r.state, r.attempts])).toEqual([["pending", 0], ["pending", 0], ["sent", 1]]);
+    expect((await s.replies()).map((r) => [r.state, r.attempts])).toEqual([
+      ["pending", 0],
+      ["pending", 0],
+      ["sent", 1],
+    ]);
   });
 
   it("spaces a channel's posts", async () => {
@@ -340,10 +353,18 @@ describe("reply delivery", () => {
   it("claims only what the channel can post now", async () => {
     const s = await burstOf(5, { laneGapMs: 10_000, laneBurst: 2 });
     const delivery = replyDelivery(s.options());
-    await (await delivery.tick()).done;
+    await (
+      await delivery.tick()
+    ).done;
     await delivery.tick();
     // None is leased to wait: after a Pod dies, a leased reply is searched for.
-    expect((await s.replies()).map((r) => [r.state, r.attempts])).toEqual([["sent", 1], ["sent", 1], ["pending", 0], ["pending", 0], ["pending", 0]]);
+    expect((await s.replies()).map((r) => [r.state, r.attempts])).toEqual([
+      ["sent", 1],
+      ["sent", 1],
+      ["pending", 0],
+      ["pending", 0],
+      ["pending", 0],
+    ]);
   });
 
   it("leaves a held channel's backlog alone", async () => {
@@ -457,13 +478,20 @@ describe("reply delivery", () => {
     const delivery = replyDelivery(s.options());
     const first = await delivery.tick();
     await new Promise((r) => setTimeout(r, 50));
-    await (await delivery.tick()).done;
+    await (
+      await delivery.tick()
+    ).done;
     limit(30);
     await first.done;
     await to("2.0");
-    await (await delivery.tick()).done;
+    await (
+      await delivery.tick()
+    ).done;
     expect(s.slack.posted).toEqual([]);
-    expect((await s.replies()).map((r) => [r.state, r.attempts])).toEqual([["pending", 0], ["pending", 0]]);
+    expect((await s.replies()).map((r) => [r.state, r.attempts])).toEqual([
+      ["pending", 0],
+      ["pending", 0],
+    ]);
   });
 
   it("posts once when a hold ends, whatever a claim was taking as it began", async () => {
@@ -482,9 +510,13 @@ describe("reply delivery", () => {
     limit(0.2);
     await first.done;
     g.open();
-    await (await second).done;
+    await (
+      await second
+    ).done;
     await new Promise((r) => setTimeout(r, 250));
-    await (await delivery.tick()).done;
+    await (
+      await delivery.tick()
+    ).done;
     expect(s.slack.posted).toHaveLength(1);
   });
 
@@ -498,7 +530,9 @@ describe("reply delivery", () => {
     await lapse();
     await s.worker()();
     g.open();
-    await (await stalled).done;
+    await (
+      await stalled
+    ).done;
     expect(s.slack.posted).toHaveLength(1);
   });
 
@@ -569,7 +603,10 @@ describe("reply delivery", () => {
       await new Promise((r) => setTimeout(r, 2));
     }
     for (let i = 0; i < 30; i++) await run(() => true);
-    expect((await s.replies()).map((r) => [r.state, r.attempts])).toEqual([["pending", 0], ["pending", 0]]);
+    expect((await s.replies()).map((r) => [r.state, r.attempts])).toEqual([
+      ["pending", 0],
+      ["pending", 0],
+    ]);
     s.slack.api.chat.postMessage = post;
     await new Promise((r) => setTimeout(r, 5));
     await run();
@@ -627,7 +664,9 @@ describe("reply delivery", () => {
     const first = await delivery.tick();
     await vi.waitFor(() => expect(s.slack.posted.map((m) => m.channel)).toEqual(["C2"]));
     await s.add({ target: { kind: "slack", team: "T1", channel: "C3" } });
-    await (await delivery.tick()).done;
+    await (
+      await delivery.tick()
+    ).done;
     expect(s.slack.posted.map((m) => m.channel)).toEqual(["C2", "C3"]);
     release();
     await first.done;
@@ -765,7 +804,10 @@ describe("reply delivery", () => {
     expect(s.slack.posted.map((m) => m.text)).toEqual(["done"]);
   });
 
-  for (const [where, state] of [["post", "failed"], ["marker search", "unknown"]] as const) {
+  for (const [where, state] of [
+    ["post", "failed"],
+    ["marker search", "unknown"],
+  ] as const) {
     it(`logs a rate limit of the ${where}, and ends a day-old reply as ${state}`, async () => {
       const warn = vi.fn();
       const s = await setup({ log: { ...log, warn } });

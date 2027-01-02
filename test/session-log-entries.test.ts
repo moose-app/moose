@@ -110,7 +110,11 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
     await expect.poll(async () => (await runs()).map((r) => r.state)).toEqual(["done", "running", "done"]);
     full.release();
     await idle();
-    expect((await entries()).filter((e) => e.kind === "result").map((e) => [e.body.route, e.origin.split(":").at(-1)])).toEqual([["triage", "first_look"], ["kb", "answer"], ["triage", "full"]]);
+    expect((await entries()).filter((e) => e.kind === "result").map((e) => [e.body.route, e.origin.split(":").at(-1)])).toEqual([
+      ["triage", "first_look"],
+      ["kb", "answer"],
+      ["triage", "full"],
+    ]);
   });
 
   it("gives a run what its session's other threads hold, and none of a private channel's in a public one", async () => {
@@ -138,8 +142,15 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
     await pods.pop()!.stop();
     start({ state });
     await idle();
-    expect((await runs()).map((r) => [r.phase, r.state, r.epoch])).toEqual([["first_look", "done", 2], ["full", "done", 1]]);
-    expect(await said()).toEqual([["message", "[obs]_CollectorRestarted"], ["result", "first_look"], ["result", "full"]]);
+    expect((await runs()).map((r) => [r.phase, r.state, r.epoch])).toEqual([
+      ["first_look", "done", 2],
+      ["full", "done", 1],
+    ]);
+    expect(await said()).toEqual([
+      ["message", "[obs]_CollectorRestarted"],
+      ["result", "first_look"],
+      ["result", "full"],
+    ]);
   });
 
   it("counts an alert that does not come through the inbox from its post, for all its runs", async () => {
@@ -149,7 +160,10 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
     await p.alert("Ev1", ALERT_TS);
     await expect.poll(async () => await texts(), { timeout: 15_000 }).toEqual([expect.stringContaining("summary from full")]);
     const rows = await sql(url, "SELECT phase, state, asked_at, keys FROM runs ORDER BY created_at");
-    expect(rows.map((r) => [r.phase, r.state])).toEqual([["first_look", "done"], ["full", "done"]]);
+    expect(rows.map((r) => [r.phase, r.state])).toEqual([
+      ["first_look", "done"],
+      ["full", "done"],
+    ]);
     for (const r of rows) {
       expect(r.asked_at).toEqual(new Date(Number(ALERT_TS) * 1000));
       expect(r.keys).toEqual([THREAD, expect.stringMatching(/^alert:default:/)]);
@@ -204,14 +218,19 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
         }
       }
     })();
-    await Promise.all(threads.map(async (t, i) => {
-      for (let n = 0; n < 25; n++) await p.mention(`Ev${i}-${n}`, `179654990${i}.${String(n).padStart(6, "0")}`, `ask ${i}-${n}`, t);
-    }));
+    await Promise.all(
+      threads.map(async (t, i) => {
+        for (let n = 0; n < 25; n++) await p.mention(`Ev${i}-${n}`, `179654990${i}.${String(n).padStart(6, "0")}`, `ask ${i}-${n}`, t);
+      }),
+    );
     await idle();
     going = false;
     await merging;
     expect(failed).toEqual([]);
-    expect((await sql(url, "SELECT kind, count(*)::int AS n FROM session_entries GROUP BY kind ORDER BY kind"))).toEqual([{ kind: "message", n: 52 }, { kind: "result", n: 52 }]);
+    expect(await sql(url, "SELECT kind, count(*)::int AS n FROM session_entries GROUP BY kind ORDER BY kind")).toEqual([
+      { kind: "message", n: 52 },
+      { kind: "result", n: 52 },
+    ]);
     expect(await sql(url, "SELECT 1 FROM session_entries e JOIN session_keys k ON k.key = e.key WHERE k.session_id <> e.session_id")).toEqual([]);
   });
 
@@ -230,7 +249,11 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
       await p.mention("Ev2", "1796549900.000001", "triage again", ALERT_TS);
       await idle();
       await expect.poll(async () => await texts()).toEqual([expect.stringContaining("The triage was stopped"), expect.stringContaining("summary from full")]);
-      expect(await said()).toEqual([["message", "triage again"], ["result", "first_look"], ["result", "full"]]);
+      expect(await said()).toEqual([
+        ["message", "triage again"],
+        ["result", "first_look"],
+        ["result", "full"],
+      ]);
     });
 
     it("triages the alerts a stopped triage answered for: those of its burst, before the deletion and after", async () => {
@@ -246,11 +269,15 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
       await expect.poll(async () => (await texts()).length).toBe(3);
       first.release();
       await idle();
-      await expect.poll(async () => (await sql(url, "SELECT thread_ts, text FROM fake_slack ORDER BY thread_ts")).map((r) => [r.thread_ts, r.text.includes("summary from full") ? "triaged" : r.text.slice(0, 22)])).toEqual([
-        [ALERT_TS, "The triage was stopped"],
-        ["1796549785.000001", "triaged"],
-        ["1796549786.000001", "triaged"],
-      ]);
+      await expect
+        .poll(async () =>
+          (await sql(url, "SELECT thread_ts, text FROM fake_slack ORDER BY thread_ts")).map((r) => [r.thread_ts, r.text.includes("summary from full") ? "triaged" : r.text.slice(0, 22)]),
+        )
+        .toEqual([
+          [ALERT_TS, "The triage was stopped"],
+          ["1796549785.000001", "triaged"],
+          ["1796549786.000001", "triaged"],
+        ]);
       // Each triage and reply is in its own alert's flow, whichever event brought it about.
       const own = "(SELECT id FROM inbox_events WHERE payload::text LIKE '%' || t.ts || '%')";
       for (const from of ["(SELECT flow_id, target->>'threadTs' AS ts FROM reply_outbox)", "(SELECT flow_id, split_part(k, ':', 4) AS ts FROM runs, unnest(keys) k WHERE k LIKE 'slack:%')"])
@@ -322,7 +349,10 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
       await expect.poll(async () => (await texts()).length).toBe(3);
       expect(await texts()).toEqual([expect.stringContaining("stored content was deleted after you asked"), expect.stringContaining("被删除"), "answer to ask three"]);
       expect(p.inputs.map((i) => i.question)).toEqual(["ask one", "ask three"]);
-      expect(await said()).toEqual([["message", "ask three"], ["result", "answer to ask three"]]);
+      expect(await said()).toEqual([
+        ["message", "ask three"],
+        ["result", "answer to ask three"],
+      ]);
     });
 
     it("drops an agent's late answer to what was asked before, and posts one asked for since", async () => {
@@ -332,7 +362,10 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
       const arrive = (key: string, at: string) =>
         p.db.transaction((tx) =>
           p.durable.storeArrival(tx, {
-            key, team: "T1", at, visibility: { kind: "org" },
+            key,
+            team: "T1",
+            at,
+            visibility: { kind: "org" },
             arrival: { thread: { channel: "C1", threadTs: ALERT_TS, asked: { route: "gone", user: "U7", ts: "1.1" } }, from: "Storage agent", text: `says ${key}`, post: `*Answer*: ${key}` },
           }),
         );
@@ -347,7 +380,7 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
 
     it("wakes a thread only for what was asked since, and waits for no answer asked for before", async () => {
       const p = start();
-      const at = async () => ((await sql(url, "SELECT extract(epoch FROM clock_timestamp())::numeric(20, 6)::text AS ts"))[0]!.ts as string);
+      const at = async () => (await sql(url, "SELECT extract(epoch FROM clock_timestamp())::numeric(20, 6)::text AS ts"))[0]!.ts as string;
       const asked = (ts: string) => ({ channel: "C1", threadTs: ALERT_TS, asked: { route: "kb", user: "U7", ts } });
       const goneOn: string[] = [];
       const inbox = new PgInbox();
@@ -361,7 +394,8 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
       await idle();
 
       const before = await at();
-      const wait = (taskId: string, threadTs: string) => p.db.transaction((tx) => tasks.add(tx, { agent: "storage", taskId, thread: { channel: "C1", threadTs }, lang: "en", deadlineAt: new Date(Date.now() + 60_000) }));
+      const wait = (taskId: string, threadTs: string) =>
+        p.db.transaction((tx) => tasks.add(tx, { agent: "storage", taskId, thread: { channel: "C1", threadTs }, lang: "en", deadlineAt: new Date(Date.now() + 60_000) }));
       await wait("here", ALERT_TS);
       await wait("elsewhere", "1.1");
       await erase(p);
@@ -370,13 +404,17 @@ describe.skipIf(!admin)("the session log of Slack messages and alerts", { timeou
 
       const since = await at();
       await p.db.transaction(async (tx) => {
-        for (const [when, ts] of [["old", before], ["new", since]] as const) for (const kind of ["post", "run"]) await waker.wake(tx, { key: `${kind} ${when}`, thread: asked(ts), data: null });
+        for (const [when, ts] of [
+          ["old", before],
+          ["new", since],
+        ] as const)
+          for (const kind of ["post", "run"]) await waker.wake(tx, { key: `${kind} ${when}`, thread: asked(ts), data: null });
       });
       worker.start();
       await idle();
       await worker.drain(1000);
       expect(goneOn).toEqual(["run new"]);
-      expect((await sql(url, "SELECT body->>'text' AS text FROM reply_outbox WHERE body->>'text' LIKE 'post%'"))).toEqual([{ text: "post new" }]);
+      expect(await sql(url, "SELECT body->>'text' AS text FROM reply_outbox WHERE body->>'text' LIKE 'post%'")).toEqual([{ text: "post new" }]);
     });
   });
 });

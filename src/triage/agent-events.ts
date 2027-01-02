@@ -41,7 +41,10 @@ const alertOf = (e: AlertEvent): { [key: string]: Json } => ({
 });
 
 /** Names a firing. Hashed: a group key may be longer than an index takes. Two platforms may have an org of the same name. */
-const firingId = (e: AlertEvent) => createHash("sha256").update(JSON.stringify([e.baseUrl, firingKey(e)])).digest("hex");
+const firingId = (e: AlertEvent) =>
+  createHash("sha256")
+    .update(JSON.stringify([e.baseUrl, firingKey(e)]))
+    .digest("hex");
 
 /**
  * As for triage, a firing's first post alone is `posted`: not an edit of it or a repeat. `resolved` comes once per firing

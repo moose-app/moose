@@ -85,18 +85,34 @@ export function inboxContract(make: Make<Inbox>) {
     it("claims the oldest events of one kind, and counts no attempt on those behind", async () => {
       const { run } = await open(make);
       const session = randomUUID();
-      for (const [key, kind] of [["1", "message"], ["2", "message"], ["3", "timer"], ["4", "message"]] as const)
+      for (const [key, kind] of [
+        ["1", "message"],
+        ["2", "message"],
+        ["3", "timer"],
+        ["4", "message"],
+      ] as const)
         await run((s, tx) => s.add(tx, { ...event(session, key), kind }));
       const taken: [string[], number[]][] = [];
       for (let i = 0; i < 3; i++) {
         const c = (await run((s, tx) => claim(s, tx)))!;
         taken.push([c.events.map((e) => e.dedupeKey), c.events.map((e) => e.attempts)]);
         await run(async (s, tx) => {
-          await s.complete(tx, c.lease, c.events.map((e) => e.id));
+          await s.complete(
+            tx,
+            c.lease,
+            c.events.map((e) => e.id),
+          );
           await s.release(tx, c.lease);
         });
       }
-      expect(taken).toEqual([[["1", "2"], [1, 1]], [["3"], [1]], [["4"], [1]]]);
+      expect(taken).toEqual([
+        [
+          ["1", "2"],
+          [1, 1],
+        ],
+        [["3"], [1]],
+        [["4"], [1]],
+      ]);
     });
 
     it("leaves a session whose oldest event is of an unwanted kind", async () => {
@@ -112,12 +128,28 @@ export function inboxContract(make: Make<Inbox>) {
     it("passes over events of a kind that is not known, wherever they are, and keeps them", async () => {
       const { run } = await open(make);
       const session = randomUUID();
-      for (const [dedupeKey, kind] of [["1", "gone"], ["2", "message"], ["3", "gone"], ["4", "message"], ["5", "job"], ["6", "message"]] as const) {
+      for (const [dedupeKey, kind] of [
+        ["1", "gone"],
+        ["2", "message"],
+        ["3", "gone"],
+        ["4", "message"],
+        ["5", "job"],
+        ["6", "message"],
+      ] as const) {
         await run((s, tx) => s.add(tx, { ...event(session), dedupeKey: `${session}:${dedupeKey}`, kind }));
       }
       const claimed = async (kinds: string[], known?: string[]) => {
         const c = await run((s, tx) => s.claim(tx, { holder: "w", ttlMs: TTL, kinds, ...(known && { known }) }));
-        if (c) await run((s, tx) => s.complete(tx, c.lease, c.events.map((e) => e.id)).then(() => s.release(tx, c.lease)));
+        if (c)
+          await run((s, tx) =>
+            s
+              .complete(
+                tx,
+                c.lease,
+                c.events.map((e) => e.id),
+              )
+              .then(() => s.release(tx, c.lease)),
+          );
         return c?.events.map((e) => e.dedupeKey.split(":").at(-1));
       };
       expect(await claimed(["message"], ["message", "job"])).toEqual(["2", "4"]);
@@ -166,7 +198,8 @@ export function inboxContract(make: Make<Inbox>) {
         (s: Inbox, tx: Tx) => s.renew(tx, first.lease, TTL),
         (s: Inbox, tx: Tx) => s.complete(tx, first.lease, ids),
         (s: Inbox, tx: Tx) => s.fail(tx, first.lease, ids, { error: "x" }),
-      ]) await expect(run(write)).rejects.toBeInstanceOf(LeaseLost);
+      ])
+        await expect(run(write)).rejects.toBeInstanceOf(LeaseLost);
       // A lost lease's release takes nothing from the new holder.
       await run((s, tx) => s.release(tx, first.lease));
       await run((s, tx) => s.complete(tx, second.lease, ids));
@@ -198,10 +231,7 @@ export function inboxContract(make: Make<Inbox>) {
       });
       await afterCheck;
       const taken: unknown[] = [];
-      const others = [
-        run((s, tx) => s.acquire(tx, session, "b", TTL)),
-        run((s, tx) => claim(s, tx)),
-      ].map((p) => p.then((r) => void (r && taken.push(r))));
+      const others = [run((s, tx) => s.acquire(tx, session, "b", TTL)), run((s, tx) => claim(s, tx))].map((p) => p.then((r) => void (r && taken.push(r))));
       await lapse();
       expect(taken).toEqual([]);
       end();
@@ -234,7 +264,10 @@ export function inboxContract(make: Make<Inbox>) {
       expect(await run((s, tx) => claim(s, tx))).toBeUndefined();
       await lapse();
       const second = (await run((s, tx) => claim(s, tx)))!;
-      expect(second.events.map((e) => [e.dedupeKey, e.attempts, e.lastError])).toEqual([["1", 2, "boom"], ["2", 1, undefined]]);
+      expect(second.events.map((e) => [e.dedupeKey, e.attempts, e.lastError])).toEqual([
+        ["1", 2, "boom"],
+        ["2", 1, undefined],
+      ]);
       await run(async (s, tx) => {
         await s.fail(tx, second.lease, [second.events[0]!.id], { error: "boom" });
         await s.complete(tx, second.lease, [second.events[1]!.id]);
@@ -294,7 +327,12 @@ export function sessionsContract(make: Make<Sessions>) {
       const mr = sessionKey.gitlabMr("git.example.com", "g/p", 7);
       await run((s, tx) => s.bind(tx, a, mr));
       await run((s, tx) => s.bind(tx, a, mr));
-      await refusesAndStaysUsable(db, (tx) => s.bind(tx, b, mr), KeyTaken, (tx) => s.bind(tx, b, "slack:T:C:1"));
+      await refusesAndStaysUsable(
+        db,
+        (tx) => s.bind(tx, b, mr),
+        KeyTaken,
+        (tx) => s.bind(tx, b, "slack:T:C:1"),
+      );
       expect((await run((s, tx) => s.keys(tx, a))).sort()).toEqual(["alert:o:1", mr]);
       await run((s, tx) => s.unbind(tx, b, mr));
       expect(await run((s, tx) => s.find(tx, mr))).toBe(a);
@@ -372,7 +410,10 @@ export function replyOutboxContract(make: Make<ReplyOutbox>) {
       expect(claimed.reply.idempotencyKey).toBe(first!.idempotencyKey);
       await run((s, tx) => s.release(tx, claimed.lease, { retryAt: new Date(Date.now() + 60_000), held: true }));
       const rest = await run((s, tx) => s.claim(tx, { holder: "b", ttlMs: TTL, limit: 10 }));
-      expect(rest.map((c) => [c.reply.idempotencyKey, !!c.reply.heldAt])).toEqual([[behind!.idempotencyKey, true], [other!.idempotencyKey, false]]);
+      expect(rest.map((c) => [c.reply.idempotencyKey, !!c.reply.heldAt])).toEqual([
+        [behind!.idempotencyKey, true],
+        [other!.idempotencyKey, false],
+      ]);
     });
 
     it("does not count a released claim, and keeps what it knew", async () => {
@@ -423,7 +464,11 @@ export function replyOutboxContract(make: Make<ReplyOutbox>) {
       const session = randomUUID();
       const to = (channel: string, key: string) => ({ ...reply(session, `${session}-${key}`), target: { kind: "slack", channel, threadTs: key } });
       for (const r of [to("A", "1"), to("B", "2"), to("A", "3"), to("B", "4"), to("A", "5"), to("C", "6")]) await run((s, tx) => s.add(tx, r));
-      const room = [{ kind: "slack", channel: "A", max: 2 }, { kind: "slack", channel: "B", max: 0 }, { kind: "gitlab", channel: "C", max: 0 }];
+      const room = [
+        { kind: "slack", channel: "A", max: 2 },
+        { kind: "slack", channel: "B", max: 0 },
+        { kind: "gitlab", channel: "C", max: 0 },
+      ];
       const claim = () => run((s, tx) => s.claim(tx, { holder: "w", ttlMs: TTL, limit: 3, perChannel: 10, room }));
       const keys = async () => (await claim()).map((c) => c.reply.idempotencyKey.slice(session.length + 1));
       // "B" takes none of the limit.
@@ -470,7 +515,11 @@ export function replyOutboxContract(make: Make<ReplyOutbox>) {
       expect(rest).toEqual([]);
       expect(again).toMatchObject({ maybeSent: false, reply: { id: b!.reply.id, attempts: 2 } });
       await run((s, tx) => s.fail(tx, again!.lease, { error: "no such channel" }));
-      expect((await run((s, tx) => s.list(tx, session))).map((r) => [r.state, r.receipt?.ts])).toEqual([["sent", "1.2"], ["failed", undefined], ["unknown", undefined]]);
+      expect((await run((s, tx) => s.list(tx, session))).map((r) => [r.state, r.receipt?.ts])).toEqual([
+        ["sent", "1.2"],
+        ["failed", undefined],
+        ["unknown", undefined],
+      ]);
     });
 
     it("marks a reply whose worker vanished as maybe sent until resolved", async () => {
@@ -551,26 +600,31 @@ export function timersContract(make: Make<Timers>) {
     it("leaves a timer pending when the transaction that fired it throws", async () => {
       const { run } = await open(make);
       await run((s, tx) => s.schedule(tx, timer(randomUUID(), ago(1000))));
-      await expect(run(async (s, tx) => {
-        await s.fire(tx, 10);
-        throw new Error("no");
-      })).rejects.toThrow("no");
+      await expect(
+        run(async (s, tx) => {
+          await s.fire(tx, 10);
+          throw new Error("no");
+        }),
+      ).rejects.toThrow("no");
       expect(await run((s, tx) => s.fire(tx, 10))).toHaveLength(1);
     });
 
     it("cancels, and limits pending timers per session", async () => {
       const { db, store: s, run } = await open(make);
       const session = randomUUID();
-      const results = await Promise.allSettled(
-        Array.from({ length: MAX_PENDING_TIMERS + 2 }, () => run((s, tx) => s.schedule(tx, timer(session, later())))),
-      );
+      const results = await Promise.allSettled(Array.from({ length: MAX_PENDING_TIMERS + 2 }, () => run((s, tx) => s.schedule(tx, timer(session, later())))));
       expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(MAX_PENDING_TIMERS);
       const first = (await run((s, tx) => s.pending(tx, session)))[0]!;
-      await refusesAndStaysUsable(db, (tx) => s.schedule(tx, timer(session, later())), TimerLimit, async (tx) => {
-        expect(await s.cancel(tx, first.id)).toBe(true);
-        expect(await s.cancel(tx, first.id)).toBe(false);
-        await s.schedule(tx, timer(session, later()));
-      });
+      await refusesAndStaysUsable(
+        db,
+        (tx) => s.schedule(tx, timer(session, later())),
+        TimerLimit,
+        async (tx) => {
+          expect(await s.cancel(tx, first.id)).toBe(true);
+          expect(await s.cancel(tx, first.id)).toBe(false);
+          await s.schedule(tx, timer(session, later()));
+        },
+      );
     });
   });
 }
@@ -589,10 +643,15 @@ export function workspaceJobsContract(make: Make<WorkspaceJobs>) {
       const { id } = await run((s, tx) => s.enqueue(tx, first));
       expect(await run((s, tx) => s.enqueue(tx, first))).toEqual({ id, duplicate: true });
       await run((s, tx) => s.enqueue(tx, job(session, "review")));
-      const next = await refusesAndStaysUsable(db, (tx) => s.enqueue(tx, job(session)), JobActive, async (tx) => {
-        expect((await s.cancel(tx, id)).state).toBe("cancelled");
-        return s.enqueue(tx, job(session));
-      });
+      const next = await refusesAndStaysUsable(
+        db,
+        (tx) => s.enqueue(tx, job(session)),
+        JobActive,
+        async (tx) => {
+          expect((await s.cancel(tx, id)).state).toBe("cancelled");
+          return s.enqueue(tx, job(session));
+        },
+      );
       expect((await run((s, tx) => s.list(tx, session))).map((j) => j.state)).toEqual(["cancelled", "queued", "queued"]);
       expect((await run((s, tx) => claim(s, tx)))!.job.id).toBe(next.id);
     });
@@ -636,7 +695,12 @@ export function workspaceJobsContract(make: Make<WorkspaceJobs>) {
 
       const more = [await review({}), await review({ provider: "github" })];
       const claims = await Promise.all([of(["github"]), of(["github"]), of(["gitlab"]), of(["gitlab"])]);
-      expect(claims.map((c) => c?.job.id).filter(Boolean).sort()).toEqual(more.map((j) => j.id).sort());
+      expect(
+        claims
+          .map((c) => c?.job.id)
+          .filter(Boolean)
+          .sort(),
+      ).toEqual(more.map((j) => j.id).sort());
       expect(claims.slice(0, 2).map((c) => c?.job.id)).toContain(more[1]!.id);
 
       // Both hosts, or none named: any job, oldest first.
@@ -706,7 +770,11 @@ export function compositionContract(make: () => Promise<{ db: Transactor; jobs: 
         await inbox.add(tx, { source: "job", dedupeKey: done.id, sessionId: done.sessionId, kind: "job_done", payload: { jobId: done.id } });
         then();
       });
-    await expect(finish(() => { throw new Error("crash"); })).rejects.toThrow("crash");
+    await expect(
+      finish(() => {
+        throw new Error("crash");
+      }),
+    ).rejects.toThrow("crash");
     expect((await db.transaction((tx) => jobs.get(tx, claimed.job.id)))!.state).toBe("running");
     expect(await db.transaction((tx) => inbox.claim(tx, { holder: "w", ttlMs: TTL }))).toBeUndefined();
     await finish(() => {});

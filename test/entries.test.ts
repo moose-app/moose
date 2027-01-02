@@ -28,7 +28,9 @@ describe("Dedupe", () => {
   });
   it("evicts oldest beyond max", () => {
     const d = new Dedupe(1e9, 2);
-    d.isDuplicate("a"); d.isDuplicate("b"); d.isDuplicate("c");
+    d.isDuplicate("a");
+    d.isDuplicate("b");
+    d.isDuplicate("c");
     expect(d.isDuplicate("a")).toBe(false);
   });
 });
@@ -101,10 +103,7 @@ describe("Dedupe.forget", () => {
 });
 
 describe("createSlack notifier", () => {
-  const cfg = loadConfig(
-    { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" },
-    () => "slack:\n  port: 0\n",
-  );
+  const cfg = loadConfig({ SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => "slack:\n  port: 0\n");
   const platformError = (error: string) => Object.assign(new Error(error), { code: "slack_webapi_platform_error", data: { ok: false, error } });
   const build = (postMessage: (...args: unknown[]) => Promise<unknown>, postEphemeral = postMessage) => {
     const lines: string[] = [];
@@ -169,9 +168,7 @@ describe("createSlack notifier", () => {
     Object.assign(g.app.client.files, { uploadV2: async (a: unknown) => void calls.push(a) });
     const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
     await notifier!.upload!({ kind: "slack", channel: "C1", threadTs: "100" }, { bytes, name: "a.png", title: "Networking agent: a.png" });
-    expect(calls).toEqual([
-      { channel_id: "C1", thread_ts: "100", file: Buffer.from(bytes), filename: "a.png", title: "Networking agent: a.png" },
-    ]);
+    expect(calls).toEqual([{ channel_id: "C1", thread_ts: "100", file: Buffer.from(bytes), filename: "a.png", title: "Networking agent: a.png" }]);
     await expect(notifier!.upload!({ kind: "slack", channel: "C1" }, { bytes, name: "a.png", title: "t" })).rejects.toThrow(/thread/);
   });
 
@@ -189,12 +186,8 @@ describe("createSlack notifier", () => {
 
 describe("createSlack", () => {
   const cfg = (mode: "events-http" | "socket") =>
-    loadConfig(
-      { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", SLACK_APP_TOKEN: "xapp-1", MOOSE_CONFIG: "f" },
-      () => `slack:\n  mode: ${mode}\n  port: 0\n`,
-    );
-  const build = (mode: "events-http" | "socket") =>
-    createSlack(cfg(mode), pino({ level: "silent" }), () => ({}) as never);
+    loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", SLACK_APP_TOKEN: "xapp-1", MOOSE_CONFIG: "f" }, () => `slack:\n  mode: ${mode}\n  port: 0\n`);
+  const build = (mode: "events-http" | "socket") => createSlack(cfg(mode), pino({ level: "silent" }), () => ({}) as never);
 
   it("turns the socket client's own reconnect off: superviseSocket owns it", () => {
     const { app } = build("socket");
@@ -218,10 +211,7 @@ describe("createSlack", () => {
 });
 
 describe("createSlack app_mention in a triage channel's thread", () => {
-  const cfg = loadConfig(
-    { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" },
-    () => "slack:\n  port: 0\ntriage:\n  channels: [C1]\n",
-  );
+  const cfg = loadConfig({ SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => "slack:\n  port: 0\ntriage:\n  channels: [C1]\n");
 
   it("sends every mention to the router, with the bot's user id; triage is reached through its routes", async () => {
     const routed: { text: string; botUserId?: string; thread?: { ts: string } }[] = [];
@@ -231,9 +221,18 @@ describe("createSlack app_mention in a triage channel's thread", () => {
       onMessage: async () => {},
       onCommand: async () => void triaged.push("command"),
       onFollowUp: async () => (triaged.push("follow-up"), true),
-      onRate: async () => undefined, onSplit: async () => undefined, noteView: () => undefined, onNote: async () => {},
+      onRate: async () => undefined,
+      onSplit: async () => undefined,
+      noteView: () => undefined,
+      onNote: async () => {},
     };
-    const g = createSlack(cfg, pino({ level: "silent" }), () => ({ handle: async (t: (typeof routed)[number]) => void routed.push(t) }) as never, new Dedupe(), () => hooks);
+    const g = createSlack(
+      cfg,
+      pino({ level: "silent" }),
+      () => ({ handle: async (t: (typeof routed)[number]) => void routed.push(t) }) as never,
+      new Dedupe(),
+      () => hooks,
+    );
     (g.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: "UBOT1", botId: "B1", botToken: "xoxb-1", teamId: "T1" });
     let n = 0;
     for (const text of ["triage again", "why is it real?", "record this"]) {
@@ -248,20 +247,27 @@ describe("createSlack app_mention in a triage channel's thread", () => {
 });
 
 describe("createSlack's triage split button", () => {
-  const cfg = loadConfig(
-    { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" },
-    () => "slack:\n  port: 0\n  allowedUsers: [U7]\n",
-  );
+  const cfg = loadConfig({ SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => "slack:\n  port: 0\n  allowedUsers: [U7]\n");
   const click = async (user: string, onSplit: (value: string) => Promise<string>) => {
     const said: string[] = [];
     // What `respond` posts to the response_url; Bolt takes fetch when the app is built.
     const real = globalThis.fetch;
     globalThis.fetch = async (_url, init) => (said.push((JSON.parse(String(init?.body)) as { text: string }).text), new Response("ok"));
     try {
-      const g = createSlack(cfg, pino({ level: "silent" }), () => ({}) as never, new Dedupe(), () => ({ onSplit }) as never);
+      const g = createSlack(
+        cfg,
+        pino({ level: "silent" }),
+        () => ({}) as never,
+        new Dedupe(),
+        () => ({ onSplit }) as never,
+      );
       (g.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: "UBOT1", botId: "B1", botToken: "xoxb-1", teamId: "T1" });
       const body = {
-        type: "block_actions", user: { id: user }, team: { id: "T1" }, channel: { id: "C1" }, response_url: "https://hooks.example.com/r",
+        type: "block_actions",
+        user: { id: user },
+        team: { id: "T1" },
+        channel: { id: "C1" },
+        response_url: "https://hooks.example.com/r",
         actions: [{ type: "button", action_id: "triage.split", block_id: "b", value: "m1", action_ts: "1.0" }],
       };
       await g.app.processEvent({ body, ack: async () => {} } as never);
@@ -281,21 +287,36 @@ describe("createSlack's triage split button", () => {
 });
 
 describe("createSlack's buttons", () => {
-  const cfg = loadConfig(
-    { SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" },
-    () => "slack:\n  port: 0\n  allowedUsers: [U7]\n  allowedChannels: [C2]\n",
-  );
+  const cfg = loadConfig({ SLACK_BOT_TOKEN: "xoxb-1", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => "slack:\n  port: 0\n  allowedUsers: [U7]\n  allowedChannels: [C2]\n");
 
   it("work where the request does: in the channels listed, and in DMs, for the users listed", async () => {
     const clicked: string[] = [];
     const real = globalThis.fetch;
     globalThis.fetch = async () => Response.json({ ok: true, user_id: "UBOT1", bot_id: "B1" });
     try {
-      const g = createSlack(cfg, pino({ level: "silent" }), () => ({ handleAction: async (...a: unknown[]) => void clicked.push(`${a[3]} ${(a[2] as { id: string }).id}`) }) as never, new Dedupe());
+      const g = createSlack(
+        cfg,
+        pino({ level: "silent" }),
+        () => ({ handleAction: async (...a: unknown[]) => void clicked.push(`${a[3] as string} ${(a[2] as { id: string }).id}`) }) as never,
+        new Dedupe(),
+      );
       (g.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: "UBOT1", botId: "B1", botToken: "xoxb-1", teamId: "T1" });
-      for (const [channel, user] of [["C2", "U7"], ["D1", "U7"], ["C1", "U7"], ["C2", "U8"], ["D2", "U8"]]) {
-        const body = { type: "block_actions", user: { id: user }, team: { id: "T1" }, channel: { id: channel }, response_url: "https://hooks.example.com/r", actions: [{ type: "button", action_id: "kb:cancel", block_id: "b", value: "r|en", action_ts: "1.0" }] };
-        await g.app.processEvent({ body, ack: async () => {} } as never);
+      for (const [channel, user] of [
+        ["C2", "U7"],
+        ["D1", "U7"],
+        ["C1", "U7"],
+        ["C2", "U8"],
+        ["D2", "U8"],
+      ]) {
+        const body = {
+          type: "block_actions",
+          user: { id: user },
+          team: { id: "T1" },
+          channel: { id: channel },
+          response_url: "https://hooks.example.com/r",
+          actions: [{ type: "button", action_id: "kb:cancel", block_id: "b", value: "r|en", action_ts: "1.0" }],
+        };
+        await g.app.processEvent({ body, ack: async () => {} });
       }
       await g.drain(1000);
     } finally {
@@ -319,15 +340,32 @@ describe("createSlack's reason labels", () => {
     globalThis.fetch = async (_url, init) => (said.push((JSON.parse(String(init?.body)) as { text: string }).text), new Response("ok"));
     const acked: unknown[] = [];
     try {
-      const g = createSlack(cfg, pino({ level: "silent" }), () => ({}) as never, new Dedupe(), () => hooks as never);
+      const g = createSlack(
+        cfg,
+        pino({ level: "silent" }),
+        () => ({}) as never,
+        new Dedupe(),
+        () => hooks as never,
+      );
       (g.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: "UBOT1", botId: "B1", botToken: "xoxb-1", teamId: "T1" });
       const base = { user: { id: "U8" }, team: { id: "T1" } };
       await g.app.processEvent({
-        body: { ...base, type: "block_actions", channel: { id: "C1" }, trigger_id: "tr1", response_url: "https://hooks.example.com/r", actions: [{ type: "button", action_id: "triage.rate.down", block_id: "b", value: "k|down", action_ts: "1.0" }] },
+        body: {
+          ...base,
+          type: "block_actions",
+          channel: { id: "C1" },
+          trigger_id: "tr1",
+          response_url: "https://hooks.example.com/r",
+          actions: [{ type: "button", action_id: "triage.rate.down", block_id: "b", value: "k|down", action_ts: "1.0" }],
+        },
         ack: async () => {},
       } as never);
       await g.app.processEvent({
-        body: { ...base, type: "view_submission", view: { id: "V1", type: "modal", callback_id: "triage.note", private_metadata: "meta", state: { values: { note: { text: { type: "plain_text_input", value: "made up" } } } } } },
+        body: {
+          ...base,
+          type: "view_submission",
+          view: { id: "V1", type: "modal", callback_id: "triage.note", private_metadata: "meta", state: { values: { note: { text: { type: "plain_text_input", value: "made up" } } } } },
+        },
         ack: async (r: unknown) => void acked.push(r),
       } as never);
       await g.drain(1000);
@@ -352,18 +390,35 @@ describe("createSlack's reason labels", () => {
     // The response_url post, and the client's own calls while the app is built.
     globalThis.fetch = async () => new Response('{"ok":true}', { headers: { "content-type": "application/json" } });
     try {
-      const g = createSlack(cfg, pino({ level: "silent" }), () => ({}) as never, new Dedupe(), () => hooks as never);
+      const g = createSlack(
+        cfg,
+        pino({ level: "silent" }),
+        () => ({}) as never,
+        new Dedupe(),
+        () => hooks as never,
+      );
       (g.app as unknown as { authorize: () => Promise<unknown> }).authorize = async () => ({ botUserId: "UBOT1", botId: "B1", botToken: "xoxb-1", teamId: "T1" });
       // Open only once the label is in: a click that waited for the modal would never end.
       const open = vi.fn(() => new Promise<object>((r) => (opened = () => r({ ok: true }))));
       (g.app.client.views as unknown as { open: unknown }).open = open;
       const base = { user: { id: "U7" }, team: { id: "T1" } };
       await g.app.processEvent({
-        body: { ...base, type: "block_actions", channel: { id: "C1" }, trigger_id: "tr1", response_url: "https://hooks.example.com/r", actions: [{ type: "button", action_id: "triage.rate.wrong", block_id: "b", value: "k|wrong:real", action_ts: "1.0" }] },
+        body: {
+          ...base,
+          type: "block_actions",
+          channel: { id: "C1" },
+          trigger_id: "tr1",
+          response_url: "https://hooks.example.com/r",
+          actions: [{ type: "button", action_id: "triage.rate.wrong", block_id: "b", value: "k|wrong:real", action_ts: "1.0" }],
+        },
         ack: async () => {},
       } as never);
       await g.app.processEvent({
-        body: { ...base, type: "view_submission", view: { id: "V1", type: "modal", callback_id: "triage.note", private_metadata: "meta", state: { values: { note: { text: { type: "plain_text_input", value: "made up" } } } } } },
+        body: {
+          ...base,
+          type: "view_submission",
+          view: { id: "V1", type: "modal", callback_id: "triage.note", private_metadata: "meta", state: { values: { note: { text: { type: "plain_text_input", value: "made up" } } } } },
+        },
         ack: async () => {},
       } as never);
       await g.drain(1000);
@@ -371,6 +426,9 @@ describe("createSlack's reason labels", () => {
     } finally {
       globalThis.fetch = real;
     }
-    expect(got).toEqual([["rate", "k|wrong:real", "U7"], ["note", "meta", "U7", "made up"]]);
+    expect(got).toEqual([
+      ["rate", "k|wrong:real", "U7"],
+      ["note", "meta", "U7", "made up"],
+    ]);
   });
 });

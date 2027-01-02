@@ -19,7 +19,10 @@ const str = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
 export class Refused extends Error {
   /** `detail` is for the log only. */
-  constructor(message: string, readonly detail?: string) {
+  constructor(
+    message: string,
+    readonly detail?: string,
+  ) {
     super(message);
   }
 }
@@ -50,8 +53,7 @@ export function createAuth(cfg: Config) {
     const value = JSON.parse(Buffer.from(body, "base64url").toString()) as Record<string, unknown>;
     return Number(value.exp) * 1000 > Date.now() ? value : undefined;
   }
-  const cookie = (kind: string, value: string, seconds: number) =>
-    `${name(kind)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${https ? "; Secure" : ""}`;
+  const cookie = (kind: string, value: string, seconds: number) => `${name(kind)}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${https ? "; Secure" : ""}`;
 
   interface Provider {
     authorization: URL;
@@ -110,12 +112,22 @@ export function createAuth(cfg: Config) {
       const path = asked?.origin === cfg.publicUrl.origin && !asked.pathname.startsWith("//") ? asked.pathname + asked.search : "/";
       const url = new URL(authorization);
       for (const [k, v] of Object.entries({
-        response_type: "code", client_id: cfg.clientId, redirect_uri: redirectUri, scope: cfg.scopes, state, nonce,
-        code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256",
-      })) url.searchParams.set(k, v);
+        response_type: "code",
+        client_id: cfg.clientId,
+        redirect_uri: redirectUri,
+        scope: cfg.scopes,
+        state,
+        nonce,
+        code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+        code_challenge_method: "S256",
+      }))
+        url.searchParams.set(k, v);
       // Only the latest few are kept: the browser's header must stay small.
       const prefix = name("login_");
-      const old = cookies(req).filter((c) => c.startsWith(prefix)).map((c) => c.slice(prefix.length - "login_".length, c.indexOf("="))).slice(0, -(MAX_LOGINS - 1));
+      const old = cookies(req)
+        .filter((c) => c.startsWith(prefix))
+        .map((c) => c.slice(prefix.length - "login_".length, c.indexOf("=")))
+        .slice(0, -(MAX_LOGINS - 1));
       const set = cookie(loginName(state), seal("login", { state, nonce, verifier, next: path }, LOGIN_SECONDS), LOGIN_SECONDS);
       res.writeHead(302, { location: url.href, "set-cookie": [set, ...old.map((kind) => cookie(kind.replace(/^.*?(?=login_)/, ""), "", 0))] }).end();
     },
@@ -148,10 +160,12 @@ export function createAuth(cfg: Config) {
       const { payload } = await jwtVerify(id_token, keys, { issuer: cfg.issuer, audience: cfg.clientId, requiredClaims: ["exp"] });
       if (payload.nonce !== pending.nonce) throw new Refused("the sign-in answer is for another request");
       const who = user(payload);
-      res.writeHead(302, {
-        location: String(pending.next),
-        "set-cookie": [cookie("session", seal("session", who, cfg.sessionSeconds), cfg.sessionSeconds), cookie(loginName(state), "", 0)],
-      }).end();
+      res
+        .writeHead(302, {
+          location: String(pending.next),
+          "set-cookie": [cookie("session", seal("session", who, cfg.sessionSeconds), cfg.sessionSeconds), cookie(loginName(state), "", 0)],
+        })
+        .end();
       return who;
     },
 

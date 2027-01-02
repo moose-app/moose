@@ -16,7 +16,9 @@ import { scripted, transcriptText, type Reply } from "./fake-stream.js";
 // database: test/session-log-resume.test.ts has the log and the Pods.
 
 const cfg = (agent = "{ model: a, effort: high, finalEffort: max }") =>
-  loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" }, () => `
+  loadConfig(
+    { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_CONFIG: "f" },
+    () => `
 llm:
   baseUrl: http://gw.test/v1
   models:
@@ -28,7 +30,8 @@ llm:
     gate: [{ model: a }]
     summary: [{ model: a }]
   failover: { breaker: { failures: 1, windowSec: 60, cooldownSec: 120 } }
-`);
+`,
+  );
 
 /** The log, kept as JSON as the database does. */
 class Kept implements RunJournal {
@@ -68,7 +71,13 @@ class Kept implements RunJournal {
 
 const SCHEMA = { type: "object", additionalProperties: false, required: ["verdict"], properties: { verdict: { type: "string", minLength: 3 } } };
 const usage = (m: AssistantMessage): AssistantMessage => ({ ...m, usage: { ...m.usage, input: 100, output: 10, totalTokens: 110 } });
-const calls = (...c: [string, Record<string, string>, string][]) => usage(fauxAssistantMessage(c.map(([name, args, id]) => fauxToolCall(name, args, { id })), { stopReason: "toolUse" }));
+const calls = (...c: [string, Record<string, string>, string][]) =>
+  usage(
+    fauxAssistantMessage(
+      c.map(([name, args, id]) => fauxToolCall(name, args, { id })),
+      { stopReason: "toolUse" },
+    ),
+  );
 const says = (text: string) => usage(fauxAssistantMessage(fauxText(text)));
 
 interface Setup {
@@ -89,7 +98,10 @@ interface Setup {
 
 const read = (ran: string[], name: string, ms: number, description = "reads"): AgentTool<any> =>
   repeatable({
-    name, label: name, description, parameters: obj({ q: str() }) as never,
+    name,
+    label: name,
+    description,
+    parameters: obj({ q: str() }) as never,
     execute: async (_id, a: { q: string }) => {
       ran.push(a.q);
       await new Promise((r) => setTimeout(r, ms));
@@ -116,7 +128,14 @@ async function run(s: Setup): Promise<{ out: RunOutcome; journal: Kept; ran: str
     ...s.opts,
   });
   const out = await runner.run(
-    { source: "slack", sessionId: "s", question: "why?", annotateTool: ({ id }) => `note ${id}`, keep: { save: (id) => (ran.length ? `kept ${id}` : undefined), restore: (x) => void saved.push(...(x as string[])) }, ...s.input },
+    {
+      source: "slack",
+      sessionId: "s",
+      question: "why?",
+      annotateTool: ({ id }) => `note ${id}`,
+      keep: { save: (id) => (ran.length ? `kept ${id}` : undefined), restore: (x) => void saved.push(...(x as string[])) },
+      ...s.input,
+    },
     {
       runId: "r",
       signal: s.signal ?? new AbortController().signal,
@@ -141,17 +160,24 @@ describe("a run that goes on", () => {
       { replies: [calls(["slow", { q: "a" }, "c1"], ["fast", { q: "b" }, "c2"]), calls(["fast", { q: "c" }, "c3"]), says("a draft"), says("the answer")], answers: 4, called: 3 },
     ],
     ["without a tool call", { replies: [says("the answer")], answers: 1, called: 0 }],
-    [
-      "out of steps",
-      { replies: [calls(["fast", { q: "a" }, "c1"]), calls(["fast", { q: "b" }, "c2"]), says("what I have")], maxSteps: 2, answers: 3, called: 2 },
-    ],
+    ["out of steps", { replies: [calls(["fast", { q: "a" }, "c1"]), calls(["fast", { q: "b" }, "c2"]), says("what I have")], maxSteps: 2, answers: 3, called: 2 }],
     [
       "with an output refused once",
-      { replies: [calls(["fast", { q: "a" }, "c1"]), calls(["submit_output", { verdict: "x" }, "c2"]), calls(["submit_output", { verdict: "real" }, "c3"])], input: { outputSchema: SCHEMA }, answers: 3, called: 3 },
+      {
+        replies: [calls(["fast", { q: "a" }, "c1"]), calls(["submit_output", { verdict: "x" }, "c2"]), calls(["submit_output", { verdict: "real" }, "c3"])],
+        input: { outputSchema: SCHEMA },
+        answers: 3,
+        called: 3,
+      },
     ],
     [
       "that has to be asked for its output",
-      { replies: [calls(["fast", { q: "a" }, "c1"]), says("looks real"), calls(["submit_output", { verdict: "x" }, "c2"]), calls(["submit_output", { verdict: "real" }, "c3"])], input: { outputSchema: SCHEMA }, answers: 4, called: 3 },
+      {
+        replies: [calls(["fast", { q: "a" }, "c1"]), says("looks real"), calls(["submit_output", { verdict: "x" }, "c2"]), calls(["submit_output", { verdict: "real" }, "c3"])],
+        input: { outputSchema: SCHEMA },
+        answers: 4,
+        called: 3,
+      },
     ],
   ];
   it.each(cases)("%s: from any point, repeats no answer and no finished call, and ends as without the loss", async (_name, { answers, called, ...s }) => {
@@ -187,7 +213,11 @@ describe("a run that goes on", () => {
   });
 
   it("still holds what a confidential tool gave it when that tool is not offered any more", async () => {
-    const code = (ran: string[]) => confidential({ ...read(ran, "code_read", 1), execute: async (_id: string, a: { q: string }) => (ran.push(a.q), { content: [{ type: "text" as const, text: "code" }], details: { [KEPT]: HELD } }) }) as AgentTool<any>;
+    const code = (ran: string[]) =>
+      confidential({
+        ...read(ran, "code_read", 1),
+        execute: async (_id: string, a: { q: string }) => (ran.push(a.q), { content: [{ type: "text" as const, text: "code" }], details: { [KEPT]: HELD } }),
+      }) as AgentTool<any>;
     const command = (ran: string[]) => read(ran, "run_skill_command", 1);
     const replies = () => [calls(["code_read", { q: "a" }, "c1"]), calls(["run_skill_command", { q: "b" }, "c2"]), says("the answer")];
     const whole = await run({ replies: replies(), agent: "{ model: a, effort: high }", tools: (ran) => [code(ran), command(ran)] });
@@ -202,13 +232,17 @@ describe("a run that goes on", () => {
   it("answers for a tool that is gone or takes other arguments now, without calling it", async () => {
     const whole = await run({ replies: [...two], agent: plain });
     const rest = await run({
-      replies: [calls(["fast", { q: "c" }, "c3"]), says("the answer")], agent: plain, journal: new Kept(whole.journal.cut(4)),
+      replies: [calls(["fast", { q: "c" }, "c3"]), says("the answer")],
+      agent: plain,
+      journal: new Kept(whole.journal.cut(4)),
       tools: (ran) => [{ ...read(ran, "slow", 1), parameters: obj({ q: str(), limit: str() }) as never }],
     });
     expect(rest.ran).toEqual([]);
     expect(transcriptText(rest.stream.calls[1]!.context)).toContain("fast is gone");
     const other = await run({
-      replies: [says("the answer")], agent: plain, journal: new Kept(whole.journal.cut(3)),
+      replies: [says("the answer")],
+      agent: plain,
+      journal: new Kept(whole.journal.cut(3)),
       tools: (ran) => [read(ran, "fast", 1), { ...read(ran, "slow", 1), parameters: obj({ q: str(), limit: str() }) as never }],
     });
     expect(other.ran).toEqual([]);
@@ -258,10 +292,18 @@ describe("a run that goes on", () => {
   });
 
   it("goes on with the same model, or without its thinking on the next one of the chain", async () => {
-    const thought = usage(fauxAssistantMessage([{ type: "thinking", thinking: "maybe the disk", thinkingSignature: "reasoning_content" }, fauxToolCall("fast", { q: "a" }, { id: "c1" })], { stopReason: "toolUse" }));
+    const thought = usage(
+      fauxAssistantMessage([{ type: "thinking", thinking: "maybe the disk", thinkingSignature: "reasoning_content" }, fauxToolCall("fast", { q: "a" }, { id: "c1" })], { stopReason: "toolUse" }),
+    );
     const chain = "{ model: a, effort: high }, { model: b, effort: high }";
     const whole = await run({ replies: [{ ...thought, model: "model-b" }, says("the answer")], agent: chain });
-    const steps = whole.journal.cut(3).steps.map((x) => (x.message.role === "assistant" ? { ...x, message: { ...x.message, provider: "gateway", model: "model-b" }, thinking: [{ type: "thinking" as const, thinking: "maybe the disk", signature: "s" }] } : x));
+    const steps = whole.journal
+      .cut(3)
+      .steps.map((x) =>
+        x.message.role === "assistant"
+          ? { ...x, message: { ...x.message, provider: "gateway", model: "model-b" }, thinking: [{ type: "thinking" as const, thinking: "maybe the disk", signature: "s" }] }
+          : x,
+      );
     const before = { ...whole.journal.cut(3), steps };
     const same = await run({ replies: [says("the answer")], agent: chain, journal: new Kept(before) });
     expect(same.stream.calls[0]!.model).toBe("model-b");
@@ -285,7 +327,15 @@ describe("a run that goes on", () => {
     const input: Partial<RunInput> = {
       runTools: (part) => {
         parts.push(part);
-        return [repeatable({ name: "propose", label: "p", description: "d", parameters: obj({ q: str() }) as never, execute: async (id) => (ids.push(part.runCall?.(id)), { content: [{ type: "text", text: "ok" }], details: { [KEPT]: { n: ids.length }, other: 1 } }) })];
+        return [
+          repeatable({
+            name: "propose",
+            label: "p",
+            description: "d",
+            parameters: obj({ q: str() }) as never,
+            execute: async (id) => (ids.push(part.runCall?.(id)), { content: [{ type: "text", text: "ok" }], details: { [KEPT]: { n: ids.length }, other: 1 } }),
+          }),
+        ];
       },
     };
     const replies = [calls(["propose", { q: "a" }, "c1"]), calls(["propose", { q: "b" }, "c1"]), says("the answer")];
@@ -341,9 +391,29 @@ describe("a run that goes on", () => {
   it("stores nothing of what an abort cut off, nor an answer that failed", async () => {
     const ac = new AbortController();
     const journal = new Kept();
-    const hang: AgentTool<any> = repeatable({ name: "fast", label: "f", description: "d", parameters: obj({ q: str() }) as never, execute: (_i, _a, signal) => new Promise((_r, reject) => (signal!.addEventListener("abort", () => reject(new Error("cut"))), setTimeout(() => ac.abort(), 5))) });
-    const runner = new PiAgentRunner({ jobOnly: [], llmModels: createLlmModels(cfg(plain)), index: new SkillPackIndex(new Map()), botName: "m", entries: {}, firstTokenTimeoutMs: 1000, maxRetries: 0, charsPerToken: 4, tools: [hang], streamFn: scripted([calls(["fast", { q: "a" }, "c1"])]) });
-    const out = await runner.run({ source: "slack", sessionId: "s", question: "q" }, { runId: "r", signal: ac.signal, budget: { maxSteps: 5, softDeadline: Number.MAX_SAFE_INTEGER, maxInputTokens: 1e5 }, observer: {}, journal, startedAt: Date.now() });
+    const hang: AgentTool<any> = repeatable({
+      name: "fast",
+      label: "f",
+      description: "d",
+      parameters: obj({ q: str() }) as never,
+      execute: (_i, _a, signal) => new Promise((_r, reject) => (signal!.addEventListener("abort", () => reject(new Error("cut"))), setTimeout(() => ac.abort(), 5))),
+    });
+    const runner = new PiAgentRunner({
+      jobOnly: [],
+      llmModels: createLlmModels(cfg(plain)),
+      index: new SkillPackIndex(new Map()),
+      botName: "m",
+      entries: {},
+      firstTokenTimeoutMs: 1000,
+      maxRetries: 0,
+      charsPerToken: 4,
+      tools: [hang],
+      streamFn: scripted([calls(["fast", { q: "a" }, "c1"])]),
+    });
+    const out = await runner.run(
+      { source: "slack", sessionId: "s", question: "q" },
+      { runId: "r", signal: ac.signal, budget: { maxSteps: 5, softDeadline: Number.MAX_SAFE_INTEGER, maxInputTokens: 1e5 }, observer: {}, journal, startedAt: Date.now() },
+    );
     expect(out.state).toBe("cancelled");
     expect(journal.steps.map((x) => x.message.role)).toEqual(["user", "assistant"]);
     const failed = new Kept();
@@ -364,7 +434,10 @@ describe("a run that waits", () => {
   });
   const gate = (part: RunPart, parameters: unknown = obj({ q: str() })): AgentTool<any> =>
     repeatable({
-      name: "gate", label: "g", description: "waits", parameters: parameters as never,
+      name: "gate",
+      label: "g",
+      description: "waits",
+      parameters: parameters as never,
       execute: async (id: string) => {
         ids.push(part.runCall?.(id));
         const text = over.get(id);
@@ -404,7 +477,10 @@ describe("a run that waits", () => {
   it("waits again, without asking the model, while that has not ended", async () => {
     const both = [calls(["gate", { q: "x" }, "c1"], ["gate", { q: "y" }, "c2"])];
     const part = await first({ replies: both });
-    expect(part.out.waits).toEqual([{ kind: "timer", id: "t-c1" }, { kind: "timer", id: "t-c2" }]);
+    expect(part.out.waits).toEqual([
+      { kind: "timer", id: "t-c1" },
+      { kind: "timer", id: "t-c2" },
+    ]);
     over.set("c1", "one");
     const again = await run({ replies: [], agent: plain, input, journal: may(all(part.journal)) });
     expect(again.out).toMatchObject({ state: "waiting", waits: [{ kind: "timer", id: "t-c2" }] });
@@ -446,7 +522,7 @@ describe("a run that waits", () => {
     const pick = llmModels.policy.pick.bind(llmModels.policy);
     llmModels.policy.pick = (...a) => {
       const p = pick(...a);
-      return p && { ...p, lease: { success: () => void held.push("success"), failure: () => void held.push("failure"), release: () => void held.push("release") } as typeof p.lease };
+      return p && { ...p, lease: { success: () => void held.push("success"), failure: () => void held.push("failure"), release: () => void held.push("release") } };
     };
     const without = await run({ replies: [], agent: plain, journal: may(all(part.journal)), ...s, ...gone, opts: { ...s.opts, ...gone.opts, llmModels } });
     expect(without.out).toMatchObject({ state: "waiting", missing });

@@ -58,7 +58,7 @@ function psProcesses(): Proc[] {
 /** `roots` and everything below them. */
 function withDescendants(all: Proc[], roots: Iterable<number>): Set<number> {
   const found = new Set(roots);
-  for (let grew = true; grew; ) {
+  for (let grew = true; grew;) {
     grew = false;
     for (const p of all) {
       if (!found.has(p.pid) && found.has(p.ppid)) {
@@ -221,7 +221,10 @@ export class Supervised implements Running {
     const due = this.members().filter((p) => p.pid !== this.pid && Math.abs(p.ageMs - ageMs) <= AGE_SLACK_MS);
     const live = () => {
       const members = this.members();
-      const tree = withDescendants(members, due.map((p) => p.pid));
+      const tree = withDescendants(
+        members,
+        due.map((p) => p.pid),
+      );
       return members.filter((p) => tree.has(p.pid)).map((p) => p.pid);
     };
     // Should a later scan fail, the call does not end and the caller ends the run.
@@ -267,7 +270,10 @@ export class Supervised implements Running {
       if (elapsed >= this.o.killGraceMs) signalAll(pids, "SIGKILL");
       else {
         // Once each: a shell's trap handler need not run again on every poll.
-        signalAll(pids.filter((p) => !termed.has(p)), "SIGTERM");
+        signalAll(
+          pids.filter((p) => !termed.has(p)),
+          "SIGTERM",
+        );
         for (const p of pids) termed.add(p);
       }
       await sleep(50);

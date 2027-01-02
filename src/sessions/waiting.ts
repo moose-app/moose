@@ -4,7 +4,7 @@ import { pgTx } from "../db/index.js";
 import { poll, type Poller } from "../db/poll.js";
 import { PgInbox } from "../inbox/pg.js";
 import { answerLang } from "../lang.js";
-import type { Json, Transactor, Tx } from "../store/index.js";
+import type { Transactor, Tx } from "../store/index.js";
 import { inFlow, type Waiting } from "./cause.js";
 
 // Runs that wait (docs/design/033-session-log.md §6). Nothing of an outcome is kept here: what ended has it, and the
@@ -82,7 +82,7 @@ export async function storeWoken(tx: Tx, id: string): Promise<string | undefined
   const run = rows[0];
   if (!run) return undefined;
   const payload = { ...run.payload, first: run.payload.first ?? `${run.source}:${run.key}`, asked: { ...run.payload.asked, at: run.payload.asked?.at ?? run.at.toISOString() } };
-  return (await inFlow(run, () => new PgInbox().add(tx, { source: "run", dedupeKey: `${id}:${run.epoch}`, sessionId: `run:${id}`, kind: WOKEN, payload: payload as unknown as Json }))).id;
+  return (await inFlow(run, () => new PgInbox().add(tx, { source: "run", dedupeKey: `${id}:${run.epoch}`, sessionId: `run:${id}`, kind: WOKEN, payload }))).id;
 }
 
 /** Queues a run that waits, with its event. The caller holds its row. */
@@ -113,9 +113,14 @@ export async function tryAgain(tx: Tx, minutes = AGAIN_MINUTES): Promise<number>
 }
 
 export const startWaking = (db: Transactor, log: Pick<Logger, "info" | "error">): Poller =>
-  poll("waiting runs", 60_000, async (stopped) => {
-    while (!stopped() && (await db.transaction((tx) => tryAgain(tx))) === BATCH);
-  }, log);
+  poll(
+    "waiting runs",
+    60_000,
+    async (stopped) => {
+      while (!stopped() && (await db.transaction((tx) => tryAgain(tx))) === BATCH);
+    },
+    log,
+  );
 
 /** In the reader's own time zone; for a client that cannot, in UTC. */
 const time = (at: Date) => `<!date^${Math.floor(at.getTime() / 1000)}^{date_short_pretty} {time}|${at.toISOString().slice(0, 16).replace("T", " ")} UTC>`;
@@ -131,7 +136,10 @@ export function waitingNotice(w: Waiting, request: string, cancelAction: string)
   const zh = answerLang(request) === "zh";
   const until = time(w.until);
   const named = [...w.missing.slice(0, MAX_NAMED).map((m) => `\`${m}\``), ...(w.missing.length > MAX_NAMED ? ["…"] : [])].join(", ");
-  const due = w.waits.flatMap((x) => (x.kind === "timer" && x.at ? [x.at] : [])).sort().at(-1);
+  const due = w.waits
+    .flatMap((x) => (x.kind === "timer" && x.at ? [x.at] : []))
+    .sort()
+    .at(-1);
   const things = [
     ...(due ? [time(new Date(due))] : []),
     ...w.waits.flatMap((x) => (x.kind === "action" ? [`${zh ? "操作" : "action"} \`${x.id}\``] : x.kind === "job" ? [`${zh ? "代码任务" : "coding job"} \`${x.id}\``] : [])),
@@ -144,5 +152,11 @@ export function waitingNotice(w: Waiting, request: string, cancelAction: string)
       ? `正在等待：${things}。之后我会在这里自动继续，最晚到 ${until}。`
       : `Waiting for: ${things}. Then I go on here by myself, until ${until} at the latest.`;
   const button = { type: "button", action_id: cancelAction, value: `${w.run}|${zh ? "zh" : "en"}`, text: { type: "plain_text", text: zh ? "取消" : "Cancel" } };
-  return { text, blocks: [{ type: "section", text: { type: "mrkdwn", text } }, { type: "actions", elements: [button] }] };
+  return {
+    text,
+    blocks: [
+      { type: "section", text: { type: "mrkdwn", text } },
+      { type: "actions", elements: [button] },
+    ],
+  };
 }

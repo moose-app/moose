@@ -83,7 +83,11 @@ export function suggestion(file: FileDiff, o: { line: number; start: number; end
 }
 
 /** The lines that tell one opinion from another: blank and punctuation-only lines say nothing. */
-export const significant = (code: string): string[] => code.split("\n").map((l) => l.trim()).filter((l) => l.length >= 8);
+export const significant = (code: string): string[] =>
+  code
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 8);
 
 /** Whether most of what `code` says has left the file, indentation aside; one edited neighbouring line is not it. */
 export function gone(content: string, code: string): boolean {

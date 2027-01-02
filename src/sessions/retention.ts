@@ -15,7 +15,7 @@ export function startRetention(db: Transactor, log: Pick<Logger, "info" | "warn"
     let entries = 0;
     try {
       // A transaction per batch: what is deleted stays deleted if a later one fails.
-      for (let from: PurgeCursor | undefined, more = true; more; ) {
+      for (let from: PurgeCursor | undefined, more = true; more;) {
         const batch = await db.transaction((tx) => records.purge(tx, PURGE_BATCH, from));
         entries += typeof batch === "number" ? batch : batch.deleted;
         from = typeof batch === "number" ? undefined : batch.next;

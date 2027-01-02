@@ -16,8 +16,7 @@ const MAX_PAGES = 100;
 
 const marker = (key: string) => `moose-ref-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
 
-const isPart = (p: unknown): p is JiraPart =>
-  typeof p === "object" && p !== null && (("md" in p && typeof p.md === "string") || ("text" in p && typeof p.text === "string"));
+const isPart = (p: unknown): p is JiraPart => typeof p === "object" && p !== null && (("md" in p && typeof p.md === "string") || ("text" in p && typeof p.text === "string"));
 
 function parse(reply: Reply): { issueId: string; parts: JiraPart[] } {
   const { issueId, channel } = reply.target as Partial<JiraTarget>;

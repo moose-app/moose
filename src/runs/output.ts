@@ -154,7 +154,11 @@ export function submitOutputTool(schema: Record<string, unknown>, onValid: (outp
       }
       const leaked = REPAIR_VALID in schema ? leakedField(isObj(schema.properties) ? schema.properties : {}, params) : undefined;
       if (leaked) {
-        return { content: [{ type: "text", text: `A text field contains tool-call markup for "${leaked}". Pass "${leaked}" as its own argument, without the markup, and call ${SUBMIT_TOOL} again.` }], details: undefined, isError: true };
+        return {
+          content: [{ type: "text", text: `A text field contains tool-call markup for "${leaked}". Pass "${leaked}" as its own argument, without the markup, and call ${SUBMIT_TOOL} again.` }],
+          details: undefined,
+          isError: true,
+        };
       }
       onValid(params);
       return { content: [{ type: "text", text: "Output accepted." }], details: undefined, terminate: true };

@@ -45,7 +45,12 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     await migrate({ url, log: quiet });
     db = new Database({ url, poolSize: 8, queryTimeoutMs: 5000, log: quiet });
   });
-  beforeEach(async () => void (await sql("TRUNCATE inbox_events, session_leases, timers, agents, agent_runs, agent_subjects, wrong_answers, reply_outbox, runs, sessions, session_keys, session_entries, session_erasures CASCADE")));
+  beforeEach(
+    async () =>
+      void (await sql(
+        "TRUNCATE inbox_events, session_leases, timers, agents, agent_runs, agent_subjects, wrong_answers, reply_outbox, runs, sessions, session_keys, session_entries, session_erasures CASCADE",
+      )),
+  );
   afterEach(async () => void (await Promise.all(workers.splice(0).map((w) => w.drain(1000)))));
   afterAll(async () => {
     await db.close();
@@ -72,8 +77,19 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     const sessionLog = new SessionLog({ db, places: new Places({ slack: () => slack, log: quiet }), log: quiet, retryMs: [1] });
     const inbox = new PgInbox();
     const d = new AgentDeliveries({
-      cfg: { slack: {}, agent: { concurrency: { subscribed: 4 } }, agents: o.agents ?? { one: agent() }, triage: { platforms: [{ baseUrl: "https://o2.example.com", orgs: { default: "o2" } }] } } as never,
-      db, inbox, slack: () => slack, sessions: new PgSessions(), sessionLog, log: quiet, sendRetryMs: [1, 1],
+      cfg: {
+        slack: {},
+        agent: { concurrency: { subscribed: 4 } },
+        agents: o.agents ?? { one: agent() },
+        triage: { platforms: [{ baseUrl: "https://o2.example.com", orgs: { default: "o2" } }] },
+      } as never,
+      db,
+      inbox,
+      slack: () => slack,
+      sessions: new PgSessions(),
+      sessionLog,
+      log: quiet,
+      sendRetryMs: [1, 1],
       current: async (_tx, e) => ({ ...e.data, alert: { ...(e.data.alert as object), primary: !merged.has(e.about?.subject ?? "") } }),
       notifier: () => ({ ...notifier, reply: (...a) => (o.replying ?? ((store) => store()))(() => notifier.reply(...a)) }),
       runs: () => ({
@@ -85,18 +101,37 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
       }),
       ...o.options,
     });
-    const { handler, notifier: durable } = createDurableEntries({ db, inbox, outbox: new PgReplyOutbox(), sessions: new PgSessions(), wake: () => {}, holder: "h", switches: { slack: true, triage: true }, triage: () => undefined, sessionLog, log: quiet });
+    const { handler, notifier: durable } = createDurableEntries({
+      db,
+      inbox,
+      outbox: new PgReplyOutbox(),
+      sessions: new PgSessions(),
+      wake: () => {},
+      holder: "h",
+      switches: { slack: true, triage: true },
+      triage: () => undefined,
+      sessionLog,
+      log: quiet,
+    });
     const notifier = durable({} as Notifier);
     const worker = d.worker({ get: () => ({ body: "b" }) as never }, handler, `h${workers.length}`, { pollMs: 20, leaseMs: 2000, backoffMs: [100, 100] });
     workers.push(worker);
     return {
-      d, inputs, sessionLog,
+      d,
+      inputs,
+      sessionLog,
       replies: async () => (await sql("SELECT target->>'channel' || '/' || (target->>'threadTs') || ': ' || (body->>'text') AS r FROM reply_outbox ORDER BY seq")).map((r) => r.r),
       start: () => worker.start(),
       /** Lost: it does nothing more. */
       stop: () => worker.drain(0),
       ran: () => inputs.map((i) => (i.event as { id: string }).id),
-      outcomes: () => Object.fromEntries(d.render().slice(2).map((l) => [/outcome="(\w+)"/.exec(l)![1], Number(l.split(" ").at(-1))])),
+      outcomes: () =>
+        Object.fromEntries(
+          d
+            .render()
+            .slice(2)
+            .map((l) => [/outcome="(\w+)"/.exec(l)![1], Number(l.split(" ").at(-1))]),
+        ),
       fire: (more = {}) => fireDueTimers({ db, timers: new PgTimers(), handlers: { [AGENT_TIMER]: d.delayed, ...more }, log: quiet }),
     };
   }
@@ -106,7 +141,13 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     const key = `run.completed:${++n}`;
     const threads = over.threads ?? [{ channel: "C1", ts: "1.1" }];
     return {
-      name: "run.completed", key, at: new Date().toISOString(), channel: threads[0]!.channel, threadTs: threads[0]!.ts, depth: 2, by: ["triage"],
+      name: "run.completed",
+      key,
+      at: new Date().toISOString(),
+      channel: threads[0]!.channel,
+      threadTs: threads[0]!.ts,
+      depth: 2,
+      by: ["triage"],
       data: { agent: "triage", state: "done", output: { verdict, summary: `said in ${key}` }, alert: { identity: "o2", org: "default", url: "https://o2.example.com" } },
       about: { subject, concluded: Date.now(), answer: `record-${subject}`, ...over, threads },
     };
@@ -122,7 +163,13 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     const EVENTS = ["c", "a", "d", "b"];
     type Kind = Omit<Conclusion, "event">;
     const kinds: Kind[] = Array.from({ length: N * N }, (_, i) => ({ ...(i % N > 0 && { asked: i % N }), concluded: 1 + Math.floor(i / N) })).flatMap((t) =>
-      [[true, true], [false, true], [false, false], [true, false]].map(([matches, listed]) => ({ ...t, matches: matches!, listed: listed! })));
+      [
+        [true, true],
+        [false, true],
+        [false, false],
+        [true, false],
+      ].map(([matches, listed]) => ({ ...t, matches: matches!, listed: listed! })),
+    );
     const levels = [new Map<string, Conclusion[]>([["", []]])];
     for (let d = 1; d < N; d++) {
       const next = new Map<string, Conclusion[]>();
@@ -138,13 +185,28 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     const expected = (all: Conclusion[]): string | undefined => {
       const count = all.filter((c) => c.listed || !c.matches);
       const most = (of: Conclusion[], time: (c: Conclusion) => number) => of.filter((c) => of.every((o) => time(o) <= time(c)));
-      const askedLast = most(most(count, (c) => c.asked ?? 0), (c) => c.concluded);
-      return [...askedLast, ...most(count, (c) => c.concluded)].every((c) => c.matches) ? askedLast.map((c) => c.event).sort().at(-1) : undefined;
+      const askedLast = most(
+        most(count, (c) => c.asked ?? 0),
+        (c) => c.concluded,
+      );
+      return [...askedLast, ...most(count, (c) => c.concluded)].every((c) => c.matches)
+        ? askedLast
+            .map((c) => c.event)
+            .sort()
+            .at(-1)
+        : undefined;
     };
     const { d } = pod({ options: { sessionLog: undefined } });
     const subjects = new PgSubjects();
     const tell = (tx: Tx, subject: string, c: Conclusion) => {
-      const e = { ...about(subject, { concluded: c.concluded, ...(c.asked !== undefined && { asked: c.asked }), threads: [{ channel: c.listed ? "C1" : "C9", ts: "1.1" }] }, c.matches ? "false_positive" : "real"), key: c.event };
+      const e = {
+        ...about(
+          subject,
+          { concluded: c.concluded, ...(c.asked !== undefined && { asked: c.asked }), threads: [{ channel: c.listed ? "C1" : "C9", ts: "1.1" }] },
+          c.matches ? "false_positive" : "real",
+        ),
+        key: c.event,
+      };
       return d["sent"](tx, e, e.about!.threads, { team: "T1", keys: [] });
     };
     const wrong: unknown[] = [];
@@ -163,7 +225,8 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
             const s = await subjects.load(tx, "one", subject);
             const want = expected(all);
             const { rows } = await pgTx(tx).query("SELECT count(*)::int AS n FROM inbox_events WHERE session_id = $1", [`agent:one:${subject}`]);
-            if ((eventToActOn(s) !== want || s.waiting !== (want !== undefined) || s.given?.event.key !== s.askedLast?.event || rows[0]!.n !== s.deliveries) && wrong.length < 3) wrong.push({ all, want, s, rows });
+            if ((eventToActOn(s) !== want || s.waiting !== (want !== undefined) || s.given?.event.key !== s.askedLast?.event || rows[0]!.n !== s.deliveries) && wrong.length < 3)
+              wrong.push({ all, want, s, rows });
             steps++;
             await pgTx(tx).query("ROLLBACK TO SAVEPOINT before");
           }
@@ -178,7 +241,13 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
   it("acts once on the newest of several that agree, when its time has come", async () => {
     const p = pod({ agents: DELAYED });
     p.start();
-    const last = about("s", { concluded: 3, threads: [{ channel: "C9", ts: "9.9" }, { channel: "C1", ts: "1.2" }] });
+    const last = about("s", {
+      concluded: 3,
+      threads: [
+        { channel: "C9", ts: "9.9" },
+        { channel: "C1", ts: "1.2" },
+      ],
+    });
     for (const e of [about("s", { concluded: 1 }), last, about("s", { concluded: 2 }), last]) await send(p, e);
     await p.fire();
     expect(await sql("SELECT state FROM timers")).toEqual([{ state: "pending" }]);
@@ -196,7 +265,10 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
   it("keeps no key of a private thread that the sender names, with a subject or without one", async () => {
     const p = pod({ agents: DELAYED, private: ["P1"] });
     const keys = ["slack:T1:P1:7.7", "slack:T1:C1:1.1", "alert:prod:x"];
-    const threads = [{ channel: "P1", ts: "7.7" }, { channel: "C1", ts: "1.1" }];
+    const threads = [
+      { channel: "P1", ts: "7.7" },
+      { channel: "C1", ts: "1.1" },
+    ];
     await p.d.send(about("s", { threads }), { team: "T1", keys });
     const { about: _, ...plain } = about("s");
     await p.d.send(plain, { team: "T1", keys });
@@ -273,7 +345,11 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
   });
 
   it("acts once when a contradiction is lifted during the run", async () => {
-    const p = pod({ during: async (_i, run) => { if (run === 1) for (const e of [real("s", { concluded: Date.now() + 1 }), about("s", { concluded: Date.now() + 2 })]) await send(p, e); } });
+    const p = pod({
+      during: async (_i, run) => {
+        if (run === 1) for (const e of [real("s", { concluded: Date.now() + 1 }), about("s", { concluded: Date.now() + 2 })]) await send(p, e);
+      },
+    });
     p.start();
     await send(p, about("s"));
     await idle();
@@ -282,10 +358,16 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     expect(p.outcomes()).toEqual({ overturned: 1, done: 1 });
   });
 
-  const LIFTED = (p: ReturnType<typeof pod>) => [real("s", { concluded: Date.now() + 1 }), about("s", { concluded: Date.now() + 2 })].reduce((before, e) => before.then(() => send(p, e)), Promise.resolve());
+  const LIFTED = (p: ReturnType<typeof pod>) =>
+    [real("s", { concluded: Date.now() + 1 }), about("s", { concluded: Date.now() + 2 })].reduce((before, e) => before.then(() => send(p, e)), Promise.resolve());
 
   it("gives no answer after a contradiction just before it is stored", async () => {
-    const p = pod({ replying: async (store) => { await send(p, real("s", { asked: 1 })); await store(); } });
+    const p = pod({
+      replying: async (store) => {
+        await send(p, real("s", { asked: 1 }));
+        await store();
+      },
+    });
     p.start();
     await send(p, about("s"));
     await idle();
@@ -296,7 +378,15 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
 
   it("gives no second answer when the Pod is lost right after the first is stored, and a contradiction is lifted", async () => {
     let lost = false;
-    const p = pod({ replying: async (store) => { await store(); if (lost) return; lost = true; await LIFTED(p); throw new Error("lost"); } });
+    const p = pod({
+      replying: async (store) => {
+        await store();
+        if (lost) return;
+        lost = true;
+        await LIFTED(p);
+        throw new Error("lost");
+      },
+    });
     p.start();
     await send(p, about("s"));
     await idle();
@@ -324,7 +414,14 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
 
   it("counts what it ended once, however often the commit fails", async () => {
     let fails = 0;
-    const flaky = { transaction: (fn: (tx: Tx) => Promise<unknown>) => db.transaction(async (tx) => { const r = await fn(tx); if (fails-- > 0) throw new Error("not committed"); return r; }) } as never;
+    const flaky = {
+      transaction: (fn: (tx: Tx) => Promise<unknown>) =>
+        db.transaction(async (tx) => {
+          const r = await fn(tx);
+          if (fails-- > 0) throw new Error("not committed");
+          return r;
+        }),
+    } as never;
     const p = pod({ agents: DELAYED, options: { db: flaky } });
     await send(p, about("s"));
     fails = 2;
@@ -441,7 +538,16 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
   });
 
   it("takes what another of its entries would match, in a channel of this one, as a contradiction", async () => {
-    const p = pod({ agents: { one: agent({ on: [{ ...ON, delayMinutes: 5 }, { event: "run.completed", where: { agent: "triage", "output.verdict": "real" }, channels: ["C2"], delayMinutes: 5 }] }) } });
+    const p = pod({
+      agents: {
+        one: agent({
+          on: [
+            { ...ON, delayMinutes: 5 },
+            { event: "run.completed", where: { agent: "triage", "output.verdict": "real" }, channels: ["C2"], delayMinutes: 5 },
+          ],
+        }),
+      },
+    });
     await send(p, about("s"));
     await send(p, real("s", { concluded: Date.now() + 1 }));
     expect(p.outcomes()).toEqual({ overturned: 1 });
@@ -450,7 +556,16 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
   });
 
   it("takes no channel of an entry for another agent's runs for one that it listens to", async () => {
-    const p = pod({ agents: { one: agent({ on: [{ ...ON, delayMinutes: 5 }, { event: "run.completed", where: { agent: "ops" }, channels: ["C2"], delayMinutes: 5 }] }) } });
+    const p = pod({
+      agents: {
+        one: agent({
+          on: [
+            { ...ON, delayMinutes: 5 },
+            { event: "run.completed", where: { agent: "ops" }, channels: ["C2"], delayMinutes: 5 },
+          ],
+        }),
+      },
+    });
     const first = about("s");
     await send(p, first);
     await send(p, about("s", { asked: 1, concluded: Date.now() + 1, threads: [{ channel: "C2", ts: "2.2" }] }));
@@ -460,7 +575,16 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
 
   it("keeps nothing of the other threads that show it", async () => {
     const p = pod({ private: ["P1"] });
-    await send(p, about("s", { threads: [{ channel: "P1", ts: "7.7" }, { channel: "C1", ts: "1.1" }, { channel: "C9", ts: "9.9" }] }));
+    await send(
+      p,
+      about("s", {
+        threads: [
+          { channel: "P1", ts: "7.7" },
+          { channel: "C1", ts: "1.1" },
+          { channel: "C9", ts: "9.9" },
+        ],
+      }),
+    );
     const rows = JSON.stringify([await sql("SELECT * FROM agent_subjects"), await sql("SELECT * FROM inbox_events")]);
     expect(rows).toContain('"channel":"C1"');
     expect(rows).not.toMatch(/P1|7\.7|C9|9\.9/);
@@ -483,14 +607,21 @@ describe.skipIf(!admin)("an agent's subjects on PostgreSQL", { timeout: 40_000 }
     expect(await sql("SELECT 1 FROM timers WHERE state = 'pending'")).toHaveLength(2);
     await sql("UPDATE agents SET seen_at = now() - interval '25 hours'");
     await without.d.sweep();
-    expect(await sql("SELECT session_id, state FROM timers ORDER BY 1")).toEqual([{ session_id: "agent:one:s", state: "cancelled" }, { session_id: "agent:two:s", state: "pending" }]);
+    expect(await sql("SELECT session_id, state FROM timers ORDER BY 1")).toEqual([
+      { session_id: "agent:one:s", state: "cancelled" },
+      { session_id: "agent:two:s", state: "pending" },
+    ]);
     expect(without.outcomes()).toEqual({ removed: 1 });
     await send(p, about("t"));
     await due();
     await p.fire();
     await sql("UPDATE agents SET seen_at = now() - interval '25 hours'");
     await without.d.sweep();
-    expect(await sql("SELECT kind, state FROM inbox_events ORDER BY 1")).toEqual([{ kind: "agent.subject:one", state: "done" }, { kind: "agent.subject:two", state: "queued" }, { kind: "agent.subject:two", state: "queued" }]);
+    expect(await sql("SELECT kind, state FROM inbox_events ORDER BY 1")).toEqual([
+      { kind: "agent.subject:one", state: "done" },
+      { kind: "agent.subject:two", state: "queued" },
+      { kind: "agent.subject:two", state: "queued" },
+    ]);
   });
 
   it("counts maxRunsPerDay for these deliveries too", async () => {

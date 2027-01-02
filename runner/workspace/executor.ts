@@ -181,14 +181,18 @@ export function createExecutor(o: ExecutorOptions): Executor {
     let file: { repo: string; path: string; text: FilteredFile | undefined } | undefined;
     if (done.length) {
       const repos = done.map((d) => ({ repo: d.source.repo, commit: d.commit }));
-      for await (const hit of ops.search({ workspace: q.workspace, repos, pattern, ...(under !== undefined && { under }), ...(glob !== undefined && { glob }), waitMs: Math.max(0, until - Date.now() - SEARCH_MS) }, signal)) {
+      for await (const hit of ops.search(
+        { workspace: q.workspace, repos, pattern, ...(under !== undefined && { under }), ...(glob !== undefined && { glob }), waitMs: Math.max(0, until - Date.now() - SEARCH_MS) },
+        signal,
+      )) {
         signal.throwIfAborted();
         if ("why" in hit) {
           if (sources.delete(hit.repo)) skipped.push({ repo: hit.repo, why: filterText(hit.why, 500) });
           continue;
         }
         const { repo, path, line } = hit;
-        if (file?.repo !== repo || file.path !== path) file = { repo, path, text: isHidden(path) ? undefined : await readFile(repo, repos.find((r) => r.repo === repo)!.commit, path, ["not_found", "refused"], signal) };
+        if (file?.repo !== repo || file.path !== path)
+          file = { repo, path, text: isHidden(path) ? undefined : await readFile(repo, repos.find((r) => r.repo === repo)!.commit, path, ["not_found", "refused"], signal) };
         const text = file.text;
         if (!text || text.changed.has(line) || line > text.lines.length) continue;
         const last = places.at(-1);

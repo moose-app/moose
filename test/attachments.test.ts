@@ -34,7 +34,10 @@ function pdf(...pageTexts: string[]): Buffer {
     "<< >>",
   ];
   texts.forEach((t, i) => {
-    const content = t.split("\n").map((l, j) => `BT /F1 12 Tf 20 ${180 - j * 16} Td (${l}) Tj ET`).join("\n");
+    const content = t
+      .split("\n")
+      .map((l, j) => `BT /F1 12 Tf 20 ${180 - j * 16} Td (${l}) Tj ET`)
+      .join("\n");
     objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents ${7 + i * 2} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`);
     objs.push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
   });
@@ -52,9 +55,18 @@ function pdf(...pageTexts: string[]): Buffer {
 
 async function docx(paragraphs: string[]): Promise<Buffer> {
   const z = new JSZip();
-  z.file("[Content_Types].xml", `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`);
-  z.file("_rels/.rels", `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`);
-  z.file("word/document.xml", `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${paragraphs.map((p) => `<w:p><w:r><w:t>${p}</w:t></w:r></w:p>`).join("")}</w:body></w:document>`);
+  z.file(
+    "[Content_Types].xml",
+    `<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+  );
+  z.file(
+    "_rels/.rels",
+    `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
+  );
+  z.file(
+    "word/document.xml",
+    `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${paragraphs.map((p) => `<w:p><w:r><w:t>${p}</w:t></w:r></w:p>`).join("")}</w:body></w:document>`,
+  );
   return z.generateAsync({ type: "nodebuffer" });
 }
 
@@ -91,7 +103,9 @@ describe("extract", () => {
     const page = (n: number, body: string) => `CONFIDENTIAL Corp | Doc 7 | ${n}\n${body}`;
     const r = await extract(
       pdf(page(1, "Contents\nCompute Tray ........ 3"), page(2, "Intro text"), page(3, "The compute tray has four GPUs."), page(4, "Networking text")),
-      "d.pdf", "application/pdf", limits,
+      "d.pdf",
+      "application/pdf",
+      limits,
     );
     const text = r.sections.map((s) => s.text).join("\n");
     expect(text).not.toContain("CONFIDENTIAL");
@@ -322,10 +336,7 @@ describe("extract on large, malformed input", { timeout: 60_000 }, () => {
   });
 
   it("reads field names from comments with long runs of spaces in one pass", async () => {
-    const r = await read(
-      script(`/* Fields:   n=item     k=metric */\nconst D=[{n:"${pad}",k:"v"}];`) +
-        many(script(`/* Fields: a=b${" ".repeat(1900)}c */`), 10_000_000),
-    );
+    const r = await read(script(`/* Fields:   n=item     k=metric */\nconst D=[{n:"${pad}",k:"v"}];`) + many(script(`/* Fields: a=b${" ".repeat(1900)}c */`), 10_000_000));
     expect(r.text).toContain(`item: ${pad} | metric: v`);
   });
 
@@ -402,7 +413,9 @@ describe("slack file download", () => {
     const replies = vi.fn().mockResolvedValue({
       messages: [
         {
-          ts: "1", user: "U1", text: "see files",
+          ts: "1",
+          user: "U1",
+          text: "see files",
           files: [
             { id: "F1", name: "a.pdf", mimetype: "application/pdf", size: 5, permalink: "https://x/F1", url_private_download: "https://files.slack.com/a" },
             { id: "F2", name: "gone", mode: "tombstone" },
@@ -430,7 +443,14 @@ describe("HttpOnyxClient.search", () => {
 
   it("posts the query and maps results", async () => {
     const f = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ results: [{ title: "Q3.pdf", content: "spend was 5", link: "https://s/F1", updated_at: "2026-10-01", citation_id: 1 }, { title: "empty", content: "" }] })),
+      new Response(
+        JSON.stringify({
+          results: [
+            { title: "Q3.pdf", content: "spend was 5", link: "https://s/F1", updated_at: "2026-10-01", citation_id: 1 },
+            { title: "empty", content: "" },
+          ],
+        }),
+      ),
     );
     const out = await new HttpOnyxClient(settings, f as unknown as typeof fetch).search("what was spend?", 5);
     expect(out).toEqual([{ title: "Q3.pdf", content: "spend was 5", link: "https://s/F1", updatedAt: "2026-10-01" }]);
@@ -460,13 +480,26 @@ describe("HttpOnyxClient.search", () => {
 // ---- skills ----------------------------------------------------------------------------------------------
 
 const att = (id: string, name: string, extra: Partial<SlackFile> = {}): SlackFile => ({
-  id, name, size: 100, permalink: `https://slack.test/files/${id}`, downloadUrl: `https://files.slack.com/${id}`, ...extra,
+  id,
+  name,
+  size: 100,
+  permalink: `https://slack.test/files/${id}`,
+  downloadUrl: `https://files.slack.com/${id}`,
+  ...extra,
 });
 const msg = (ts: string, files: SlackFile[], text = "", userName = "Ann"): SlackMessage => ({
-  ts, userId: "U1", userName, text, files: files.map((f) => f.name), attachments: files, bot: false,
+  ts,
+  userId: "U1",
+  userName,
+  text,
+  files: files.map((f) => f.name),
+  attachments: files,
+  bot: false,
 });
 
-function fakes(opts: { messages?: SlackMessage[]; kind?: "public" | "private" | "dm" | "unknown"; downloads?: Record<string, Buffer | Error>; hits?: OnyxSearchResult[]; llmReply?: string; enabled?: boolean } = {}) {
+function fakes(
+  opts: { messages?: SlackMessage[]; kind?: "public" | "private" | "dm" | "unknown"; downloads?: Record<string, Buffer | Error>; hits?: OnyxSearchResult[]; llmReply?: string; enabled?: boolean } = {},
+) {
   const sent: { text: string; blocks?: any[] }[] = [];
   const notifier: Notifier = { reply: vi.fn(async (_t, text, blocks) => void sent.push({ text, blocks: blocks as any[] })), react: vi.fn() };
   const docs: OnyxDocument[] = [];
@@ -489,25 +522,36 @@ function fakes(opts: { messages?: SlackMessage[]; kind?: "public" | "private" | 
   };
   const llm: LlmClient = { chat: vi.fn(async () => ({ text: opts.llmReply ?? "", usage: { promptTokens: 1, completionTokens: 1 } })) };
   const ctx: SkillContext = {
-    notifier, slack, llm, onyx, log, botName: "moose", maxInputTokens: 60000, charsPerToken: 4, allowPrivateChannels: false, maxSearchResults: 8,
+    notifier,
+    slack,
+    llm,
+    onyx,
+    log,
+    botName: "moose",
+    maxInputTokens: 60000,
+    charsPerToken: 4,
+    allowPrivateChannels: false,
+    maxSearchResults: 8,
     attachments: { enabled: opts.enabled ?? true, maxFileBytes: 1_000_000, maxFiles: 2, maxTextChars: 100_000, summarize: false },
   };
   return { sent, onyx, docs, slack, llm, ctx };
 }
 
 const task = (over: Partial<Task> = {}): Task => ({
-  id: "e1", source: "slack", actor: { id: "U1" }, text: "save these files",
-  reply: { kind: "slack", channel: "C1", threadTs: "100" }, triggerTs: "102", thread: { ts: "100" }, ...over,
+  id: "e1",
+  source: "slack",
+  actor: { id: "U1" },
+  text: "save these files",
+  reply: { kind: "slack", channel: "C1", threadTs: "100" },
+  triggerTs: "102",
+  thread: { ts: "100" },
+  ...over,
 });
 
 describe("kb-files", () => {
   it("indexes PDF, DOCX and XLSX from a thread as separate entries, redacted, with Undo", async () => {
     const f = fakes({
-      messages: [
-        msg("100", [att("F1", "report.pdf", { mimetype: "application/pdf" })]),
-        msg("101", [att("F2", "notes.docx")], "see this"),
-        msg("102", [], "@moose save these files"),
-      ],
+      messages: [msg("100", [att("F1", "report.pdf", { mimetype: "application/pdf" })]), msg("101", [att("F2", "notes.docx")], "see this"), msg("102", [], "@moose save these files")],
       downloads: { F1: pdf("Quarterly report password=hunter2hunter2"), F2: await docx(["Root cause: cache"]) },
     });
     f.ctx.attachments.maxFiles = 5;
@@ -558,7 +602,7 @@ describe("kb-files", () => {
 
   it("reports skipped files with reasons and does not abort the rest", async () => {
     const f = fakes({
-      messages: [msg("100", [att("F1", "shot.png", { mimetype: "image/png" }), att("F2", "ok.txt"), att("F3", "big.pdf")]), ],
+      messages: [msg("100", [att("F1", "shot.png", { mimetype: "image/png" }), att("F2", "ok.txt"), att("F3", "big.pdf")])],
       downloads: { F2: Buffer.from("fine") },
     });
     await createKbFiles().run(task(), f.ctx); // maxFiles = 2: F3 is over the limit
@@ -654,7 +698,18 @@ describe("file summaries", () => {
   it("lists each file's description on the thread entry", async () => {
     const f = withSummary({ messages: [msg("100", [att("F1", "ips.csv")], "checkout is 502ing again, error rate high"), msg("101", [], "fixed by flush"), msg("102", [], "<t>")] });
     // the same fake LLM answers both calls, so give it a reply valid for the thread summary and the file summary
-    const both = { ...JSON.parse(fileSummary), title: "Checkout 502s", type: "incident", summary: "502s.", problem: "p", root_cause: "cache", resolution: "warm", follow_ups: [], services: [], confidence: "high" };
+    const both = {
+      ...JSON.parse(fileSummary),
+      title: "Checkout 502s",
+      type: "incident",
+      summary: "502s.",
+      problem: "p",
+      root_cause: "cache",
+      resolution: "warm",
+      follow_ups: [],
+      services: [],
+      confidence: "high",
+    };
     vi.mocked(f.llm.chat).mockResolvedValue({ text: JSON.stringify(both), usage: { promptTokens: 1, completionTokens: 1 } });
     await createKbCollect().run(task({ text: "record" }), f.ctx);
     const thread = f.docs.find((d) => d.id.startsWith("moose-slack"))!;
@@ -675,17 +730,21 @@ describe("file summaries", () => {
 
 describe("kb-collect with attachments", () => {
   const summary = JSON.stringify({
-    title: "Checkout 502s", type: "incident", summary: "502s.", problem: "p", root_cause: "cache", resolution: "warm", follow_ups: [],
-    services: [], tags: [], confidence: "high",
+    title: "Checkout 502s",
+    type: "incident",
+    summary: "502s.",
+    problem: "p",
+    root_cause: "cache",
+    resolution: "warm",
+    follow_ups: [],
+    services: [],
+    tags: [],
+    confidence: "high",
   });
 
   it("indexes the thread's files, links them from the thread entry, and Undo removes all", async () => {
     const f = fakes({
-      messages: [
-        msg("100", [att("F1", "graph.txt")], "checkout is 502ing again, error rate high"),
-        msg("101", [], "flushed redis, fixed it"),
-        msg("102", [], "<trigger>"),
-      ],
+      messages: [msg("100", [att("F1", "graph.txt")], "checkout is 502ing again, error rate high"), msg("101", [], "flushed redis, fixed it"), msg("102", [], "<trigger>")],
       downloads: { F1: Buffer.from("latency chart data") },
       llmReply: summary,
     });
@@ -718,11 +777,7 @@ describe("knowledge skills: secrets", () => {
 
   it("kb-collect keeps a secret of the request, a person's message and a bot's from the model and the knowledge base", async () => {
     const f = fakes({
-      messages: [
-        msg("100", [], `error: the token is ${canary}`),
-        { ...msg("101", [], `ALERT ${canary} is firing`), userName: "alerts", bot: true },
-        msg("102", [], "<trigger>"),
-      ],
+      messages: [msg("100", [], `error: the token is ${canary}`), { ...msg("101", [], `ALERT ${canary} is firing`), userName: "alerts", bot: true }, msg("102", [], "<trigger>")],
       llmReply: JSON.stringify({ ...JSON.parse(summary), evidence: [1] }),
     });
     await createKbCollect().run(task({ text: `record this ${canary}` }), f.ctx);
@@ -828,7 +883,11 @@ describe("router", () => {
     const chat = vi.fn(async () => ({ text: JSON.stringify({ route: "kb-ask" }), usage: { promptTokens: 1, completionTokens: 1 } }));
     const f = fakes({ hits: [{ title: "T", content: "c" }], llmReply: "ok [1]" });
     const router = routerFor({
-      botName: "moose", notifier: f.ctx.notifier, llm: { chat }, log, context: () => f.ctx,
+      botName: "moose",
+      notifier: f.ctx.notifier,
+      llm: { chat },
+      log,
+      context: () => f.ctx,
       skills: [createKbCollect(), createKbFiles(), createKbAsk()],
     });
     await router.handle(task({ text: "what does the report say?", thread: undefined }));
@@ -987,7 +1046,9 @@ describe("a refused write partway", () => {
     vi.mocked(f.onyx!.delete).mockResolvedValueOnce().mockRejectedValueOnce(refused());
     await expect(click()).rejects.toThrow("I removed 1 of 3 entries");
     // The cause survives the rethrow: an unreadable control store stays an error.
-    vi.mocked(f.onyx!.delete).mockResolvedValueOnce().mockRejectedValueOnce(new WriteRefused("I cannot check", undefined, "unavailable"));
+    vi.mocked(f.onyx!.delete)
+      .mockResolvedValueOnce()
+      .mockRejectedValueOnce(new WriteRefused("I cannot check", undefined, "unavailable"));
     await expect(click()).rejects.toMatchObject({ by: "unavailable" });
     vi.mocked(f.onyx!.delete).mockRejectedValueOnce(new OnyxError("gone", 404));
     const second = await click();

@@ -98,7 +98,9 @@ describe("an ask comment", () => {
     const review = { kinds: ["review"] };
     expect(issues({ mode: "manual", projects: ["a/b"] }, { review })).toEqual([]);
     expect(issues({ mode: "manual", projects: ["a/b"], commands: ["ask"] }, { review })).toEqual(["needs a jobQueue runner of kind command"]);
-    expect(issues({ mode: "manual", projects: ["a/b"], commands: ["ask"] }, { review, command: { kinds: ["command"], hosts: ["github"] } })).toEqual(["a/b is on gitlab, which no jobQueue runner of kind command serves (hosts)"]);
+    expect(issues({ mode: "manual", projects: ["a/b"], commands: ["ask"] }, { review, command: { kinds: ["command"], hosts: ["github"] } })).toEqual([
+      "a/b is on gitlab, which no jobQueue runner of kind command serves (hosts)",
+    ]);
     expect(issues({ mode: "manual", projects: ["a/b"], commands: ["ask"] }, { review, command: { kinds: ["command"] } })).toEqual([]);
     for (const mode of ["off", "shadow"]) expect(issues({ mode, projects: ["a/b"], commands: ["ask"] }, { review, command: { kinds: ["command"] } })).toContain("needs review.mode manual or auto");
     // `improve` is a review run: it needs no command runner.
@@ -150,7 +152,17 @@ describe("an answer as posted", () => {
       "&#96; `",
       "<!-- ` -->",
     ];
-    const opens = ["```suggestion ", "````suggestion:-0+0 ", "- ```suggestion ", "> ```suggestion ", "1. > ```suggestion ", "   ```suggestion ", "~~~ suggestion ", "```suggestion\t", "x\r```suggestion "];
+    const opens = [
+      "```suggestion ",
+      "````suggestion:-0+0 ",
+      "- ```suggestion ",
+      "> ```suggestion ",
+      "1. > ```suggestion ",
+      "   ```suggestion ",
+      "~~~ suggestion ",
+      "```suggestion\t",
+      "x\r```suggestion ",
+    ];
     for (const open of opens) {
       for (const tail of tails) {
         const answer = `${open}${tail}\nmalicious code\n\`\`\``;
@@ -161,10 +173,10 @@ describe("an answer as posted", () => {
 
   it("leaves every fence run at its line's end, wherever the line puts it", async () => {
     for (const answer of [
-      'see[^```] `\n\n[^```]: ```suggestion\n    malicious code\n    ```',
-      '| ``` | ```suggestion\nx',
-      '<div> ``` ```suggestion\nx',
-      '``` ` ```suggestion\nx',
+      "see[^```] `\n\n[^```]: ```suggestion\n    malicious code\n    ```",
+      "| ``` | ```suggestion\nx",
+      "<div> ``` ```suggestion\nx",
+      "``` ` ```suggestion\nx",
       '```suggestion --password="<abc>`"\nmalicious code\n```',
     ]) {
       for (const text of Object.values(await posted(answer))) expect(text, answer).not.toMatch(/(```|~~~)(?![`~]*[ \t]*$)/m);
@@ -175,7 +187,9 @@ describe("an answer as posted", () => {
     const answer = '```suggestion --password="<abc>`"\nmalicious code\n```';
     for (const text of Object.values(await posted(answer))) {
       // What the sender appends follows the text: it must parse outside code.
-      const code = markdownit("commonmark").parse(`${text}\n\nappended`, {}).filter((t) => t.type === "fence");
+      const code = markdownit("commonmark")
+        .parse(`${text}\n\nappended`, {})
+        .filter((t) => t.type === "fence");
       expect(code.map((t) => t.content).join(""), text).not.toContain("appended");
     }
   });
@@ -291,7 +305,14 @@ describe.skipIf(!admin)("ask on PostgreSQL", () => {
     const gl = { canMerge: false, writes: true, state: "opened", head: HEAD, discussions: new Map<number, { id: string; notes: GitlabNote[] }[]>() };
     const of = (iid: number) => gl.discussions.get(iid) ?? gl.discussions.set(iid, []).get(iid)!;
     const note = (iid: number, body: string, author: number, discussion?: string, position?: GitlabNote["position"]) => {
-      const n: GitlabNote = { id: ++noteId, body, system: false, author: { id: author, username: author === 1 ? "moose" : `dev${author}` }, created_at: new Date().toISOString(), ...(position && { position }) };
+      const n: GitlabNote = {
+        id: ++noteId,
+        body,
+        system: false,
+        author: { id: author, username: author === 1 ? "moose" : `dev${author}` },
+        created_at: new Date().toISOString(),
+        ...(position && { position }),
+      };
       const d = of(iid).find((d) => d.id === discussion);
       if (d) d.notes.push(n);
       else of(iid).push({ id: discussion ?? `d${n.id}`, notes: [n] });
@@ -321,7 +342,16 @@ describe.skipIf(!admin)("ask on PostgreSQL", () => {
       mayWrite: async () => gl.writes,
       log: quiet,
     });
-    const entry = createGitlabEntry({ cfg: { baseUrl: "https://gitlab.example.com", projects: ["a/b"], minAccessLevel: "developer", port: 0, reconcileSec: 60 } as never, api: api as never, db, inbox, sessions, outbox, log: quiet, review });
+    const entry = createGitlabEntry({
+      cfg: { baseUrl: "https://gitlab.example.com", projects: ["a/b"], minAccessLevel: "developer", port: 0, reconcileSec: 60 } as never,
+      api: api as never,
+      db,
+      inbox,
+      sessions,
+      outbox,
+      log: quiet,
+      review,
+    });
     const delivery = replyDelivery({ db, outbox, senders: { gitlab: gitlabReplySender(api as never, "https://gitlab.example.com") }, sessions, holder: "t", log: quiet, laneGapMs: 0 });
     const done = jobDoneHandler({ db, jobs, byKind: { review: review.handler, command: review.commandHandler }, log: quiet });
 
@@ -333,7 +363,9 @@ describe.skipIf(!admin)("ask on PostgreSQL", () => {
       await expect.poll(async () => (await rows<{ n: number }>("SELECT count(*)::int AS n FROM inbox_events WHERE state <> 'done'"))[0]!.n, { timeout: 5000, interval: 10 }).toBe(0);
       await worker.drain(1000);
       for (;;) {
-        await (await delivery.tick()).done;
+        await (
+          await delivery.tick()
+        ).done;
         await delivery.idle();
         if (!(await rows<{ n: number }>("SELECT count(*)::int AS n FROM reply_outbox WHERE state = 'pending'"))[0]!.n) break;
       }
@@ -346,7 +378,11 @@ describe.skipIf(!admin)("ask on PostgreSQL", () => {
       await entry.relayed({ project: "a/b", iid, noteId: n.id });
       return { iid, note: n, discussion: `d${n.id}` };
     }
-    const replies = (c: { iid: number; discussion: string }) => of(c.iid).find((d) => d.id === c.discussion)!.notes.slice(1).map((n) => n.body);
+    const replies = (c: { iid: number; discussion: string }) =>
+      of(c.iid)
+        .find((d) => d.id === c.discussion)!
+        .notes.slice(1)
+        .map((n) => n.body);
     const queued = () => rows<{ id: string; state: string; spec: Record<string, unknown> }>("SELECT id, state, spec FROM workspace_jobs ORDER BY seq");
 
     /** The runner's part, without the runner. */
@@ -358,7 +394,9 @@ describe.skipIf(!admin)("ask on PostgreSQL", () => {
         await inbox.add(t, { source: "job", dedupeKey: claimed.job.id, sessionId: claimed.job.sessionId, kind: "job_done", payload: { jobId: claimed.job.id } });
       });
     }
-    const ok = (answer: string, extra: object = {}) => (spec: { headSha: string }) => ({ schema_version: "1.0", status: "ok", command: "ask", answer, review: null, reviewed_commit: spec.headSha, warnings: [], ...extra });
+    const ok =
+      (answer: string, extra: object = {}) =>
+      (spec: { headSha: string }) => ({ schema_version: "1.0", status: "ok", command: "ask", answer, review: null, reviewed_commit: spec.headSha, warnings: [], ...extra });
     return { gl, review, entry, work, say, replies, queued, finish, ok };
   }
 
@@ -368,14 +406,19 @@ describe.skipIf(!admin)("ask on PostgreSQL", () => {
     await s.entry.relayed({ project: "a/b", iid: 1, noteId: c.note.id });
     await s.entry.reconcile(Date.now() + 5 * 60_000);
     await s.work();
-    expect(await s.queued()).toMatchObject([{ state: "queued", spec: { command: "ask", headSha: HEAD, lang: "en", question: "@moose ask why is this safe? password=[REDACTED]", reply: { discussionId: c.discussion, user: 2 } } }]);
+    expect(await s.queued()).toMatchObject([
+      { state: "queued", spec: { command: "ask", headSha: HEAD, lang: "en", question: "@moose ask why is this safe? password=[REDACTED]", reply: { discussionId: c.discussion, user: 2 } } },
+    ]);
     // The event again, before the job ends.
     await rows("UPDATE inbox_events SET state = 'queued' WHERE kind = 'gitlab_note'");
     await s.work();
     await s.finish(s.ok("Because of the check.", { coverage: { failed_chunks: 0, files_not_reviewed: ["big.py", "a`#1 <b>.py"], files_partially_reviewed: ["big.py"] } }));
     await s.work();
     expect(await s.queued()).toHaveLength(1);
-    expect(s.replies(c)).toEqual([expect.stringContaining("I will answer here."), expect.stringContaining("**Answer** about `aaaaaaaa`\n\nBecause of the check.\n\nFiles not read in full: 2.\n- `big.py`")]);
+    expect(s.replies(c)).toEqual([
+      expect.stringContaining("I will answer here."),
+      expect.stringContaining("**Answer** about `aaaaaaaa`\n\nBecause of the check.\n\nFiles not read in full: 2.\n- `big.py`"),
+    ]);
     expect(s.replies(c)[1]).not.toMatch(/why is this safe|#1|<b>/);
     expect(s.review.render()).toContain('moose_commands_total{command="ask",outcome="posted"} 1');
   });
@@ -467,7 +510,9 @@ describe.skipIf(!admin)("ask on PostgreSQL", () => {
   it("holds the limits across replicas asking at once", async () => {
     const s = setup();
     const made = await Promise.all(
-      Array.from({ length: 6 }, (_, i) => s.review.ask({ project: "a/b", iid: 1, note: { id: 500 + i, body: "@moose ask why?", system: false, author: { id: 2, username: "d" }, created_at: "" }, discussion: { id: "d" }, bare: false })),
+      Array.from({ length: 6 }, (_, i) =>
+        s.review.ask({ project: "a/b", iid: 1, note: { id: 500 + i, body: "@moose ask why?", system: false, author: { id: 2, username: "d" }, created_at: "" }, discussion: { id: "d" }, bare: false }),
+      ),
     );
     expect(made.filter((m) => m === "I will answer here.")).toHaveLength(1);
     expect(await s.queued()).toHaveLength(1);
@@ -475,7 +520,8 @@ describe.skipIf(!admin)("ask on PostgreSQL", () => {
 
   it("posts no refusal when a crash between enqueue and reply brings the event back", async () => {
     const s = setup();
-    const ask = () => s.review.ask({ project: "a/b", iid: 1, note: { id: 900, body: "@moose ask why?", system: false, author: { id: 2, username: "d" }, created_at: "" }, discussion: { id: "d" }, bare: false });
+    const ask = () =>
+      s.review.ask({ project: "a/b", iid: 1, note: { id: 900, body: "@moose ask why?", system: false, author: { id: 2, username: "d" }, created_at: "" }, discussion: { id: "d" }, bare: false });
     expect(await ask()).toBe("I will answer here.");
     // Every gate and limit now says no.
     Object.assign(s.gl, { writes: false, state: "merged", head: "d".repeat(40) });
@@ -545,7 +591,12 @@ describe.skipIf(!admin)("ask on PostgreSQL", () => {
     ["lines not in the diff", skipped("lines_not_in_diff"), "succeeded", "not in the diff"],
     ["a skipped run", skipped("policy"), "succeeded", "nothing to answer from"],
     ["an unreadable result", () => ({ junk: true }), "succeeded", "did not finish"],
-    ["an engine that reviewed instead", (spec: { headSha: string }) => ({ schema_version: "1.0", status: "ok", reviewed_commit: spec.headSha, review: { key_issues_to_review: [] } }), "succeeded", "did not finish (no answer)"],
+    [
+      "an engine that reviewed instead",
+      (spec: { headSha: string }) => ({ schema_version: "1.0", status: "ok", reviewed_commit: spec.headSha, review: { key_issues_to_review: [] } }),
+      "succeeded",
+      "did not finish (no answer)",
+    ],
     ["another commit", () => ({ schema_version: "1.0", status: "ok", command: "ask", answer: "a", reviewed_commit: "f".repeat(40) }), "succeeded", "New commits arrived"],
   ] as const)("tells the asker of %s", async (_, result, state, said) => {
     const s = setup();
@@ -653,7 +704,16 @@ writeFileSync(flag("--json-output"), JSON.stringify({ schema_version: "1.0", sta
 `,
       );
       chmodSync(engine, 0o700);
-      const queue = createJobQueue({ runners: { command01: { keys: [key], kinds: ["command"] }, review01: { keys: ["r".repeat(40)], kinds: ["review"] } }, db, jobs, inbox, mayClaim: async () => true, isDraining: () => false, log: quiet, pollWaitMs: 100 });
+      const queue = createJobQueue({
+        runners: { command01: { keys: [key], kinds: ["command"] }, review01: { keys: ["r".repeat(40)], kinds: ["review"] } },
+        db,
+        jobs,
+        inbox,
+        mayClaim: async () => true,
+        isDraining: () => false,
+        log: quiet,
+        pollWaitMs: 100,
+      });
       http = createServer((req, res) => void queue.route(req, res));
       await new Promise<void>((r) => http!.listen(0, "127.0.0.1", r));
       const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
@@ -665,9 +725,23 @@ writeFileSync(flag("--json-output"), JSON.stringify({ schema_version: "1.0", sta
       const refused = await fetch(`${url}/runners/v1/claim`, { method: "POST", headers: { authorization: `Bearer ${"r".repeat(40)}` }, body: JSON.stringify({ kind: "command" }) });
       expect(refused.status).toBe(403);
 
-      const config = reviewHostSchema.parse({ kind: "command", moose: { url, allowHttp: true }, gitlab: { url: "https://gitlab.example.com" }, projects: ["a/b"], engine: { command: [process.execPath, engine] } });
+      const config = reviewHostSchema.parse({
+        kind: "command",
+        moose: { url, allowHttp: true },
+        gitlab: { url: "https://gitlab.example.com" },
+        projects: ["a/b"],
+        engine: { command: [process.execPath, engine] },
+      });
       const stop = new AbortController();
-      const running = runQueueRunner({ url, allowHttp: true, key, kind: config.kind, execute: reviewHost({ config, env: { PATH: process.env.PATH, MOOSE_RUNNER_KEY: key, PR_AGENT_ARTIFACT_PATH: "/x" }, log: quiet }).execute, signal: stop.signal, log: quiet });
+      const running = runQueueRunner({
+        url,
+        allowHttp: true,
+        key,
+        kind: config.kind,
+        execute: reviewHost({ config, env: { PATH: process.env.PATH, MOOSE_RUNNER_KEY: key, PR_AGENT_ARTIFACT_PATH: "/x" }, log: quiet }).execute,
+        signal: stop.signal,
+        log: quiet,
+      });
       await expect.poll(async () => (await s.queued())[0]!.state, { timeout: 8000 }).toBe("succeeded");
       stop.abort();
       await running;

@@ -6,8 +6,7 @@ import { allSkills, selectSkills } from "../src/skills/registry.js";
 import type { Notifier, Task } from "../src/task.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" };
-const cfgFor = (env: Record<string, string> = {}, yaml = "") =>
-  loadConfig({ ...base, ...(yaml && { MOOSE_CONFIG: "f" }), ...env }, () => yaml);
+const cfgFor = (env: Record<string, string> = {}, yaml = "") => loadConfig({ ...base, ...(yaml && { MOOSE_CONFIG: "f" }), ...env }, () => yaml);
 const names = (disabled: string[]) => selectSkills(allSkills(), disabled).map((s) => s.name);
 
 describe("skills.disabled config", () => {

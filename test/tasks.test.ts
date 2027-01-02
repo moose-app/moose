@@ -41,9 +41,7 @@ it("gives a routine's next firing in its time zone, over DST changes too", () =>
 
 it("gives a suspended routine no next run", () => {
   const routine = { enabled: false, trigger: { schedule: "0 9 * * *", timeZone: "UTC" }, owner: { slack: "C1" }, delivery: { slack: [{ channel: "C2" }] } };
-  expect(routineSchedules({ daily: routine } as never)).toEqual([
-    { name: "daily", schedule: "0 9 * * *", timeZone: "UTC", enabled: false, nextRunAt: null, owner: "C1", targets: ["slack:C2"] },
-  ]);
+  expect(routineSchedules({ daily: routine } as never)).toEqual([{ name: "daily", schedule: "0 9 * * *", timeZone: "UTC", enabled: false, nextRunAt: null, owner: "C1", targets: ["slack:C2"] }]);
 });
 
 it("routes /api/v1/write-controls past the task API, whichever is listed first", async () => {
@@ -74,8 +72,16 @@ it("answers `tasks` by trigger, to the sender alone, and never by the model", as
   const routes = buildRoutes({ cfg: { routes: {} }, skills: [], context: () => undefined, notifier, log, tasks: () => ({ run: async (task) => `ran ${task.text}` }) });
   const route = routes.find((r) => r.name === "tasks")!;
   expect(route.offered!({} as never)).toBe(false);
-  for (const text of ["tasks", "tasks add", "tasks add check the quota."]) expect(route.triggers.some((t) => t.test(text)), text).toBe(true);
-  for (const text of ["what tasks are open?", "tasks are failing"]) expect(route.triggers.some((t) => t.test(text)), text).toBe(false);
+  for (const text of ["tasks", "tasks add", "tasks add check the quota."])
+    expect(
+      route.triggers.some((t) => t.test(text)),
+      text,
+    ).toBe(true);
+  for (const text of ["what tasks are open?", "tasks are failing"])
+    expect(
+      route.triggers.some((t) => t.test(text)),
+      text,
+    ).toBe(false);
   await new Router({ botName: "bot", notifier, routes, log }).handle({ id: "e", source: "slack", actor: { id: "U1" }, text: "tasks", reply: { kind: "slack", channel: "C1" } });
   expect(sent).toEqual([["U1", "ran tasks"]]);
 });
@@ -235,8 +241,7 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
   const enqueue = (sessionId: string) => tx((t) => jobs.enqueue(t, { idempotencyKey: randomUUID(), sessionId, kind: "code", spec: { goal: SECRET_TEXT } }));
   const claim = () => tx((t) => jobs.claim(t, { kind: "code", runnerId: "coder-1", ttlMs: 60_000 }));
   const finish = (lease: { jobId: string; epoch: number }, to: "succeeded" | "failed") => tx((t) => jobs.complete(t, lease, { state: to, result: { log: SECRET_TEXT } }));
-  const event = (sessionId: string, kind = "slack_message") =>
-    tx((t) => inbox.add(t, { source: "slack", dedupeKey: randomUUID(), sessionId, kind, payload: { text: SECRET_TEXT } }));
+  const event = (sessionId: string, kind = "slack_message") => tx((t) => inbox.add(t, { source: "slack", dedupeKey: randomUUID(), sessionId, kind, payload: { text: SECRET_TEXT } }));
 
   const call = async (path: string, o: RequestInit & { key?: string; actor?: string } = {}) => {
     const res = await fetch(`${base}${path}`, { ...o, headers: { authorization: `Bearer ${o.key ?? KEY}`, ...(o.actor && { "x-moose-actor": o.actor }) } });
@@ -280,7 +285,12 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     await event(sessionId);
     const got = (await tx((t) => inbox.claim(t, { holder: "pod", ttlMs: 60_000 })))!;
     await tx(async (t) => {
-      await inbox.fail(t, got.lease, got.events.map((e) => e.id), { error: SECRET_TEXT });
+      await inbox.fail(
+        t,
+        got.lease,
+        got.events.map((e) => e.id),
+        { error: SECRET_TEXT },
+      );
       await inbox.release(t, got.lease);
     });
     expect(await state(id)).toBe("failed");
@@ -305,9 +315,7 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
       await sessions.append(t, { sessionId, kind: "message", body: SECRET_TEXT, visibility: secret });
       await sessions.append(t, { sessionId, kind: "conclusion", body: "memory leak", visibility: org });
       await timers.schedule(t, { sessionId, key: "k", dueAt: new Date("2030-01-01T00:00:00Z"), purpose: SECRET_TEXT, data: { q: SECRET_TEXT } });
-      await pgTx(t).query("INSERT INTO reply_outbox (idempotency_key, session_id, target, body, state) VALUES ('r', $1, '{\"kind\":\"slack\"}', $2, 'sent')", [
-        sessionId, JSON.stringify(SECRET_TEXT),
-      ]);
+      await pgTx(t).query("INSERT INTO reply_outbox (idempotency_key, session_id, target, body, state) VALUES ('r', $1, '{\"kind\":\"slack\"}', $2, 'sent')", [sessionId, JSON.stringify(SECRET_TEXT)]);
       await new PgReplyOutbox().add(t, { idempotencyKey: "n", sessionId, target: { kind: "slack" }, body: {}, skip: "not allowed" });
     });
     await enqueue(sessionId);
@@ -342,7 +350,13 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     conforms("Runners", runners.body);
     expect(runners.body.runners[0]).toMatchObject({ name: "coder-1", online: true, running: [{ kind: "code" }] });
 
-    for (const [path, status] of [["/tasks?state=nope", 400], ["/tasks/x", 404], [`/tasks/${randomUUID()}/timeline`, 404], ["/nope", 404], [`/tasks/${id}/notes`, 405]] as const) {
+    for (const [path, status] of [
+      ["/tasks?state=nope", 400],
+      ["/tasks/x", 404],
+      [`/tasks/${randomUUID()}/timeline`, 404],
+      ["/nope", 404],
+      [`/tasks/${id}/notes`, 405],
+    ] as const) {
       const r = await call(path);
       expect([path, r.status]).toEqual([path, status]);
       conforms("Error", r.body);
@@ -363,7 +377,11 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     expect((await call(`/tasks/${id}`)).body).toMatchObject({ nextStep: { text: "roll back", by: "person" }, suggestedNextStep: "restart it" });
     const changes = (await call(`/tasks/${id}/timeline`)).body.items.filter((i: any) => i.type === "change");
     expect(changes.map((c: any) => [c.action, c.actor])).toEqual([
-      ["create", "test"], ["next_step", "agent"], ["note", "console:alex@example.com"], ["next_step", "console:alex@example.com"], ["suggest", "agent"],
+      ["create", "test"],
+      ["next_step", "agent"],
+      ["note", "console:alex@example.com"],
+      ["next_step", "console:alex@example.com"],
+      ["suggest", "agent"],
     ]);
     expect(changes[3]).toMatchObject({ before: { nextStep: "check the pods", by: "agent" }, after: { nextStep: "roll back", by: "person" } });
     expect(changes.every((c: any) => c.at)).toBe(true);
@@ -416,10 +434,7 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
       userIdentity: async () => ({ bot: false, deleted: false, guest: false, stranger: false, teamId: "T1", ...identity }),
     };
     return (text: string, thread?: string) =>
-      commands.run(
-        { id: "e", source: "slack", actor: { id: "U1" }, text, reply: { kind: "slack", channel: "CPRIVATE" }, ...(thread && { thread: { ts: thread } }) },
-        slack,
-      );
+      commands.run({ id: "e", source: "slack", actor: { id: "U1" }, text, reply: { kind: "slack", channel: "CPRIVATE" }, ...(thread && { thread: { ts: thread } }) }, slack);
   };
 
   it("refuses guests, external and app accounts, to read and to add", async () => {
@@ -556,7 +571,10 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     const [root, mid, leaf] = [await session(1), await session(2), await session(3)];
     const [high, low] = [await session(4), await session(5)];
     // Fixed ids, and the higher one made and merged first: only the id picks "low".
-    for (const [id, sid, title] of [["ffffffff-ffff-4fff-8fff-ffffffffffff", high, "high"], ["00000000-0000-4000-8000-000000000001", low, "low"]]) {
+    for (const [id, sid, title] of [
+      ["ffffffff-ffff-4fff-8fff-ffffffffffff", high, "high"],
+      ["00000000-0000-4000-8000-000000000001", low, "low"],
+    ]) {
       await sql(`INSERT INTO tasks (id, session_id, title, source) VALUES ('${id}', '${sid}', '${title}', 'slack')`);
     }
     await merge(high, mid);
@@ -580,9 +598,7 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     const read = await tx(async (t) => {
       // The counters also hold what this connection has not reported yet, so take the difference.
       const rowsRead = async () => {
-        const { rows } = await pgTx(t).query<{ n: number }>(
-          "SELECT sum(seq_tup_read + coalesce(idx_tup_fetch, 0))::int AS n FROM pg_stat_xact_user_tables WHERE relname IN ('tasks', 'sessions')",
-        );
+        const { rows } = await pgTx(t).query<{ n: number }>("SELECT sum(seq_tup_read + coalesce(idx_tup_fetch, 0))::int AS n FROM pg_stat_xact_user_tables WHERE relname IN ('tasks', 'sessions')");
         return rows[0]!.n;
       };
       const before = await rowsRead();
@@ -649,7 +665,12 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
       await event(sessionId);
       const got = (await tx((t) => inbox.claim(t, { holder: "pod", ttlMs: 60_000 })))!;
       await tx(async (t) => {
-        await inbox.fail(t, got.lease, got.events.map((e) => e.id), { error: "x" });
+        await inbox.fail(
+          t,
+          got.lease,
+          got.events.map((e) => e.id),
+          { error: "x" },
+        );
         await inbox.release(t, got.lease);
       });
     };
@@ -669,7 +690,11 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
     await event(b.sessionId);
     const got = (await tx((t) => inbox.claim(t, { holder: "pod", ttlMs: 60_000 })))!;
     await tx(async (t) => {
-      await inbox.complete(t, got.lease, got.events.map((e) => e.id));
+      await inbox.complete(
+        t,
+        got.lease,
+        got.events.map((e) => e.id),
+      );
       await inbox.release(t, got.lease);
     });
     await tx((t) => tasks.cancel(t, b.id, "test"));
@@ -787,35 +812,39 @@ describe.skipIf(!admin)("tasks on PostgreSQL", () => {
   });
 
   // Wall-clock: run it on a quiet machine, not among the suite on a shared runner.
-  it.runIf(process.env.MOOSE_TEST_PERF)("lists 5000 tasks with a P95 under 500 ms", async () => {
-    // Each with a finished job, four events and a sent reply; a tenth also with a queued job and a pending timer.
-    await tx(async (t) => {
-      const q = (text: string) => pgTx(t).query(text);
-      await q("CREATE TEMP TABLE seed ON COMMIT DROP AS SELECT gen_random_uuid() AS sid, n FROM generate_series(1, 5000) n");
-      await q("INSERT INTO sessions (id) SELECT sid FROM seed");
-      await q("INSERT INTO tasks (session_id, title, source) SELECT sid, 'task ' || n, 'alert' FROM seed");
-      await q("INSERT INTO session_leases (session_id) SELECT sid::text FROM seed");
-      await q("INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec, state) SELECT 'a' || n, sid, 'code', '{}', 'succeeded' FROM seed");
-      await q("INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec) SELECT 'b' || n, sid, 'code', '{}' FROM seed WHERE n % 10 = 0");
-      await q("INSERT INTO inbox_events (source, dedupe_key, session_id, kind, payload, state) SELECT 's', n || '-' || i, sid::text, 'k', '{}', 'done' FROM seed, generate_series(1, 4) i");
-      await q("INSERT INTO reply_outbox (idempotency_key, session_id, target, body, state) SELECT 'r' || n, sid::text, '{}', '{}', 'sent' FROM seed");
-      await q("INSERT INTO timers (key, session_id, due_at, purpose, data) SELECT 't' || n, sid::text, now() + interval '1 day', 'check', '{}' FROM seed WHERE n % 10 = 0");
-    });
-    await sql("ANALYZE");
-    const took: number[] = [];
-    for (let i = 0; i < 40; i++) {
+  it.runIf(process.env.MOOSE_TEST_PERF)(
+    "lists 5000 tasks with a P95 under 500 ms",
+    async () => {
+      // Each with a finished job, four events and a sent reply; a tenth also with a queued job and a pending timer.
+      await tx(async (t) => {
+        const q = (text: string) => pgTx(t).query(text);
+        await q("CREATE TEMP TABLE seed ON COMMIT DROP AS SELECT gen_random_uuid() AS sid, n FROM generate_series(1, 5000) n");
+        await q("INSERT INTO sessions (id) SELECT sid FROM seed");
+        await q("INSERT INTO tasks (session_id, title, source) SELECT sid, 'task ' || n, 'alert' FROM seed");
+        await q("INSERT INTO session_leases (session_id) SELECT sid::text FROM seed");
+        await q("INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec, state) SELECT 'a' || n, sid, 'code', '{}', 'succeeded' FROM seed");
+        await q("INSERT INTO workspace_jobs (idempotency_key, session_id, kind, spec) SELECT 'b' || n, sid, 'code', '{}' FROM seed WHERE n % 10 = 0");
+        await q("INSERT INTO inbox_events (source, dedupe_key, session_id, kind, payload, state) SELECT 's', n || '-' || i, sid::text, 'k', '{}', 'done' FROM seed, generate_series(1, 4) i");
+        await q("INSERT INTO reply_outbox (idempotency_key, session_id, target, body, state) SELECT 'r' || n, sid::text, '{}', '{}', 'sent' FROM seed");
+        await q("INSERT INTO timers (key, session_id, due_at, purpose, data) SELECT 't' || n, sid::text, now() + interval '1 day', 'check', '{}' FROM seed WHERE n % 10 = 0");
+      });
+      await sql("ANALYZE");
+      const took: number[] = [];
+      for (let i = 0; i < 40; i++) {
+        const started = performance.now();
+        const res = await call(i % 2 ? "/tasks?state=waiting_human,queued&limit=200" : "/tasks");
+        took.push(performance.now() - started);
+        expect(res.body.tasks.length).toBeGreaterThan(0);
+      }
+      const p95 = took.sort((a, b) => a - b)[Math.ceil(took.length * 0.95) - 1]!;
+      console.log(`task list, 5000 tasks: p95 ${p95.toFixed(0)} ms, max ${took.at(-1)!.toFixed(0)} ms`);
+      expect(p95).toBeLessThan(500);
+      await sql("UPDATE tasks SET updated_at = now() - interval '1 hour'");
+      for (const table of ["workspace_jobs", "inbox_events", "reply_outbox", "timers", "session_leases"]) await sql(`UPDATE ${table} SET changed_at = now() - interval '1 hour'`);
       const started = performance.now();
-      const res = await call(i % 2 ? "/tasks?state=waiting_human,queued&limit=200" : "/tasks");
-      took.push(performance.now() - started);
-      expect(res.body.tasks.length).toBeGreaterThan(0);
-    }
-    const p95 = took.sort((a, b) => a - b)[Math.ceil(took.length * 0.95) - 1]!;
-    console.log(`task list, 5000 tasks: p95 ${p95.toFixed(0)} ms, max ${took.at(-1)!.toFixed(0)} ms`);
-    expect(p95).toBeLessThan(500);
-    await sql("UPDATE tasks SET updated_at = now() - interval '1 hour'");
-    for (const table of ["workspace_jobs", "inbox_events", "reply_outbox", "timers", "session_leases"]) await sql(`UPDATE ${table} SET changed_at = now() - interval '1 hour'`);
-    const started = performance.now();
-    await tx((t) => tasks.changed(t));
-    console.log(`stream read with nothing changed: ${(performance.now() - started).toFixed(0)} ms`);
-  }, 60_000);
+      await tx((t) => tasks.changed(t));
+      console.log(`stream read with nothing changed: ${(performance.now() - started).toFixed(0)} ms`);
+    },
+    60_000,
+  );
 });

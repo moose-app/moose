@@ -175,8 +175,18 @@ export function compare(a: Results, b: Results): string {
   };
   const skipped = a.cases.length + b.cases.length - 2 * both.length;
   return [
-    line(a.name, pairs.map((p) => p[0])),
-    ...(a === b ? [] : [line(b.name, pairs.map((p) => p[1]))]),
+    line(
+      a.name,
+      pairs.map((p) => p[0]),
+    ),
+    ...(a === b
+      ? []
+      : [
+          line(
+            b.name,
+            pairs.map((p) => p[1]),
+          ),
+        ]),
     ...(skipped ? [`${skipped} results are of cases only one version ran, left out.`] : []),
     ...pairs
       .filter(([x, y]) => x.accepted !== y.accepted || x.verdict !== y.verdict)

@@ -15,7 +15,11 @@ import { loadConfig } from "../src/config/index.js";
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a" };
 const cfgOf = (policy = "", rest = "") =>
-  loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true, policy: { holdout: { ratio: 0 }${policy && `, ${policy}`} }${rest && `, ${rest}`} }\n`).admission;
+  loadConfig(
+    { ...base, MOOSE_CONFIG: "f" },
+    () =>
+      `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true, policy: { holdout: { ratio: 0 }${policy && `, ${policy}`} }${rest && `, ${rest}`} }\n`,
+  ).admission;
 const log = { info: () => {}, warn: () => {} } as never;
 const history = { flappingGroups: async () => undefined, firingOnCluster: async () => undefined } as never;
 
@@ -90,7 +94,12 @@ describe("a due reminder", () => {
   const down: Hit = { reason: "collection_down", note: "c", source: "check" };
   const flaps: Hit = { reason: "flapping", note: "f", source: "check" };
   const due = (hits: Hit[], reasons: string, extra = "", firstAskedAt = NOW) =>
-    decideByPolicy({ hits, alert: { name: "Rule", priority: 1, frequency_sec: 60 }, cfg: cfgOf(`p1: { alerts: ["*"], suppressReasons: [${reasons}] }${extra}`).policy, state: { ...state, firstAskedAt, reminderDue: true } });
+    decideByPolicy({
+      hits,
+      alert: { name: "Rule", priority: 1, frequency_sec: 60 },
+      cfg: cfgOf(`p1: { alerts: ["*"], suppressReasons: [${reasons}] }${extra}`).policy,
+      state: { ...state, firstAskedAt, reminderDue: true },
+    });
 
   it("goes out although another hit could hold it", () => {
     expect(due([down, dup], "duplicate, collection_down")).toEqual({ verdict: "annotate", reason: "duplicate", note: "d", source: "check" });
@@ -105,10 +114,12 @@ describe("a due reminder", () => {
   });
 
   it("holds an ungrouped alert for another hit, not as a duplicate", () => {
-    const ungrouped = (hits: Hit[]) =>
-      decideByPolicy({ hits, alert: { name: "Rule", priority: 2, frequency_sec: 60, ungrouped: true }, cfg: cfgOf().policy, state: { ...state, reminderDue: true } });
+    const ungrouped = (hits: Hit[]) => decideByPolicy({ hits, alert: { name: "Rule", priority: 2, frequency_sec: 60, ungrouped: true }, cfg: cfgOf().policy, state: { ...state, reminderDue: true } });
     expect(ungrouped([flaps, dup])).toMatchObject({ verdict: "annotate", reason: "duplicate" });
-    expect(decideByPolicy({ hits: [flaps, dup], alert: { name: "Rule", priority: 2, frequency_sec: 60, ungrouped: true }, cfg: cfgOf().policy, state })).toMatchObject({ verdict: "suppress", reason: "flapping" });
+    expect(decideByPolicy({ hits: [flaps, dup], alert: { name: "Rule", priority: 2, frequency_sec: 60, ungrouped: true }, cfg: cfgOf().policy, state })).toMatchObject({
+      verdict: "suppress",
+      reason: "flapping",
+    });
     expect(ungrouped([dup])).toMatchObject({ verdict: "annotate", reason: "duplicate" });
   });
 

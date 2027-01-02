@@ -42,14 +42,15 @@ export const investigateSchema = z.strictObject({
   // The metric query of "which versions ran": kube-state-metrics' container info, by cluster label and image label.
   versions: z
     .strictObject({
-      metric: z.string().regex(/^[a-zA-Z_:][a-zA-Z0-9_:]*$/, "not a metric's name").default("kube_pod_container_info"),
+      metric: z
+        .string()
+        .regex(/^[a-zA-Z_:][a-zA-Z0-9_:]*$/, "not a metric's name")
+        .default("kube_pod_container_info"),
       cluster: z.string().regex(LABEL, "not a label's name").default("cluster"),
       image: z.string().regex(LABEL, "not a label's name").default("image"),
     })
     .prefault({}),
-  repos: z
-    .record(repoName, investigateRepo)
-    .refine((r) => Object.keys(r).length > 0, "at least one repository"),
+  repos: z.record(repoName, investigateRepo).refine((r) => Object.keys(r).length > 0, "at least one repository"),
 });
 export type InvestigateConfig = z.infer<typeof investigateSchema>;
 
@@ -63,7 +64,8 @@ export function investigateIssues(cfg: { investigate?: InvestigateConfig | undef
     const at = (...p: (string | number)[]) => ["investigate", "repos", name, ...p];
     const hasImages = repo.images !== undefined;
     const hasAt = repo.at !== undefined;
-    if (hasImages === hasAt) issues.push({ path: at(hasImages ? "at" : "images"), message: hasImages ? "one of images and at: this repository has both" : "one of images and at: this repository has neither" });
+    if (hasImages === hasAt)
+      issues.push({ path: at(hasImages ? "at" : "images"), message: hasImages ? "one of images and at: this repository has both" : "one of images and at: this repository has neither" });
     if (repo.tag !== undefined) {
       if (!hasImages) issues.push({ path: at("tag"), message: "tag needs images: a repository pinned by time has no running version" });
       else if (repo.tag.split("{version}").length !== 2) issues.push({ path: at("tag"), message: "tag must contain {version} exactly once" });

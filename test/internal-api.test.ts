@@ -208,7 +208,10 @@ describe("internal API: /internal/v1/runs", () => {
 });
 
 describe("jobsApi config", () => {
-  const load = (y: string, e: Record<string, string> = env) => () => loadConfig({ ...e, MOOSE_CONFIG: "f" }, () => y);
+  const load =
+    (y: string, e: Record<string, string> = env) =>
+    () =>
+      loadConfig({ ...e, MOOSE_CONFIG: "f" }, () => y);
 
   it("needs a caller, and each caller's key in the env", () => {
     expect(load("jobsApi: { enabled: true }")).toThrow(/at least one caller/);

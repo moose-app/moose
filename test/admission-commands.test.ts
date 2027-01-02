@@ -22,7 +22,10 @@ const telemetry = startTelemetry({ exporter })!;
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a" };
 const cfgFor = (admission = "") => {
-  const cfg = loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`).admission;
+  const cfg = loadConfig(
+    { ...base, MOOSE_CONFIG: "f" },
+    () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`,
+  ).admission;
   return { ...cfg, policy: { ...cfg.policy, holdout: { ratio: 0 } } };
 };
 
@@ -230,7 +233,10 @@ describe("review", () => {
   const id = (n: number | string) => `adm_${String(n).padStart(32, "0")}`;
   const spans = async () => {
     await telemetry.flush();
-    return exporter.getFinishedSpans().filter((s) => s.name === "admission command").map((s) => s.attributes);
+    return exporter
+      .getFinishedSpans()
+      .filter((s) => s.name === "admission command")
+      .map((s) => s.attributes);
   };
   const fresh = async () => {
     await telemetry.flush();
@@ -245,7 +251,8 @@ describe("review", () => {
 
   it("refuses the whole command for a bad conclusion or id, no ids, or more than 50", () => {
     const ids = (n: number) => Array.from({ length: n }, (_, i) => id(i)).join(" ");
-    for (const t of ["", `maybe ${id(1)}`, "correct", `correct ${id(1)} nonsense`, "wrong adm_3f9a1c", `wrong ${id("g")}`, `unsure ${ids(51)}`]) expect(parseAdmissionCommand(`admission review ${t}`)).toEqual(usage);
+    for (const t of ["", `maybe ${id(1)}`, "correct", `correct ${id(1)} nonsense`, "wrong adm_3f9a1c", `wrong ${id("g")}`, `unsure ${ids(51)}`])
+      expect(parseAdmissionCommand(`admission review ${t}`)).toEqual(usage);
     expect(parseAdmissionCommand(`admission review unsure ${ids(50)} ${id(0)}`)).toMatchObject({ kind: "review" });
   });
 
@@ -255,7 +262,15 @@ describe("review", () => {
     const lookup = vi.spyOn(t.cache, "fpOf");
     const out = await t.commands.run(parseAdmissionCommand(`admission review correct ${id(1)} ${id(2)} ${id(1)}`)!, "UOP");
     expect(out).toBe("Recorded 2 decisions as `correct`.");
-    expect(await spans()).toEqual([id(1), id(2)].map((target) => ({ "moose.admission.command": "review", "moose.admission.target": target, "moose.admission.review": "correct", "moose.admission.result": "ok", "user.id": "UOP" })));
+    expect(await spans()).toEqual(
+      [id(1), id(2)].map((target) => ({
+        "moose.admission.command": "review",
+        "moose.admission.target": target,
+        "moose.admission.review": "correct",
+        "moose.admission.result": "ok",
+        "user.id": "UOP",
+      })),
+    );
     expect(t.logs).toEqual([id(1), id(2)].map((target) => ({ m: "admission command", command: "review", target, user: "UOP", result: "ok", review: "correct" })));
     expect(lookup).not.toHaveBeenCalled();
   });
@@ -291,7 +306,13 @@ describe("the route", () => {
     const chat = vi.fn(async () => ({ text: "", usage: { promptTokens: 1, completionTokens: 1 } }));
     const router = routerFor({ botName: "moose", notifier, log: pino({ level: "silent" }), skills: [], context: () => undefined, llm: { chat }, admission: () => t.commands });
     const task = (text: string, user = "UOP") => ({
-      id: "e1", source: "slack" as const, actor: { id: user }, text, triggerTs: "2", reply: { kind: "slack" as const, channel: "C1", threadTs: "1" }, thread: { ts: "1" },
+      id: "e1",
+      source: "slack" as const,
+      actor: { id: user },
+      text,
+      triggerTs: "2",
+      reply: { kind: "slack" as const, channel: "C1", threadTs: "1" },
+      thread: { ts: "1" },
     });
     return { t, router, notifier, task, ephemeral, publicReplies, chat };
   }
@@ -320,13 +341,26 @@ describe("the route", () => {
   const ts = "2";
   const places = [
     { place: "a DM", extra: { dm: true, reply: { kind: "slack" as const, channel: "D1", threadTs: ts } }, via: "reply", target: { kind: "slack", channel: "D1", threadTs: ts } },
-    { place: "a thread in a DM", extra: { dm: true, thread: { ts: "1" }, reply: { kind: "slack" as const, channel: "D1", threadTs: "1" } }, via: "reply", target: { kind: "slack", channel: "D1", threadTs: "1" } },
-    { place: "a channel thread", extra: { thread: { ts: "1" }, reply: { kind: "slack" as const, channel: "C1", threadTs: "1" } }, via: "ephemeral", target: { kind: "slack", channel: "C1", threadTs: "1" } },
+    {
+      place: "a thread in a DM",
+      extra: { dm: true, thread: { ts: "1" }, reply: { kind: "slack" as const, channel: "D1", threadTs: "1" } },
+      via: "reply",
+      target: { kind: "slack", channel: "D1", threadTs: "1" },
+    },
+    {
+      place: "a channel thread",
+      extra: { thread: { ts: "1" }, reply: { kind: "slack" as const, channel: "C1", threadTs: "1" } },
+      via: "ephemeral",
+      target: { kind: "slack", channel: "C1", threadTs: "1" },
+    },
     { place: "a top-level channel message", extra: { reply: { kind: "slack" as const, channel: "C1", threadTs: ts } }, via: "ephemeral", target: { kind: "slack", channel: "C1" } },
   ];
 
   it.each(places)("answers in $place where Slack shows it, permitted or not", async ({ extra, via, target }) => {
-    for (const [user, text] of [["UOP", /back on/], ["UNOPE", /permission/]] as const) {
+    for (const [user, text] of [
+      ["UOP", /back on/],
+      ["UNOPE", /permission/],
+    ] as const) {
       const s = setup(["UOP"]);
       await s.router.handle({ id: "e1", source: "slack", actor: { id: user }, text: "admission on Rule", triggerTs: ts, ...extra });
       const { reply, ephemeral } = s.notifier;
@@ -405,7 +439,12 @@ describe("with Redis", () => {
   it("a failing Redis is result error, not ok", async () => {
     const t = withRedis(true);
     const logs: object[] = [];
-    const cmds = new AdmissionCommands({ operators: ["UOP"], cache: new RedisAdmissionCache(t.r.client, silent), state: new RedisAdmissionState(t.r.client, silent), log: { info: (o: object) => logs.push(o), warn: () => {} } as never });
+    const cmds = new AdmissionCommands({
+      operators: ["UOP"],
+      cache: new RedisAdmissionCache(t.r.client, silent),
+      state: new RedisAdmissionState(t.r.client, silent),
+      log: { info: (o: object) => logs.push(o), warn: () => {} } as never,
+    });
     expect(await cmds.run({ kind: "off", rule: "Rule", sec: 600 }, "UOP")).toMatch(/failed/);
     expect(logs).toContainEqual(expect.objectContaining({ command: "off", result: "error" }));
   });
@@ -413,7 +452,15 @@ describe("with Redis", () => {
   it("a failed verdict delete after the marker is written still reports ok", async () => {
     const t = withRedis();
     const first = await t.ask();
-    const cache = new RedisAdmissionCache({ ...(t.r.client as object), del: async () => { throw new Error("down"); } } as never, silent);
+    const cache = new RedisAdmissionCache(
+      {
+        ...(t.r.client as object),
+        del: async () => {
+          throw new Error("down");
+        },
+      } as never,
+      silent,
+    );
     const cmds = new AdmissionCommands({ operators: ["UOP"], cache, state: new RedisAdmissionState(t.r.client, silent), log: silent });
     expect(await cmds.run({ kind: "release", id: first.id }, "UOP")).toContain("Released");
     expect(await t.ask()).toMatchObject({ reason: "released" });

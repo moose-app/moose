@@ -86,10 +86,7 @@ export class PgIncidentRecords {
   }
 
   async published(tx: Tx, r: IncidentRecord): Promise<void> {
-    await pgTx(tx).query(
-      "UPDATE incident_records SET state = 'published', published_at = now(), published_revision = revision, publishing_until = NULL, updated_at = now() WHERE id = $1",
-      [r.id],
-    );
+    await pgTx(tx).query("UPDATE incident_records SET state = 'published', published_at = now(), published_revision = revision, publishing_until = NULL, updated_at = now() WHERE id = $1", [r.id]);
   }
 
   /** Drops records unchanged for as long as session content is kept. */

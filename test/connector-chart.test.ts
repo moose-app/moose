@@ -23,9 +23,26 @@ describe.skipIf(!helm)("connector chart, rendered", () => {
     expect(pod.serviceAccountName).toBeUndefined();
     expect(pod.securityContext).toMatchObject({ runAsNonRoot: true, seccompProfile: { type: "RuntimeDefault" } });
     expect(pod.containers).toHaveLength(1);
-    expect(pod.containers[0]).toMatchObject({ command: ["node", "dist/index.js"], args: ["connector"], securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } } });
-    expect(pod.containers[0].env.map((e: { name: string }) => e.name)).toEqual(["MOOSE_CONNECTOR_CONFIG", "MOOSE_CONNECTOR_KEY", "GITLAB_TOKEN", "GITLAB_PUBLISH_TOKEN", "GITLAB_WEBHOOK_SECRET", "NODE_EXTRA_CA_CERTS", "LOG_LEVEL"]);
-    expect(connectorSchema.parse(parse(kind(docs, "ConfigMap")!.data["connector.yaml"])).gitlab).toMatchObject({ projects: ["group/app"], allow: ["read", "comment", "publish"], branchPrefix: "moose/", webhook: { port: 3003 } });
+    expect(pod.containers[0]).toMatchObject({
+      command: ["node", "dist/index.js"],
+      args: ["connector"],
+      securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
+    });
+    expect(pod.containers[0].env.map((e: { name: string }) => e.name)).toEqual([
+      "MOOSE_CONNECTOR_CONFIG",
+      "MOOSE_CONNECTOR_KEY",
+      "GITLAB_TOKEN",
+      "GITLAB_PUBLISH_TOKEN",
+      "GITLAB_WEBHOOK_SECRET",
+      "NODE_EXTRA_CA_CERTS",
+      "LOG_LEVEL",
+    ]);
+    expect(connectorSchema.parse(parse(kind(docs, "ConfigMap")!.data["connector.yaml"])).gitlab).toMatchObject({
+      projects: ["group/app"],
+      allow: ["read", "comment", "publish"],
+      branchPrefix: "moose/",
+      webhook: { port: 3003 },
+    });
     expect(kind(docs, "Ingress")!.spec.rules[0].http.paths.map((p: { path: string }) => p.path)).toEqual(["/gitlab/webhook"]);
   });
 
@@ -52,9 +69,19 @@ describe.skipIf(!helm)("connector chart, rendered", () => {
   });
 
   it("opens the bot's relay port and routes /connectors/v1/, with no webhook ingress required behind a connector", () => {
-    const bot = (...set: string[]) => template([
+    const bot = (...set: string[]) =>
+      template([
         "deploy/helm/moose",
-        ...["image.repository=r", "image.tag=t", "existingSecret=s", "peerRelay.ingress.enabled=true", "networkPolicy.enabled=true", "networkPolicy.slack[0].ipBlock.cidr=10.0.0.0/8", "networkPolicy.peerRelay[0].ipBlock.cidr=10.0.0.0/8", ...set].flatMap((s) => ["--set", s]),
+        ...[
+          "image.repository=r",
+          "image.tag=t",
+          "existingSecret=s",
+          "peerRelay.ingress.enabled=true",
+          "networkPolicy.enabled=true",
+          "networkPolicy.slack[0].ipBlock.cidr=10.0.0.0/8",
+          "networkPolicy.peerRelay[0].ipBlock.cidr=10.0.0.0/8",
+          ...set,
+        ].flatMap((s) => ["--set", s]),
       ]);
     const docs = bot("config.connectors.site1.keyFromEnv=KEY", "config.gitlab.baseUrl=https://gitlab.example.com", "config.gitlab.via=site1", "config.database.urlFromEnv=DATABASE_URL");
     const relay = docs.find((d) => d.kind === "Ingress" && d.metadata.name.endsWith("-relay"))!;

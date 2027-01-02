@@ -177,12 +177,7 @@ function k8sTool(o: {
 /** What came from the cluster is data; it cannot close the tag around it. */
 const fence = (cluster: string, body: string) => `<cluster_data cluster="${cluster}" untrusted="true">${body.replace(/<(\/?\s*cluster_data)/gi, "&lt;$1")}</cluster_data>`;
 
-function renderData(
-  cluster: string,
-  query: ClusterQuery,
-  full: Extract<ClusterResult, { ok: true }>["data"],
-  maxChars: number,
-): { text: string; truncated: boolean } | undefined {
+function renderData(cluster: string, query: ClusterQuery, full: Extract<ClusterResult, { ok: true }>["data"], maxChars: number): { text: string; truncated: boolean } | undefined {
   // The cut is made in whole items or lines here, not by characters later.
   const d = fitData(full, maxChars);
   if (d.truncated && !d.items?.length && !d.log) return undefined;

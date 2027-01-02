@@ -90,7 +90,10 @@ export class PgSubjects {
 export const subjectRecords: Expiring = {
   async purge(tx) {
     let most = 0;
-    for (const [table, key, at] of [["agent_subjects", "(agent, subject)", "changed_at"], ["wrong_answers", "answer", "created_at"]] as const) {
+    for (const [table, key, at] of [
+      ["agent_subjects", "(agent, subject)", "changed_at"],
+      ["wrong_answers", "answer", "created_at"],
+    ] as const) {
       const old = `SELECT ${key.replace(/[()]/g, "")} FROM ${table} WHERE ${at} < now() - make_interval(days => $1) LIMIT $2`;
       most = Math.max(most, (await pgTx(tx).query(`DELETE FROM ${table} WHERE ${key} IN (${old})`, [RETENTION_DAYS, PURGE_BATCH])).rowCount ?? 0);
     }

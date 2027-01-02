@@ -10,9 +10,7 @@ const single = () => load("single-admit.request.json") as Record<string, any>;
 
 describe("admission contract fixtures", () => {
   it("has the six shared cases", () => {
-    expect(cases).toEqual(
-      ["annotate", "missing-group", "multi-38-groups", "single-admit", "suppress-p1", "unknown-verdict"],
-    );
+    expect(cases).toEqual(["annotate", "missing-group", "multi-38-groups", "single-admit", "suppress-p1", "unknown-verdict"]);
   });
 
   it.each(cases)("%s request parses", (c) => {
@@ -175,4 +173,3 @@ describe("admission boundaries", () => {
     expect(ok(withResults(501))).toBe(false);
   });
 });
-

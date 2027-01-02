@@ -106,7 +106,26 @@ const COLUMNS = `id, type, cluster, coalesce(namespace, '') AS namespace, coales
   thread_ts AS "threadTs", run_call AS "runCall", flow_id AS "flowId", created_at AS "createdAt", expires_at AS "expiresAt", NOT ${TIMELY} AS expired, state,
   card_ts AS "cardTs", approver, decided_at AS "decidedAt", executor, target_version AS version, ${VERSION_DUE} AS "versionDue"`;
 
-export type NewAction = Pick<Action, "type" | "cluster" | "namespace" | "name" | "route" | "params" | "targets" | "production" | "paramsHash" | "service" | "environment" | "requester" | "reason" | "evidence" | "channel" | "threadTs" | "runCall">;
+export type NewAction = Pick<
+  Action,
+  | "type"
+  | "cluster"
+  | "namespace"
+  | "name"
+  | "route"
+  | "params"
+  | "targets"
+  | "production"
+  | "paramsHash"
+  | "service"
+  | "environment"
+  | "requester"
+  | "reason"
+  | "evidence"
+  | "channel"
+  | "threadTs"
+  | "runCall"
+>;
 
 export class PgActions {
   /** `approved`: nobody is asked, and the queue's worker takes it at once. */
@@ -116,8 +135,28 @@ export class PgActions {
          route, params, targets, production, state, decided_at, due_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, clock_timestamp() + make_interval(mins => $15), $16, $17, $18, $19, $20,
          CASE WHEN $20 = 'approved' THEN clock_timestamp() END, CASE WHEN $20 = 'approved' THEN clock_timestamp() END) RETURNING ${COLUMNS}`,
-      [a.type, a.cluster, a.namespace || null, a.name || null, a.paramsHash, a.service, a.environment, a.requester, a.reason, JSON.stringify(a.evidence), a.channel, a.threadTs, a.runCall ?? null, flow.getStore() ?? null, ttlMinutes,
-        a.route, JSON.stringify(a.params), a.targets, a.production, state],
+      [
+        a.type,
+        a.cluster,
+        a.namespace || null,
+        a.name || null,
+        a.paramsHash,
+        a.service,
+        a.environment,
+        a.requester,
+        a.reason,
+        JSON.stringify(a.evidence),
+        a.channel,
+        a.threadTs,
+        a.runCall ?? null,
+        flow.getStore() ?? null,
+        ttlMinutes,
+        a.route,
+        JSON.stringify(a.params),
+        a.targets,
+        a.production,
+        state,
+      ],
     );
     return rows[0]!;
   }
@@ -210,7 +249,10 @@ export class PgActions {
   /** Those, of `ids` if given, first approved first, locked. */
   async approved(tx: Tx, cluster: string, types: readonly string[], ids?: readonly string[]): Promise<Action[]> {
     return (
-      await pgTx(tx).query<Action>(`SELECT ${COLUMNS} FROM actions WHERE cluster = $1 AND type = ANY($2) AND state = 'approved' AND ($3::uuid[] IS NULL OR id = ANY($3)) ORDER BY decided_at FOR UPDATE`, [cluster, types, ids ?? null])
+      await pgTx(tx).query<Action>(
+        `SELECT ${COLUMNS} FROM actions WHERE cluster = $1 AND type = ANY($2) AND state = 'approved' AND ($3::uuid[] IS NULL OR id = ANY($3)) ORDER BY decided_at FOR UPDATE`,
+        [cluster, types, ids ?? null],
+      )
     ).rows;
   }
 
@@ -304,7 +346,22 @@ export class PgActions {
     await pgTx(tx).query(
       `INSERT INTO action_audit (action_id, event, actor, requester, approver, self_approved, type, cluster, service, namespace, name, params_hash, evidence, detail)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-      [a.id, event, actor, a.requester, approver, approver === null ? null : approver === a.requester, a.type, a.cluster, a.service, a.namespace || null, a.name || null, a.paramsHash, JSON.stringify(a.evidence), detail ?? null],
+      [
+        a.id,
+        event,
+        actor,
+        a.requester,
+        approver,
+        approver === null ? null : approver === a.requester,
+        a.type,
+        a.cluster,
+        a.service,
+        a.namespace || null,
+        a.name || null,
+        a.paramsHash,
+        JSON.stringify(a.evidence),
+        detail ?? null,
+      ],
     );
   }
 

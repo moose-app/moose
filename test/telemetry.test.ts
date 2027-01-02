@@ -7,7 +7,20 @@ import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
 import { agentChatRequest } from "../src/agent/index.js";
 import { resilientStream } from "../src/runs/stream.js";
 import { scripted, type Reply } from "./fake-stream.js";
-import { endChatSpan, endRoutineSpan, endRunSpan, endTriageSpan, inSpan, MAX_PROMPT_CHARS, recordedPrompt, startChatSpan, startRoutineSpan, startRunSpan, startTriageSpan, ToolSpans } from "../src/telemetry/spans.js";
+import {
+  endChatSpan,
+  endRoutineSpan,
+  endRunSpan,
+  endTriageSpan,
+  inSpan,
+  MAX_PROMPT_CHARS,
+  recordedPrompt,
+  startChatSpan,
+  startRoutineSpan,
+  startRunSpan,
+  startTriageSpan,
+  ToolSpans,
+} from "../src/telemetry/spans.js";
 import { PiLlmClient } from "../src/llm/client.js";
 import { createLlmModels } from "../src/llm/models.js";
 import { loadConfig } from "../src/config/index.js";
@@ -36,8 +49,12 @@ const messages = (s: ReadableSpan, key: "input" | "output") => JSON.parse(String
 
 const msg = (over: object = {}) =>
   ({
-    role: "assistant", content: [{ type: "text", text: "ok" }], stopReason: "stop", model: "m1",
-    usage: { input: 30, output: 7, cacheRead: 0, cacheWrite: 0, totalTokens: 37 }, ...over,
+    role: "assistant",
+    content: [{ type: "text", text: "ok" }],
+    stopReason: "stop",
+    model: "m1",
+    usage: { input: 30, output: 7, cacheRead: 0, cacheWrite: 0, totalTokens: 37 },
+    ...over,
   }) as never;
 
 /** The chat-span wiring both agent paths (createAgent, the RunManager's runner) share: resilientStream + onAttempt. */
@@ -82,10 +99,7 @@ describe("telemetry config", () => {
     expect(loadConfig(base).telemetry.captureContent).toBe(false);
     expect(loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => "telemetry:\n  captureContent: true\n").telemetry.captureContent).toBe(true);
     expect(loadConfig({ ...base, OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "TRUE" }).telemetry.captureContent).toBe(true);
-    expect(
-      loadConfig({ ...base, MOOSE_CONFIG: "f", OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "false" }, () => "telemetry:\n  captureContent: true\n")
-        .telemetry.captureContent,
-    ).toBe(false);
+    expect(loadConfig({ ...base, MOOSE_CONFIG: "f", OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: "false" }, () => "telemetry:\n  captureContent: true\n").telemetry.captureContent).toBe(false);
   });
 });
 
@@ -99,14 +113,22 @@ describe("telemetry resource", () => {
     vi.stubEnv("OTEL_SERVICE_NAME", "moose-staging");
     vi.stubEnv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=prod,team=sre");
     expect(telemetryResource().attributes).toMatchObject({
-      "service.name": "moose-staging", "deployment.environment": "prod", team: "sre",
+      "service.name": "moose-staging",
+      "deployment.environment": "prod",
+      team: "sre",
     });
   });
 });
 
 describe("message helpers", () => {
   it("counts thinking characters and renders text and tool calls", () => {
-    const m = { content: [{ type: "thinking", thinking: "hmm" }, { type: "text", text: "a" }, { type: "toolCall", name: "q", arguments: { x: 1 } }] } as never;
+    const m = {
+      content: [
+        { type: "thinking", thinking: "hmm" },
+        { type: "text", text: "a" },
+        { type: "toolCall", name: "q", arguments: { x: 1 } },
+      ],
+    } as never;
     expect(thinkingChars(m)).toBe(3);
     expect(messageText(m)).toBe('a\nq({"x":1})');
     expect(messageText({ content: "plain" })).toBe("plain");
@@ -129,11 +151,19 @@ describe("traces", () => {
       run: async (_task, ctx) => void (await ctx.llm.chat([{ role: "user", content: "secret thread" }], { purpose: "answer" })),
     };
     const task: Task = {
-      id: "T1", source: "slack", actor: { id: "U1" }, text: "hello",
-      reply: { kind: "slack", channel: "C1", threadTs: "100" }, thread: { ts: "100" },
+      id: "T1",
+      source: "slack",
+      actor: { id: "U1" },
+      text: "hello",
+      reply: { kind: "slack", channel: "C1", threadTs: "100" },
+      thread: { ts: "100" },
     };
     const router = routerFor({
-      botName: "moose", notifier: { reply: async () => {}, react: async () => {} }, skills: [skill], llm, log,
+      botName: "moose",
+      notifier: { reply: async () => {}, react: async () => {} },
+      skills: [skill],
+      llm,
+      log,
       context: () => ({ llm }) as unknown as SkillContext,
     });
     await router.handle(task);
@@ -145,8 +175,16 @@ describe("traces", () => {
     const [intent] = byName("intent");
     const chats = byName("chat m1");
     expect(root!.attributes).toMatchObject({
-      "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": "slack", "gen_ai.agent.id": "slack", "moose.bot.name": "moose",
-      "moose.task.id": "T1", "moose.route": "echo", "moose.skill": "echo", "user.id": "U1", "gen_ai.conversation.id": "C1:100", "session.id": "C1:100",
+      "gen_ai.operation.name": "invoke_agent",
+      "gen_ai.agent.name": "slack",
+      "gen_ai.agent.id": "slack",
+      "moose.bot.name": "moose",
+      "moose.task.id": "T1",
+      "moose.route": "echo",
+      "moose.skill": "echo",
+      "user.id": "U1",
+      "gen_ai.conversation.id": "C1:100",
+      "session.id": "C1:100",
     });
     expect(chats).toHaveLength(3); // router + a failed attempt + its retry: each billed call is its own span
     expect(chats.every((s) => s.attributes["gen_ai.conversation.id"] === "C1:100")).toBe(true);
@@ -157,15 +195,29 @@ describe("traces", () => {
 
     const [routing, failed, answer] = chats;
     expect(intent!.parentSpanContext?.spanId).toBe(root!.spanContext().spanId);
-    expect(intent!.attributes).toMatchObject({ "moose.intent.route": "echo", "moose.intent.kind": "code", "moose.intent.via": "llm", "moose.intent.skill": "echo", "moose.intent.matched": true, "moose.intent.files": 0, "moose.intent.bound": false });
+    expect(intent!.attributes).toMatchObject({
+      "moose.intent.route": "echo",
+      "moose.intent.kind": "code",
+      "moose.intent.via": "llm",
+      "moose.intent.skill": "echo",
+      "moose.intent.matched": true,
+      "moose.intent.files": 0,
+      "moose.intent.bound": false,
+    });
     expect(skillSpan!.attributes).toMatchObject({ "moose.route": "echo", "moose.route.kind": "code" });
     expect(routing!.parentSpanContext?.spanId).toBe(intent!.spanContext().spanId);
     expect(routing!.attributes).toMatchObject({ "moose.llm.purpose": "router", "moose.llm.chain": "gate", "gen_ai.output.type": "json" });
     expect(failed!.status).toMatchObject({ code: 2, message: "503 upstream" });
     expect(answer!.parentSpanContext?.spanId).toBe(skillSpan!.spanContext().spanId);
     expect(answer!.attributes).toMatchObject({
-      "gen_ai.request.model": "m1", "gen_ai.response.model": "m1", "moose.llm.purpose": "answer", "moose.llm.chain": "summary", "moose.llm.attempt": 1,
-      "gen_ai.usage.input_tokens": 30, "gen_ai.usage.output_tokens": 7, "llm.usage.total_tokens": 37,
+      "gen_ai.request.model": "m1",
+      "gen_ai.response.model": "m1",
+      "moose.llm.purpose": "answer",
+      "moose.llm.chain": "summary",
+      "moose.llm.attempt": 1,
+      "gen_ai.usage.input_tokens": 30,
+      "gen_ai.usage.output_tokens": 7,
+      "llm.usage.total_tokens": 37,
       "gen_ai.response.finish_reasons": ["stop"],
     });
     expect(Object.keys(answer!.attributes).some((k) => /^gen_ai\.(prompt|completion|input\.messages|output\.messages)/.test(k))).toBe(false);
@@ -182,7 +234,11 @@ describe("intent traces", () => {
       .mockResolvedValueOnce(msg({ content: [{ type: "text", text: '{"route":"deploy"}' }] }));
     const llm = new PiLlmClient({ complete, timeoutMs: 1000, maxRetries: 0, policy });
     const router = routerFor({
-      botName: "moose", notifier: { reply: async () => {}, react: async () => {} }, skills: [], llm, log,
+      botName: "moose",
+      notifier: { reply: async () => {}, react: async () => {} },
+      skills: [],
+      llm,
+      log,
       context: () => ({ llm }) as unknown as SkillContext,
     });
     await router.handle({ id: "T2", source: "slack", actor: { id: "U1" }, text: "deploy it", reply: { kind: "slack", channel: "C1" } });
@@ -198,9 +254,15 @@ describe("traces with content", () => {
   it("records prompts and the reply when captureContent is on", async () => {
     const llm = new PiLlmClient({ complete: vi.fn().mockResolvedValue(msg()), timeoutMs: 1000, maxRetries: 0, policy, captureContent: true });
     exporter.reset();
-    await llm.chat([{ role: "system", content: "sys" }, { role: "user", content: "hi" }]);
+    await llm.chat([
+      { role: "system", content: "sys" },
+      { role: "user", content: "hi" },
+    ]);
     const [span] = (await flushed()).filter((s) => s.name === "chat m1");
-    expect(messages(span!, "input")).toEqual([{ role: "system", content: "sys" }, { role: "user", content: "hi" }]);
+    expect(messages(span!, "input")).toEqual([
+      { role: "system", content: "sys" },
+      { role: "user", content: "hi" },
+    ]);
     expect(messages(span!, "output")).toEqual([{ role: "assistant", content: "ok", parts: [{ type: "text", content: "ok" }], finish_reason: "stop" }]);
     expect(Object.keys(span!.attributes).some((k) => k.startsWith("gen_ai.prompt.") || k.startsWith("gen_ai.completion."))).toBe(false);
   });
@@ -295,11 +357,16 @@ describe("agent traces", () => {
       content: [{ type: "toolCall", id: "1", name: "search", arguments: { q: "disk" } }],
       stopReason: "toolUse",
     });
-    const s = await tracedAgentStream(scripted([reply]), { captureContent: true, effort: "high" })({ id: "m1" } as never, { messages: [{ role: "user", content: "why is disk full?", timestamp: 0 }] } as never);
+    const s = await tracedAgentStream(scripted([reply]), { captureContent: true, effort: "high" })(
+      { id: "m1" } as never,
+      { messages: [{ role: "user", content: "why is disk full?", timestamp: 0 }] } as never,
+    );
     await s.result();
     const [span] = (await flushed()).filter((x) => x.name === "chat m1");
     expect(span!.attributes).toMatchObject({
-      "moose.llm.purpose": "agent", "moose.llm.chain": "agent", "moose.llm.effort": "high",
+      "moose.llm.purpose": "agent",
+      "moose.llm.chain": "agent",
+      "moose.llm.effort": "high",
       "gen_ai.response.finish_reasons": ["tool_calls"],
       "gen_ai.usage.input_tokens": 30,
     });
@@ -355,17 +422,28 @@ describe("tracing never fails the traced work", () => {
 
   it("lets a PiLlmClient call succeed when its reply cannot be traced", async () => {
     // A thinking block without text: only the span reads it (to count thinking characters).
-    const odd = msg({ content: [{ type: "text", text: "ok" }, { type: "thinking", thinking: null }] });
+    const odd = msg({
+      content: [
+        { type: "text", text: "ok" },
+        { type: "thinking", thinking: null },
+      ],
+    });
     const llm = new PiLlmClient({ complete: vi.fn().mockResolvedValue(odd), timeoutMs: 1000, maxRetries: 0, policy });
     await expect(llm.chat([{ role: "user", content: "hi" }])).resolves.toMatchObject({ text: "ok" });
   });
 
   it("marks the widened repeat of an attempt", async () => {
-    const complete = vi.fn().mockResolvedValueOnce(msg({ content: [] })).mockResolvedValueOnce(msg());
+    const complete = vi
+      .fn()
+      .mockResolvedValueOnce(msg({ content: [] }))
+      .mockResolvedValueOnce(msg());
     const llm = new PiLlmClient({ complete, timeoutMs: 1000, maxRetries: 0, maxTokensCap: 4096, policy });
     await llm.chat([{ role: "user", content: "hi" }], { maxTokens: 100 });
     const spans = (await flushed()).filter((s) => s.name === "chat m1");
-    expect(spans.map((s) => [s.attributes["moose.llm.attempt"], s.attributes["moose.llm.widened"]])).toEqual([[0, undefined], [0, true]]);
+    expect(spans.map((s) => [s.attributes["moose.llm.attempt"], s.attributes["moose.llm.widened"]])).toEqual([
+      [0, undefined],
+      [0, true],
+    ]);
   });
 
   it("retries an error reply without content, closing its span", async () => {
@@ -398,7 +476,11 @@ describe("tracing never fails the traced work", () => {
     const thrown = { code: 7 };
     await expect(inSpan("skill a", {}, async () => Promise.reject(thrown))).rejects.toBe(thrown);
     const err = new TypeError("bad input");
-    await expect(inSpan("skill b", {}, async () => { throw err; })).rejects.toBe(err);
+    await expect(
+      inSpan("skill b", {}, async () => {
+        throw err;
+      }),
+    ).rejects.toBe(err);
     const [a, b] = (await flushed()).filter((s) => s.name.startsWith("skill "));
     // A thrown non-Error is not an LLM error.
     expect(a!.attributes["error.type"]).toBe("error");
@@ -434,7 +516,14 @@ describe("span secrets", () => {
     tools.start({ id: "c2", name: "fetch", args: { q: said } });
     tools.closeAll("aborted");
     endRoutineSpan(startRoutineSpan({ name: "daily", period: "p1", kind: "agent", dryRun: false, holder: "a" }), { state: "failed", degraded: false, reason: said });
-    const triage = startTriageSpan({ record: "rec", sessionId: "s1", firing: "f", requested: false, channel: "C1", alert: { id: "a1", identity: "exact", name: "Rule", org: "o", status: "firing", priority: 3, baseUrl: "https://o2.example.com" } });
+    const triage = startTriageSpan({
+      record: "rec",
+      sessionId: "s1",
+      firing: "f",
+      requested: false,
+      channel: "C1",
+      alert: { id: "a1", identity: "exact", name: "Rule", org: "o", status: "firing", priority: 3, baseUrl: "https://o2.example.com" },
+    });
     endTriageSpan(triage, { outcome: "failed", phases: {}, threads: 1, input: said, answer: said, reason: said, captureContent: true });
     const spans = await flushed();
     expect(spans.map((s) => s.name).sort()).toEqual(["execute_tool fetch", "execute_tool search", "invoke_agent chat", "routine daily", "triage"]);

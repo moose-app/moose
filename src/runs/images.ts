@@ -28,7 +28,10 @@ export function sniffImage(b: Buffer): RunImage["mimeType"] | undefined {
 /** A file name safe to show the model: no markup, no control characters, short. */
 export function displayName(name: unknown): string {
   const s = typeof name === "string" ? name : "";
-  const clean = s.replace(/[\u0000-\u001f\u007f<>"`]/g, "").trim().slice(0, 60);
+  const clean = s
+    .replace(/[\u0000-\u001f\u007f<>"`]/g, "")
+    .trim()
+    .slice(0, 60);
   return clean || "image";
 }
 

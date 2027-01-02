@@ -36,7 +36,13 @@ const EXCERPT_CHARS = 2000;
 const LAST_REPLY_HEAD = 250;
 const LAST_REPLY_TAIL = 550;
 
-const SYSTEM = (routes: Route[], commands: readonly string[], fallback: Route | undefined, context: string, language: string) => `You route a chat message sent to a team assistant to exactly one route.
+const SYSTEM = (
+  routes: Route[],
+  commands: readonly string[],
+  fallback: Route | undefined,
+  context: string,
+  language: string,
+) => `You route a chat message sent to a team assistant to exactly one route.
 
 Routes:
 ${routes.map((r) => `- ${r.name}: ${r.description}${r.notFor ? ` (Not for: ${r.notFor})` : ""}`).join("\n")}${
@@ -100,11 +106,7 @@ export class Router {
 
   private help(c: RouteContext): string {
     const offered = this.d.routes.filter((r) => r.available(c) && !r.shadow);
-    return (
-      `I can help with:\n` +
-      offered.map((r) => `• *${r.name}*: ${r.description}`).join("\n") +
-      `\nMention me with what you need, e.g. \`@${this.d.botName} record the knowledge\` in a thread.`
-    );
+    return `I can help with:\n` + offered.map((r) => `• *${r.name}*: ${r.description}`).join("\n") + `\nMention me with what you need, e.g. \`@${this.d.botName} record the knowledge\` in a thread.`;
   }
 
   /** The thread's messages; none outside a thread. A failed read still routes from the text alone. */
@@ -136,7 +138,10 @@ export class Router {
 
   /** The thread before the request, redacted, for the LLM: who said what, latest messages last; "[you]" is the bot. */
   private excerpt(task: Task, c: RouteContext): string {
-    const recent = c.messages.filter((m) => m.ts !== task.triggerTs).slice(-EXCERPT_MESSAGES).reverse();
+    const recent = c.messages
+      .filter((m) => m.ts !== task.triggerTs)
+      .slice(-EXCERPT_MESSAGES)
+      .reverse();
     const mine = (m: SlackMessage) => !!task.botUserId && m.userId === task.botUserId;
     // What another team's agent asked or offered is not the bot's to be answered with "yes".
     const own = (m: SlackMessage) => mine(m) && !isRelayed(m);
@@ -275,7 +280,7 @@ export class Router {
     if (has) {
       this.d.log.info({ taskId: task.id, routed: has.name, again: true }, "routed");
       routed(has.name);
-      return has.available(c) ? inSpan(`route ${has.name}`, { "moose.route": has.name, "moose.route.kind": has.kind }, () => has.run(task, going!.goesOn ? { ...c, goesOn: true } : c)) : say(NOT_HERE);
+      return has.available(c) ? inSpan(`route ${has.name}`, { "moose.route": has.name, "moose.route.kind": has.kind }, () => has.run(task, going?.goesOn ? { ...c, goesOn: true } : c)) : say(NOT_HERE);
     }
     const routes = this.d.routes.filter((r) => r.available(c));
     const offered = routes.filter((r) => r.offered?.(c) ?? true);
@@ -302,10 +307,7 @@ export class Router {
         }
       }
       if (!this.d.llm) return { noLlm: true as const };
-      const commands = [
-        ...routes.filter((r) => !offered.includes(r)).map((r) => (r.command ? `\`${r.command}\`: ${r.description}` : r.description)),
-        ...(this.d.commands ?? []),
-      ];
+      const commands = [...routes.filter((r) => !offered.includes(r)).map((r) => (r.command ? `\`${r.command}\`: ${r.description}` : r.description)), ...(this.d.commands ?? [])];
       // A shadow route's pick is counted and logged, then decided again without it: one extra router call, and only
       // when the model picked a shadow route. The model's live pick (which may be "none") is what runs and counts live.
       let candidates = offered;
@@ -331,9 +333,7 @@ export class Router {
     if (!route) {
       return say(picked.clarification?.trim() || `I'm not sure what you need. Could you say what you'd like me to do? ${this.help(c)}`);
     }
-    await inSpan(`route ${route.name}`, { "moose.route": route.name, "moose.route.kind": route.kind }, () =>
-      route.run(task, c, "match" in picked ? picked.match : undefined),
-    );
+    await inSpan(`route ${route.name}`, { "moose.route": route.name, "moose.route.kind": route.kind }, () => route.run(task, c, "match" in picked ? picked.match : undefined));
   }
 
   /** Slack button click; `actionId` is `<route>:<action>`. Returns the text to show, or undefined if unknown. */
@@ -342,8 +342,6 @@ export class Router {
     const route = this.d.routes.find((r) => r.name === name);
     if (!route?.onAction || !id) return undefined;
     const action: SkillAction = { id, value, actor, channel };
-    return inSpan(`action ${actionId}`, { "moose.route": route.name, "moose.skill": route.name, "moose.action": id, "user.id": actor.id }, () =>
-      route.onAction!(action),
-    );
+    return inSpan(`action ${actionId}`, { "moose.route": route.name, "moose.skill": route.name, "moose.action": id, "user.id": actor.id }, () => route.onAction!(action));
   }
 }

@@ -29,7 +29,7 @@ An alert now starts an agent ([agents.md](agents.md)) only if `triage.platforms`
 
 ## CI / deploy
 
-- `.github/workflows/ci.yml`: typecheck, tests, build, helm lint/template, docker build, gitleaks; runs on pull requests, and on `main` as part of the image builds.
+- `.github/workflows/ci.yml`: format check, lint, typecheck, tests, build, helm lint/template, docker build, gitleaks; runs on pull requests, and on `main` as part of the image builds.
 - `.github/workflows/build-image.yml`: builds a multi-arch (amd64 + arm64) image on free GitHub-hosted runners and pushes it to GHCR (`ghcr.io/<owner>/<repo>`, tag `<git tag>-<sha7>`) with the built-in `GITHUB_TOKEN`; runs on push to `main` and manual dispatch; also reusable via `workflow_call`. It runs `ci.yml` on the commit first and pushes nothing unless that passes, as do the console and executor image builds. A manual build of a ref from before `.github/check-migrations.sh` existed fails: rebase it first. Make the package public so the cluster pulls it without credentials.
 
 Deploy (manual): `helm upgrade --install moose deploy/helm/moose --set image.repository=ghcr.io/<owner>/<repo> --set image.tag=<tag> -f my-values.yaml`.

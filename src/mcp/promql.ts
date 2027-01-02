@@ -57,7 +57,7 @@ export function skipComment(q: string, i: number): number {
 /** The expression with its strings and comments blanked. */
 export function code(q: string): string {
   let out = "";
-  for (let i = 0; i < q.length; ) {
+  for (let i = 0; i < q.length;) {
     const c = q[i]!;
     if (c === '"' || c === "'" || c === "`") {
       i = skipString(q, i);
@@ -136,7 +136,12 @@ export class ToolFailed extends Error {
 }
 
 /** One call of an O2 tool by code, through the guard, traced. Throws on a refusal, a failure, or an answer `read` finds nothing in. */
-export async function askTool<T>(o: Pick<LiveOptions, "hub" | "captureContent">, call: { id: string; name: string; args: object }, read: (text: string) => T | undefined, signal: AbortSignal): Promise<T> {
+export async function askTool<T>(
+  o: Pick<LiveOptions, "hub" | "captureContent">,
+  call: { id: string; name: string; args: object },
+  read: (text: string) => T | undefined,
+  signal: AbortSignal,
+): Promise<T> {
   const { id, name } = call;
   const tool = o.hub.tools().find((t) => t.name === name);
   if (!tool) throw new Error(`${name} is not available`);

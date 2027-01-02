@@ -168,19 +168,25 @@ export function createGitlabEntry(o: GitlabEntryOptions) {
     const at = { project, iid: ref.iid, note, discussion };
     const text = await carryOut(o, { place: `gitlab:${host}:${project}`, note }, async () => {
       const reviewed =
-        command === "review" ? await o.review?.request(at)
-        : command === "useful" || command === "false_positive" ? await o.review?.verdict({ ...at, verdict: command })
-        : command === "improve" ? await o.review?.improve(at)
-        // The thread's lines are its first note's.
-        : command === "ask" ? await o.review?.ask({ ...at, thread: gitlabThread(discussion.notes[0]?.position), bare: bareAsk(note.body, bot.username) })
-        : undefined;
+        command === "review"
+          ? await o.review?.request(at)
+          : command === "useful" || command === "false_positive"
+            ? await o.review?.verdict({ ...at, verdict: command })
+            : command === "improve"
+              ? await o.review?.improve(at)
+              : // The thread's lines are its first note's.
+                command === "ask"
+                ? await o.review?.ask({ ...at, thread: gitlabThread(discussion.notes[0]?.position), bare: bareAsk(note.body, bot.username) })
+                : undefined;
       return reviewed !== undefined
         ? reviewed
         : command === "fix" && o.fix
-        ? await o.fix(at)
-        : command === "review"
-        ? zh ? "代码评审功能尚未上线，本次没有启动任何评审。" : "Code review is not available yet, so nothing was started."
-        : (commandHint(zh, asks, improves) ?? (zh ? "暂时还不能回答代码相关的问题。" : "I can't answer questions about the code yet."));
+          ? await o.fix(at)
+          : command === "review"
+            ? zh
+              ? "代码评审功能尚未上线，本次没有启动任何评审。"
+              : "Code review is not available yet, so nothing was started."
+            : (commandHint(zh, asks, improves) ?? (zh ? "暂时还不能回答代码相关的问题。" : "I can't answer questions about the code yet."));
     });
     const target: GitlabTarget = { ...targetOf(ref), discussionId: discussion.id };
     const body: GitlabBody = { text };

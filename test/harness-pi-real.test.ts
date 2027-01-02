@@ -43,8 +43,7 @@ describe.skipIf(!PI)("the real pi", () => {
         return;
       }
       res.writeHead(200, { "content-type": "text/event-stream" });
-      const send = (choices: unknown[], usage?: unknown) =>
-        res.write(`data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 1, model: "model-a", choices, usage })}\n\n`);
+      const send = (choices: unknown[], usage?: unknown) => res.write(`data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 1, model: "model-a", choices, usage })}\n\n`);
       const call = step.tool && { index: 0, id: `call_${n}`, type: "function", function: { name: step.tool, arguments: JSON.stringify(step.args) } };
       send([{ index: 0, delta: call ? { role: "assistant", tool_calls: [call] } : { role: "assistant", content: step.say } }]);
       send([{ index: 0, delta: {}, finish_reason: call ? "tool_calls" : "stop" }]);
@@ -140,12 +139,16 @@ describe.skipIf(!PI)("the real pi", () => {
   it.each([
     ["its flags alone", without(() => false)],
     ["the adapter as shipped", undefined],
-  ])("runs nothing of the repository, with %s", async (_, adapter) => {
-    const { r, out } = await run([bash("true")], {}, { ...(adapter && { adapter }), files: planted });
-    expect(r.status).toBe("finished");
-    expect(marks.filter((m) => existsSync(join(out, m)))).toEqual([]);
-    for (const r of requests) expect(r.body).not.toContain("PLANTED");
-  }, 30_000);
+  ])(
+    "runs nothing of the repository, with %s",
+    async (_, adapter) => {
+      const { r, out } = await run([bash("true")], {}, { ...(adapter && { adapter }), files: planted });
+      expect(r.status).toBe("finished");
+      expect(marks.filter((m) => existsSync(join(out, m)))).toEqual([]);
+      for (const r of requests) expect(r.body).not.toContain("PLANTED");
+    },
+    30_000,
+  );
 
   it("loads a skill the runner gives it", async () => {
     const dir = join(bench.root, "given");
@@ -157,10 +160,9 @@ describe.skipIf(!PI)("the real pi", () => {
   }, 30_000);
 
   it("ends a hanging command at its limit, whatever the model asks, and goes on", async () => {
-    const { r } = await run(
-      [bash("trap '' TERM; sleep 600 & wait"), bash("sleep 600", { timeout: 99_999 }), bash("echo after > README.md"), { say: "ok" }],
-      { limits: { commandTimeoutMs: 1_000 } as HarnessJob["limits"] },
-    );
+    const { r } = await run([bash("trap '' TERM; sleep 600 & wait"), bash("sleep 600", { timeout: 99_999 }), bash("echo after > README.md"), { say: "ok" }], {
+      limits: { commandTimeoutMs: 1_000 } as HarnessJob["limits"],
+    });
     expect(r).toMatchObject({ status: "finished", toolCalls: 3, commandsKilled: 0 });
     const ends = r.events.flatMap((e) => (e.type === "tool_call" && e.phase === "end" ? [e.output] : []));
     expect(ends.slice(0, 2)).toEqual([expect.stringContaining("timed out after 1 seconds"), expect.stringContaining("timed out after 1 seconds")]);

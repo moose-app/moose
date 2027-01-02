@@ -49,7 +49,13 @@ function build(admission: string, complete: (signal: AbortSignal | undefined) =>
 describe("admission model step", () => {
   it("config: off by default, 1500 ms of remaining time, no model-only suppress, 200 output tokens", () => {
     const c = cfgOf("").admission;
-    expect(c.model).toEqual({ enabled: false, minRemainingMs: 1500, maxGroupsPerRequest: 20, concurrency: 8, liveCheck: { enabled: false, queryBudgetMs: 5000, followUpBudgetMs: 3000, followUpMinRemainingMs: 5000 } });
+    expect(c.model).toEqual({
+      enabled: false,
+      minRemainingMs: 1500,
+      maxGroupsPerRequest: 20,
+      concurrency: 8,
+      liveCheck: { enabled: false, queryBudgetMs: 5000, followUpBudgetMs: 3000, followUpMinRemainingMs: 5000 },
+    });
     expect(c.policy.modelOnlySuppress).toBe(false);
     expect(loadConfig({ SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y" }).llm.outputTokens.admission).toBe(200);
   });
@@ -151,7 +157,8 @@ describe("admission model step", () => {
     const cfg = cfgOf(model);
     const llm = {
       chat: async (m: { content: string }[]) => (
-        seen.push(m.map((x) => x.content).join("\n")), { text: JSON.stringify({ assessment: "unknown", reason: "r", confidence: 0 }), usage: { promptTokens: 1, completionTokens: 1 } }
+        seen.push(m.map((x) => x.content).join("\n")),
+        { text: JSON.stringify({ assessment: "unknown", reason: "r", confidence: 0 }), usage: { promptTokens: 1, completionTokens: 1 } }
       ),
     };
     const decide = createDecide({ cfg: cfg.admission, history, state: new RedisAdmissionState(undefined, log), llm, log });
@@ -170,7 +177,12 @@ describe("admission model step", () => {
     async function input(edit: (r: AdmissionRequest) => void, o: { history?: never; triage?: { reported: () => Promise<boolean> } } = {}) {
       const seen: string[] = [];
       const cfg = cfgOf(model);
-      const llm = { chat: async (m: { content: string }[]) => (seen.push(m[1]!.content), { text: JSON.stringify({ assessment: "unknown", reason: "r", confidence: 0 }), usage: { promptTokens: 1, completionTokens: 1 } }) };
+      const llm = {
+        chat: async (m: { content: string }[]) => (
+          seen.push(m[1]!.content),
+          { text: JSON.stringify({ assessment: "unknown", reason: "r", confidence: 0 }), usage: { promptTokens: 1, completionTokens: 1 } }
+        ),
+      };
       const decide = createDecide({ cfg: cfg.admission, history: o.history ?? quiet, state: new RedisAdmissionState(undefined, log), llm, log, ...(o.triage && { triage: o.triage }) });
       const r = request();
       edit(r);
@@ -220,7 +232,7 @@ describe("admission model step", () => {
 
     it("writes the condition with the value alone, or the threshold alone", async () => {
       expect(await input((r) => (delete r.alert.threshold, withGroup(r, { value: 2.5 })))).toContain("condition: current value 2.5");
-      expect(await input((r) => (r.alert.threshold = { operator: ">", value: 0 }, withGroup(r, { value: null })))).toContain("condition: value > 0\n");
+      expect(await input((r) => ((r.alert.threshold = { operator: ">", value: 0 }), withGroup(r, { value: null })))).toContain("condition: value > 0\n");
     });
 
     it("collapses whitespace in the description and cuts a long one", async () => {
@@ -248,7 +260,12 @@ describe("admission model step", () => {
     it("the system prompt says what a false alarm is and what is no sign of one", async () => {
       const seen: string[] = [];
       const cfg = cfgOf(model);
-      const llm = { chat: async (m: { content: string }[]) => (seen.push(m[0]!.content), { text: JSON.stringify({ assessment: "unknown", reason: "r", confidence: 0 }), usage: { promptTokens: 1, completionTokens: 1 } }) };
+      const llm = {
+        chat: async (m: { content: string }[]) => (
+          seen.push(m[0]!.content),
+          { text: JSON.stringify({ assessment: "unknown", reason: "r", confidence: 0 }), usage: { promptTokens: 1, completionTokens: 1 } }
+        ),
+      };
       const decide = createDecide({ cfg: cfg.admission, history: quiet, state: new RedisAdmissionState(undefined, log), llm, log });
       await createAdmission({ cfg: cfg.admission, metrics: new AdmissionMetrics(), log, decide })(async () => request());
       expect(seen[0]).toMatch(/does not exist/);
@@ -299,7 +316,10 @@ describe("admission model step", () => {
     expect(chat).not.toHaveBeenCalled();
     expect(out.results.map((x) => x.verdict)).toEqual(["admit", "admit"]);
     await telemetry.flush();
-    const events = exporter.getFinishedSpans().flatMap((s) => s.events).filter((e) => e.name === "admission.evidence");
+    const events = exporter
+      .getFinishedSpans()
+      .flatMap((s) => s.events)
+      .filter((e) => e.name === "admission.evidence");
     expect(events.map((e) => e.attributes?.evidence).join()).toContain("model=skipped:groups");
   });
 
@@ -336,7 +356,10 @@ describe("admission model step", () => {
     expect(out.results[0]).toMatchObject({ verdict: "suppress", reason: "deferred" });
     expect(chat).not.toHaveBeenCalled();
     await telemetry.flush();
-    const events = exporter.getFinishedSpans().flatMap((s) => s.events).filter((e) => e.name === "admission.evidence");
+    const events = exporter
+      .getFinishedSpans()
+      .flatMap((s) => s.events)
+      .filter((e) => e.name === "admission.evidence");
     expect(events.map((e) => e.attributes?.evidence).join()).toContain("model=skipped:defer");
   });
 });

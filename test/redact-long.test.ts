@@ -8,12 +8,73 @@ import { redact } from "../src/integrations/redact.js";
 // Pod logs reach the redactor a megabyte at a time: a quadratic pattern would stall the process.
 
 describe("redact on long input", () => {
-  it.each(["a.", "a-", "eyJ-", "token-", "secrets_", "x://", "a://b:", "0://a ", "-----BEGIN PRIVATE KEY-----\n", "-----BEGIN PRIVATE KEY-----", "-----BEGIN RSA ", "mysql ", "--password ", "<password>", "authorization basic ", "x://a:b@", "@", 'cookie:"a=', "cookie:\\\"a=", '--password "', "mysql -p", "cookie:", "cookie: a", "cookie:a=1;", "set-cookie:['", "密码:", "密码是", "curl ", "curl -u a:", 'curl -u "a:', 'curl "', "curl '", 'curl \\"', 'curl "a" ', "curl a' ", "http_cookie:", "cookie:a;", "\\ncurl ", "\\ncookie:", "token: cookie: ", "token=a/", "token=$(", "token:a\\n", "\\n", "token=\\r\\n", "token=/x/", "token=cookie:", "Set-Cookie: a=1, ", "Cookie:[a=1 ", "redis-cli ", "<password><![CDATA[", '<a name="token" ', "<password ", '<password a="', "<db.", "${a("])("stays fast on a long run of %j", (unit) => {
-    const text = unit.repeat(Math.ceil((1024 * 1024) / unit.length));
-    const started = performance.now();
-    redact(text);
-    expect(performance.now() - started).toBeLessThan(3000);
-  }, 30_000);
+  it.each([
+    "a.",
+    "a-",
+    "eyJ-",
+    "token-",
+    "secrets_",
+    "x://",
+    "a://b:",
+    "0://a ",
+    "-----BEGIN PRIVATE KEY-----\n",
+    "-----BEGIN PRIVATE KEY-----",
+    "-----BEGIN RSA ",
+    "mysql ",
+    "--password ",
+    "<password>",
+    "authorization basic ",
+    "x://a:b@",
+    "@",
+    'cookie:"a=',
+    'cookie:\\"a=',
+    '--password "',
+    "mysql -p",
+    "cookie:",
+    "cookie: a",
+    "cookie:a=1;",
+    "set-cookie:['",
+    "密码:",
+    "密码是",
+    "curl ",
+    "curl -u a:",
+    'curl -u "a:',
+    'curl "',
+    "curl '",
+    'curl \\"',
+    'curl "a" ',
+    "curl a' ",
+    "http_cookie:",
+    "cookie:a;",
+    "\\ncurl ",
+    "\\ncookie:",
+    "token: cookie: ",
+    "token=a/",
+    "token=$(",
+    "token:a\\n",
+    "\\n",
+    "token=\\r\\n",
+    "token=/x/",
+    "token=cookie:",
+    "Set-Cookie: a=1, ",
+    "Cookie:[a=1 ",
+    "redis-cli ",
+    "<password><![CDATA[",
+    '<a name="token" ',
+    "<password ",
+    '<password a="',
+    "<db.",
+    "${a(",
+  ])(
+    "stays fast on a long run of %j",
+    (unit) => {
+      const text = unit.repeat(Math.ceil((1024 * 1024) / unit.length));
+      const started = performance.now();
+      redact(text);
+      expect(performance.now() - started).toBeLessThan(3000);
+    },
+    30_000,
+  );
 
   // One start each, followed by a megabyte of what its repeat or value accepts.
   it.each([
@@ -30,8 +91,8 @@ describe("redact on long input", () => {
     ["token=", "\\\\\\\\"],
     ["token=", "a/"],
     ["token=", "ab\\ncurlx"],
-    ["curl -u \"", "\\"],
-    ["curl -u \"", " "],
+    ['curl -u "', "\\"],
+    ['curl -u "', " "],
     ["curl ", '"'],
     ["curl ", "'a' "],
     ["curl ", '\\"'],
@@ -47,11 +108,15 @@ describe("redact on long input", () => {
     ["<password ", "a "],
     ["<password ", "\n"],
     ["<password>x</password", " "],
-  ])("stays fast on %j followed by a long run of %j", (head, unit) => {
-    const started = performance.now();
-    redact(head + unit.repeat(Math.ceil((1024 * 1024) / unit.length)));
-    expect(performance.now() - started).toBeLessThan(3000);
-  }, 30_000);
+  ])(
+    "stays fast on %j followed by a long run of %j",
+    (head, unit) => {
+      const started = performance.now();
+      redact(head + unit.repeat(Math.ceil((1024 * 1024) / unit.length)));
+      expect(performance.now() - started).toBeLessThan(3000);
+    },
+    30_000,
+  );
 
   // V8 overflows its stack on a few megabytes of a repeated group, or of `x{n,}`.
   it.each([
@@ -82,12 +147,16 @@ describe("redact on long input", () => {
     ['curl -u "a:', "a", '"', null],
     ["Cookie: a=", "b", "", null],
     ["http://example.com/?token=", "a", "", null],
-  ])("takes megabytes after %j of %j", (head, unit, tail, want) => {
-    const text = head + unit.repeat(Math.ceil((8 * 1024 * 1024) / unit.length)) + tail;
-    const got = redact(text, { keepUrls: head.startsWith("https") }).text;
-    // Without `want` only no throw counts. Compared as a flag: a failure must not print megabytes.
-    if (want !== null) expect(got === want).toBe(true);
-  }, 60_000);
+  ])(
+    "takes megabytes after %j of %j",
+    (head, unit, tail, want) => {
+      const text = head + unit.repeat(Math.ceil((8 * 1024 * 1024) / unit.length)) + tail;
+      const got = redact(text, { keepUrls: head.startsWith("https") }).text;
+      // Without `want` only no throw counts. Compared as a flag: a failure must not print megabytes.
+      if (want !== null) expect(got === want).toBe(true);
+    },
+    60_000,
+  );
 
   it("still redacts a JWT after a near miss, and a URL's password", () => {
     const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NSJ9", "c2lnbmF0dXJlLXZhbHVl"].join(".");
@@ -101,11 +170,15 @@ describe("redact on long input", () => {
   it.each([
     ["tokens inside a scheme run", `${`${"0".repeat(31)}-a.`.repeat(30_000)}://x`],
     ["tokens over every scheme", `${"0".repeat(31)}=a://`.repeat(30_000)],
-  ])("stays fast with %s", (_name, text) => {
-    const started = performance.now();
-    redact(text);
-    expect(performance.now() - started).toBeLessThan(3000);
-  }, 120_000);
+  ])(
+    "stays fast with %s",
+    (_name, text) => {
+      const started = performance.now();
+      redact(text);
+      expect(performance.now() - started).toBeLessThan(3000);
+    },
+    120_000,
+  );
 
   // Bounding a repeat to stay linear would let these through.
   it.each([
@@ -146,7 +219,7 @@ describe("redact with keepUrls", () => {
 
 describe("an answer's links through the reply sender", () => {
   it("keeps every query value of an escaped link", async () => {
-    const query = Buffer.from('SELECT reason, count(*) FROM "k8s_events" WHERE pod = \'Collector-7f9\' GROUP BY 1').toString("base64");
+    const query = Buffer.from("SELECT reason, count(*) FROM \"k8s_events\" WHERE pod = 'Collector-7f9' GROUP BY 1").toString("base64");
     const link = `https://o2.example.com/web/logs?org_identifier=default&stream=k8s_events&query=${query}`;
     let sent = "";
     const api = { chat: { postMessage: async (m: unknown) => ((sent = JSON.stringify(m)), { ok: true, ts: "1.000001" }), getPermalink: async () => ({}) } } as unknown as ReplySlackApi;

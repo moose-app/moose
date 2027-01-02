@@ -311,7 +311,11 @@ describe("the sync's ordering and concurrency", () => {
     return { shim, restore, now: () => new Date(base + Number(readFileSync(join(shim, "tick"), "utf8").trim()) * 1000) };
   }
   const count = (shim: string, sub: string): number =>
-    existsSync(join(shim, "calls")) ? readFileSync(join(shim, "calls"), "utf8").split("\n").filter((c) => c === sub).length : 0;
+    existsSync(join(shim, "calls"))
+      ? readFileSync(join(shim, "calls"), "utf8")
+          .split("\n")
+          .filter((c) => c === sub).length
+      : 0;
 
   it("a request during a running sync gets a later one, and two waiting requests share that one", async () => {
     const { root, cfg, remote } = setup();
@@ -395,7 +399,10 @@ describe("a change that lands while a sync runs", () => {
     const shim = temp("ws-shim-");
     const realGit = execFileSync("which", ["git"], { encoding: "utf8", env: process.env }).trim();
     // The wrapper's git runs with protocol.file blocked, so the push names the transport.
-    writeFileSync(join(shim, "git"), `#!/bin/sh\ncase " $* " in\n  *" fetch "*) if [ ! -f "${shim}/ran" ]; then touch "${shim}/ran"; "${realGit}" -c protocol.file.allow=always -C "${remote.work}" push -q origin main; fi ;;\nesac\nexec "${realGit}" "$@"\n`);
+    writeFileSync(
+      join(shim, "git"),
+      `#!/bin/sh\ncase " $* " in\n  *" fetch "*) if [ ! -f "${shim}/ran" ]; then touch "${shim}/ran"; "${realGit}" -c protocol.file.allow=always -C "${remote.work}" push -q origin main; fi ;;\nesac\nexec "${realGit}" "$@"\n`,
+    );
     chmodSync(join(shim, "git"), 0o755);
     const oldPath = process.env.PATH;
     process.env.PATH = `${shim}:${oldPath ?? "/usr/bin:/bin"}`;
@@ -554,7 +561,9 @@ describe("the token", () => {
       const header = `Authorization: Basic ${Buffer.from(`oauth2:${token}`).toString("base64")}`;
       expect(configPart).toContain("http.https://git.example.com/payments/payment-api.git.extraHeader");
       expect(configPart).toContain(header);
-      expect(envNames.split("\n")).toEqual(expect.arrayContaining(["HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "GIT_NO_LAZY_FETCH", "GIT_LITERAL_PATHSPECS", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_COUNT"]));
+      expect(envNames.split("\n")).toEqual(
+        expect.arrayContaining(["HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "GIT_NO_LAZY_FETCH", "GIT_LITERAL_PATHSPECS", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_COUNT"]),
+      );
       expect(envNames).not.toContain("MOOSE_GIT_TOKEN");
       expect(lines.length).toBeGreaterThan(0);
       for (const l of lines) expect(l).not.toContain(token);

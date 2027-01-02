@@ -292,7 +292,10 @@ export function startDelivery(o: DeliveryOptions): { wake(): void; stop(timeoutM
     stop(timeoutMs) {
       stopping = true;
       clearTimeout(timer);
-      const ended = poller.stop().then(() => delivery.idle()).then(() => true);
+      const ended = poller
+        .stop()
+        .then(() => delivery.idle())
+        .then(() => true);
       return Promise.race([ended, delay(timeoutMs, false, { ref: false })]);
     },
   };

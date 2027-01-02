@@ -24,7 +24,22 @@ const TS = "1796549775.000001";
 const agent = (over: object = {}) => ({ description: "d", packs: ["q"], on: [{ event: "alert.posted" }], ...over });
 /** Where triage does not reply. */
 const ELSEWHERE = [{ event: "alert.posted", channels: ["C2"] }];
-const ALERT: AlertEvent = { identity: "o2", channel: "C1", ts: TS, edited: false, org: "default", alertId: "a1", alertName: "X", groupKey: "g", groupLabels: { pod: "a" }, firingStartedAt: 1796549774980630, status: "firing", priority: 3, refireCount: 0, baseUrl: BASE } as AlertEvent;
+const ALERT: AlertEvent = {
+  identity: "o2",
+  channel: "C1",
+  ts: TS,
+  edited: false,
+  org: "default",
+  alertId: "a1",
+  alertName: "X",
+  groupKey: "g",
+  groupLabels: { pod: "a" },
+  firingStartedAt: 1796549774980630,
+  status: "firing",
+  priority: 3,
+  refireCount: 0,
+  baseUrl: BASE,
+} as AlertEvent;
 
 describe("alert posts as events", () => {
   it("is posted once, and resolved", () => {
@@ -104,7 +119,12 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
   const states = async () => Object.fromEntries((await deliveries()).map((d) => [d.kind, d.state]));
   const until = (want: object) => expect.poll(states, { timeout: 15_000, interval: 50 }).toEqual(want);
   const posts = () => sql("SELECT channel, thread_ts, text FROM fake_slack ORDER BY seq");
-  const ran = (...of: ReturnType<typeof pod>[]) => of.flatMap((p) => p.inputs).filter((i) => i.source === "event").map((i) => i.userLabel).sort();
+  const ran = (...of: ReturnType<typeof pod>[]) =>
+    of
+      .flatMap((p) => p.inputs)
+      .filter((i) => i.source === "event")
+      .map((i) => i.userLabel)
+      .sort();
   const metric = (p: ReturnType<typeof pod>) => p.deliveries.render().slice(2);
   /** In a channel that triage does not handle. */
   const alert = (p: ReturnType<typeof pod>, id: string, ts = TS, channel = "C2", over: object = {}) =>
@@ -113,7 +133,23 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
       channel_id: channel,
       message_ts: ts,
       user_id: "UO2",
-      metadata: { event_type: "o2_alert", event_payload: { v: 1, org: "default", alert_id: "a1", alert_name: "X", group_key: "g", group_labels: {}, firing_started_at: 1796549774980630, status: "firing", priority: 3, refire_count: 0, base_url: BASE, ...over } },
+      metadata: {
+        event_type: "o2_alert",
+        event_payload: {
+          v: 1,
+          org: "default",
+          alert_id: "a1",
+          alert_name: "X",
+          group_key: "g",
+          group_labels: {},
+          firing_started_at: 1796549774980630,
+          status: "firing",
+          priority: 3,
+          refire_count: 0,
+          base_url: BASE,
+          ...over,
+        },
+      },
       ...(over as { top?: object }).top,
     });
 
@@ -143,7 +179,10 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
     await expect.poll(posts).toEqual([{ channel: "C2", thread_ts: TS, text: expect.stringContaining("answer to An event has started you") }]);
     const rows = await deliveries();
     expect(rows.map((r) => r.flow_id)).toEqual([rows[0].id, rows[0].id]);
-    expect(await sql("SELECT route, private, state FROM runs ORDER BY route")).toEqual([{ route: "one", private: false, state: "done" }, { route: "two", private: false, state: "done" }]);
+    expect(await sql("SELECT route, private, state FROM runs ORDER BY route")).toEqual([
+      { route: "one", private: false, state: "done" },
+      { route: "two", private: false, state: "done" },
+    ]);
     expect([...metric(a), ...metric(b)].filter((l) => l.includes('outcome="done"'))).not.toEqual([]);
   });
 
@@ -152,7 +191,14 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
     await alert(p, "Ev1");
     await until({ "agent:one": "done" });
     const input = p.inputs[0]!;
-    expect(input).toMatchObject({ source: "event", packs: ["q"], mcp: { only: ["o2"] }, commands: false, budget: { maxSteps: 3, wallClockSec: 30 }, event: { name: "alert.posted", channel: "C2", thread: TS, alert: { name: "X" } } });
+    expect(input).toMatchObject({
+      source: "event",
+      packs: ["q"],
+      mcp: { only: ["o2"] },
+      commands: false,
+      budget: { maxSteps: 3, wallClockSec: 30 },
+      event: { name: "alert.posted", channel: "C2", thread: TS, alert: { name: "X" } },
+    });
     expect(JSON.parse(input.jobInput!)).toEqual(input.event);
     expect(await posts()).toEqual([]);
   });
@@ -190,7 +236,10 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
     expect(metric(p)).toContain('moose_agent_deliveries_total{agent="one",event="alert.posted",outcome="failed"} 1');
     expect(await posts()).toEqual([]);
     // Counted once.
-    expect(await sql("SELECT name, runs FROM agents ORDER BY name")).toEqual([{ name: "one", runs: 1 }, { name: "two", runs: 1 }]);
+    expect(await sql("SELECT name, runs FROM agents ORDER BY name")).toEqual([
+      { name: "one", runs: 1 },
+      { name: "two", runs: 1 },
+    ]);
   });
 
   it("runs a delivery again from the start after a run that failed midway", async () => {
@@ -240,7 +289,9 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
     for (const t of ["inbox_events", "timers", "agents", "sessions", "session_entries"]) expect(await sql(`SELECT 1 FROM ${t}`), t).toEqual([]);
     expect(p.inputs).toEqual([]);
     const dropped = lines.filter((l) => l.msg === "agent delivery dropped");
-    expect(dropped.map(({ agent, outcome, event }) => ({ agent, outcome, event }))).toEqual(["one", "two"].map((name) => ({ agent: name, outcome: "unconfigured_platform", event: `alert.posted:C2:${TS}` })));
+    expect(dropped.map(({ agent, outcome, event }) => ({ agent, outcome, event }))).toEqual(
+      ["one", "two"].map((name) => ({ agent: name, outcome: "unconfigured_platform", event: `alert.posted:C2:${TS}` })),
+    );
     expect(metric(p)).toContain('moose_agent_deliveries_total{agent="one",event="alert.posted",outcome="unconfigured_platform"} 1');
   });
 
@@ -422,7 +473,12 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
   const slackError = (error: string) => Object.assign(new Error(`An API error occurred: ${error}`), { code: "slack_webapi_platform_error", data: { ok: false, error } });
 
   it.each(["thread_not_found", "message_not_found"])("runs for a message that was deleted meanwhile (%s)", async (error) => {
-    const p = start({ agents: { one: agent({ on: RESOLVED }) }, thread: async () => { throw slackError(error); } });
+    const p = start({
+      agents: { one: agent({ on: RESOLVED }) },
+      thread: async () => {
+        throw slackError(error);
+      },
+    });
     await alert(p, "Ev1", REPLY, "C2", { status: "resolved", refire_count: 1 });
     await until({ "agent:one": "done" });
     expect(p.inputs.map((i) => (i.event as { thread: string }).thread)).toEqual([REPLY]);
@@ -430,15 +486,29 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
   });
 
   it.each(["thread_not_found", "message_not_found"])("runs for a text whose message was deleted meanwhile (%s)", async (error) => {
-    const p = start({ noTriage: true, agents: { one: agent() }, thread: async () => { throw slackError(error); } });
+    const p = start({
+      noTriage: true,
+      agents: { one: agent() },
+      thread: async () => {
+        throw slackError(error);
+      },
+    });
     await p.text("Ev1", TS);
     await until({ "agent:one": "done" });
     expect(ran(p)).toEqual(["one"]);
     expect((await deliveries())[0].last_error).toBeNull();
   });
 
-  it.each([["alert.posted", {}], ["alert.resolved", { status: "resolved", refire_count: 1 }]])("does not run an agent whose reply to a deleted message could not be placed (%s)", async (event, over) => {
-    const p = start({ agents: { one: agent({ on: [{ event, channels: ["C2"] }], reply: "thread" }), two: agent({ on: [{ event }] }) }, thread: async () => { throw slackError("thread_not_found"); } });
+  it.each([
+    ["alert.posted", {}],
+    ["alert.resolved", { status: "resolved", refire_count: 1 }],
+  ])("does not run an agent whose reply to a deleted message could not be placed (%s)", async (event, over) => {
+    const p = start({
+      agents: { one: agent({ on: [{ event, channels: ["C2"] }], reply: "thread" }), two: agent({ on: [{ event }] }) },
+      thread: async () => {
+        throw slackError("thread_not_found");
+      },
+    });
     await alert(p, "Ev1", TS, "C2", over);
     await until({ "agent:one": "done", "agent:two": "done" });
     expect(ran(p)).toEqual(["two"]);
@@ -467,7 +537,14 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
     const p = start({ agents: { one: agent({ on: [{ event: "alert.posted", delayMinutes: 5 }] }) }, logged: true });
     // One of the two is cut within an emoji.
     for (const [i, pad] of ["", "x"].entries())
-      await p.send(`Ev${i}`, { type: "message", subtype: "bot_message", bot_id: "B9", channel: "C1", ts: `1796549775.00000${i}`, text: `*DiskFull* is firing <${BASE}/web/alerts|view> a\0b\ud83dc ${pad}${"😀".repeat(9_000)}` });
+      await p.send(`Ev${i}`, {
+        type: "message",
+        subtype: "bot_message",
+        bot_id: "B9",
+        channel: "C1",
+        ts: `1796549775.00000${i}`,
+        text: `*DiskFull* is firing <${BASE}/web/alerts|view> a\0b\ud83dc ${pad}${"😀".repeat(9_000)}`,
+      });
     await alert(p, "Ev2", "1796549775.000002", "C1", { alert_name: "X\0", group_labels: { pod: "\ud83d" } });
     expect((await sql("SELECT kind FROM inbox_events WHERE kind LIKE 'triage.%' ORDER BY seq")).map((r) => r.kind)).toEqual(["triage.message", "triage.message", "triage.alert"]);
     await sql("UPDATE timers SET due_at = now()");
@@ -483,7 +560,13 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
 
   it("looks the thread up again after another error of Slack, and counts the delivery once", async () => {
     let asked = 0;
-    const p = start({ agents: { one: agent({ on: RESOLVED, maxRunsPerDay: 1 }) }, thread: async () => { if (!asked++) throw slackError("internal_error"); return [{ ts: REPLY, threadTs: TS }]; } });
+    const p = start({
+      agents: { one: agent({ on: RESOLVED, maxRunsPerDay: 1 }) },
+      thread: async () => {
+        if (!asked++) throw slackError("internal_error");
+        return [{ ts: REPLY, threadTs: TS }];
+      },
+    });
     await alert(p, "Ev1", REPLY, "C2", { status: "resolved", refire_count: 1 });
     await until({ "agent:one": "done" });
     expect(asked).toBe(2);
@@ -550,7 +633,12 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
 
   it.each([
     ["is slow", () => sleep(1_300)],
-    ["fails", async () => { throw new Error("slack is down"); }],
+    [
+      "fails",
+      async () => {
+        throw new Error("slack is down");
+      },
+    ],
   ] as const)("asks again before a run what the channel is when Slack %s at first", async (_, first) => {
     let asked = 0;
     const p = start({ agents: { one: agent() }, channelKind: async () => (asked++ || (await first()), "private") });
@@ -576,7 +664,12 @@ describe.skipIf(!admin)("agents that events start", { timeout: 30_000 }, () => {
 
   it("has Slack send again what it could not store, without a second triage", async () => {
     let down = true;
-    const p = start({ agents: { one: agent() }, database: () => { if (down) throw new Error("down"); } });
+    const p = start({
+      agents: { one: agent() },
+      database: () => {
+        if (down) throw new Error("down");
+      },
+    });
     const unavailable: string[] = [];
     p.onPost((a) => unavailable.push(a.text));
     await expect(alert(p, "Ev1", TS, "C1")).rejects.toThrow(/not stored/);

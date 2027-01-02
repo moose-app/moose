@@ -17,7 +17,10 @@ export class HarnessTrace {
   private readonly captureContent: boolean;
   private chat: Span | undefined;
 
-  constructor(private readonly job: HarnessJob, o: { harness: string; captureContent: boolean }) {
+  constructor(
+    private readonly job: HarnessJob,
+    o: { harness: string; captureContent: boolean },
+  ) {
     const sessionId = job.sessionId ?? job.runId;
     this.captureContent = o.captureContent;
     this.span = startRunSpan({ agent: AGENT, runId: job.runId, sessionId, ...(job.traceparent && { traceparent: job.traceparent }) });
@@ -68,9 +71,7 @@ export class HarnessTrace {
   }
 
   private startChat(model: string): Span {
-    return context.with(this.ctx, () =>
-      startChatSpan({ model, priced: this.job.model.price !== undefined, purpose: AGENT, messages: [], captureContent: false }),
-    );
+    return context.with(this.ctx, () => startChatSpan({ model, priced: this.job.model.price !== undefined, purpose: AGENT, messages: [], captureContent: false }));
   }
 
   private closeChat(why: string): void {

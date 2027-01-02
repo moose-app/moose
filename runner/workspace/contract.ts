@@ -120,7 +120,10 @@ export interface Ops {
   sync(repo: string, signal: AbortSignal): Promise<SyncOps["/sync"]["res"]>;
 }
 export class CallFailed extends Error {
-  constructor(readonly code: OpError["error"]["code"] | "unavailable", message: string) {
+  constructor(
+    readonly code: OpError["error"]["code"] | "unavailable",
+    message: string,
+  ) {
     super(message);
     this.name = "CallFailed";
   }

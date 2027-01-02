@@ -25,10 +25,7 @@ export const jobResultSchema = z.object({
 });
 export type CodeJobReport = z.infer<typeof jobResultSchema>;
 
-export type PublishApi = Pick<
-  GitlabApi,
-  "me" | "member" | "project" | "branch" | "file" | "fileMode" | "commit" | "mergeRequest" | "mergeRequestFrom" | "createMergeRequest" | "describeMergeRequest"
->;
+export type PublishApi = Pick<GitlabApi, "me" | "member" | "project" | "branch" | "file" | "fileMode" | "commit" | "mergeRequest" | "mergeRequestFrom" | "createMergeRequest" | "describeMergeRequest">;
 
 export interface Published {
   sha: string;
@@ -45,7 +42,10 @@ const quoted = (text: string, max: number) =>
 /** Untrusted text shown as it is: no link, image, mention or quick action is live in a code block. */
 const fenced = (text: string, max: number) => {
   // The private network connector does not tell a code block from other text: no line may start with a quick action.
-  const body = redact(text).text.slice(0, max).replace(/\r\n|[\r\u2028\u2029]/g, "\n").replace(/^([^\S\n]*)\/(?=[a-z])/gim, "$1\u200B/");
+  const body = redact(text)
+    .text.slice(0, max)
+    .replace(/\r\n|[\r\u2028\u2029]/g, "\n")
+    .replace(/^([^\S\n]*)\/(?=[a-z])/gim, "$1\u200B/");
   const fence = "`".repeat(Math.max(2, ...(body.match(/`+/g) ?? []).map((run) => run.length)) + 1);
   return `${fence}text\n${body}\n${fence}`;
 };
@@ -242,7 +242,12 @@ export function createPublisher(o: { cfg: CodeChangesConfig; api: PublishApi; co
       await api.describeMergeRequest(project, existing.iid, text);
       return { sha, mr: existing };
     }
-    const title = inert(redact(change.instruction).text.replace(/[\s\p{Cc}]+/gu, " ").trim().slice(0, 70));
+    const title = inert(
+      redact(change.instruction)
+        .text.replace(/[\s\p{Cc}]+/gu, " ")
+        .trim()
+        .slice(0, 70),
+    );
     const mr = await api.createMergeRequest(project, {
       source_branch: branch,
       target_branch: change.targetBranch,

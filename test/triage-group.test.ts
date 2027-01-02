@@ -140,7 +140,17 @@ function fakeRuns(fail: (input: RunInput) => boolean = () => false) {
       input.annotateTool?.({ id: "q", name: "o2__SearchSQL", args: {}, isError: false });
       observer.toolEnd?.({ id: "q", name: "o2__SearchSQL", isError: false, output: "1 row" });
       const failed = fail(input);
-      const result: RunResult = { id: `r${inputs.length}`, sessionId: input.sessionId, state: failed ? "failed" : "done", answer: "", ...(!failed && { output: out }), steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1000 };
+      const result: RunResult = {
+        id: `r${inputs.length}`,
+        sessionId: input.sessionId,
+        state: failed ? "failed" : "done",
+        answer: "",
+        ...(!failed && { output: out }),
+        steps: 1,
+        toolCalls: 1,
+        usage: { inputTokens: 1, outputTokens: 1 },
+        durationMs: 1000,
+      };
       return { ok: true, run: { id: result.id, sessionId: input.sessionId, state: "done", result: Promise.resolve(result) } as unknown as RunHandle };
     },
   };
@@ -191,7 +201,10 @@ function fakeSlack() {
       return ts;
     },
     async update(channel, ts, m, metadata) {
-      Object.assign(posts.find((p) => p.channel === channel && p.ts === ts)!, { text: m.text, blocks: m.blocks, ...(metadata && { metadata }) });
+      Object.assign(
+        posts.find((p) => p.channel === channel && p.ts === ts)!,
+        { text: m.text, blocks: m.blocks, ...(metadata && { metadata }) },
+      );
     },
     async message() {
       return { text: "alert" };
@@ -244,7 +257,17 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
     const slack = fakeSlack();
     const state = o.state ?? new MemoryTriageState();
     const incidents = o.incidents ?? new PgIncidents(db, new PgSessions());
-    const t = new TriageService({ cfg, runs, slack: slack.slack, state, incidents, ...(o.store && { store: o.store }), ...(o.code && { code: o.code }), sessionLog: o.sessionLog, log: pino({ level: "silent" }) });
+    const t = new TriageService({
+      cfg,
+      runs,
+      slack: slack.slack,
+      state,
+      incidents,
+      ...(o.store && { store: o.store }),
+      ...(o.code && { code: o.code }),
+      sessionLog: o.sessionLog,
+      log: pino({ level: "silent" }),
+    });
     const fire = async (e: AlertEvent) => {
       await t.onAlert(e);
       expect(await t.drain(5000)).toBe(true);
@@ -271,7 +294,10 @@ describe.skipIf(!admin)("incidents on PostgreSQL", () => {
             observer?.toolEnd?.({ id: "c", name: "code_read", isError: false, output: "x", data: { repos: ["payment-api"], label: "a.go:1 @ 1", url: "https://gitlab.example.com/a" } });
           }
           const result = r.run.result;
-          (r.run as { result: Promise<RunResult> }).result = result.then((x) => ({ ...x, output: { ...out, detail: "in full", summary: "[E2]", cause: "[E2]", evidence: [{ id: "E2", label: "l" }] } }));
+          (r.run as { result: Promise<RunResult> }).result = result.then((x) => ({
+            ...x,
+            output: { ...out, detail: "in full", summary: "[E2]", cause: "[E2]", evidence: [{ id: "E2", label: "l" }] },
+          }));
         }
         return r;
       };
@@ -345,7 +371,10 @@ llm:
     premium: [{ model: flash }]
     asked: [{ model: flash }]
 `;
-    const s = service(fakeRuns(), loadConfig(env, () => cfgYaml("{ enabled: true }", "{ quietSec: 0 }") + llm));
+    const s = service(
+      fakeRuns(),
+      loadConfig(env, () => cfgYaml("{ enabled: true }", "{ quietSec: 0 }") + llm),
+    );
     await s.fire(event("NodeDown", { host: "h1" }));
     await s.fire(event("DiskFull", { host: "h1" }, 30, { priority: 1 }));
     expect(s.runs.inputs.map((i) => i.chain)).toEqual(["premium", "premium", "asked"]);
@@ -367,7 +396,10 @@ llm:
 `;
     const runs = fakeRuns();
     const release = hold(runs, 1);
-    const s = service(runs, loadConfig(env, () => cfgYaml("{ enabled: true }", "{ quietSec: 0 }") + llm));
+    const s = service(
+      runs,
+      loadConfig(env, () => cfgYaml("{ enabled: true }", "{ quietSec: 0 }") + llm),
+    );
     const b = event("DiskFull", { host: "h11" }, 30, { priority: 1 });
     await s.t.onAlert(event("NodeDown", { host: "h11" }));
     await expect.poll(() => runs.inputs.length).toBe(1);
@@ -375,7 +407,10 @@ llm:
     await expect.poll(() => s.thread(b)[0]).toContain("Grouped with");
     release();
     expect(await s.t.drain(5000)).toBe(true);
-    expect(runs.inputs.map((i) => [i.phase, i.chain])).toEqual([["first_look", undefined], ["full", "premium"]]);
+    expect(runs.inputs.map((i) => [i.phase, i.chain])).toEqual([
+      ["first_look", undefined],
+      ["full", "premium"],
+    ]);
   });
 
   it("takes a firing's key from the session its inbox event made, and leaves that session's other keys", async () => {
@@ -671,7 +706,10 @@ llm:
       await s.arrive(c);
       await s.drain();
       expect(s.thread(c)[0]).toContain("triage.rate.up");
-      expect(s.runs.inputs.slice(before).map((i) => [ctx(i).alert.name, i.phase])).toEqual([["C40", "first_look"], ["C40", "full"]]);
+      expect(s.runs.inputs.slice(before).map((i) => [ctx(i).alert.name, i.phase])).toEqual([
+        ["C40", "first_look"],
+        ["C40", "full"],
+      ]);
       await s.command(c, { op: "merge", channel: "C1", threadTs: a.ts });
       expect(s.notices.at(-1)).toContain("stored content was deleted");
       await s.command(b, { op: "split" });
@@ -695,7 +733,10 @@ llm:
       // While the update waits for more alerts.
       await sql(url(), `INSERT INTO run_stops (flow_id, event, session_id, stopped_by) VALUES ('${flowId}', 'e', gen_random_uuid(), 'slack:U1')`);
       await s.drain();
-      expect(s.runs.inputs.slice(before).map((i) => [ctx(i).alert.name, i.phase])).toEqual([["B42", "first_look"], ["B42", "full"]]);
+      expect(s.runs.inputs.slice(before).map((i) => [ctx(i).alert.name, i.phase])).toEqual([
+        ["B42", "first_look"],
+        ["B42", "full"],
+      ]);
       expect(s.thread(b)[0]).toContain("triage.rate.up");
     });
 
@@ -710,7 +751,10 @@ llm:
       await inFlow({ flowId: randomUUID() }, () => s.arrive(b));
       await s.drain();
       expect(s.thread(b)[0]).toContain("triage.rate.up");
-      expect(s.runs.inputs.slice(before).map((i) => [ctx(i).alert.name, i.phase])).toEqual([["B41", "first_look"], ["B41", "full"]]);
+      expect(s.runs.inputs.slice(before).map((i) => [ctx(i).alert.name, i.phase])).toEqual([
+        ["B41", "first_look"],
+        ["B41", "full"],
+      ]);
       await s.command(b, { op: "merge", channel: "C1", threadTs: a.ts });
       expect(s.notices.at(-1)).toContain("triage was cancelled");
     });
@@ -728,7 +772,11 @@ llm:
         if (journal.before) went.push(input.phase!);
         const toolsAdded = input.outputSchema ? [toToolDeclaration(submitOutputTool(input.outputSchema, () => {}))] : [];
         const result = (async (): Promise<RunResult> => {
-          if (!journal.before) await journal.add({ message: { role: "user", content: "q", timestamp: 0 }, turn: 1 }, { activeMs: 1, begin: { system: { role: "system", content: "s", timestamp: 0, toolsAdded }, versions: {} } });
+          if (!journal.before)
+            await journal.add(
+              { message: { role: "user", content: "q", timestamp: 0 }, turn: 1 },
+              { activeMs: 1, begin: { system: { role: "system", content: "s", timestamp: 0, toolsAdded }, versions: {} } },
+            );
           return (await ends(input)) ? { ...(await r.run.result), state: "cancelled", errorType: "interrupted" } : r.run.result;
         })();
         return { ok: true, run: { ...r.run, result } as RunHandle };
@@ -749,7 +797,11 @@ llm:
       const remember = s.state.remember.bind(s.state);
       const [a, b] = [event("A42", { host: "h42" }), event("B42", { host: "h42" }, 30)];
       const at = eventOf(`Ev-${how}`, [key(a), `slack:T1:C1:${a.ts}`]);
-      const first = await handled(at, () => s.arrive(a), (fn) => db.transaction(fn));
+      const first = await handled(
+        at,
+        () => s.arrive(a),
+        (fn) => db.transaction(fn),
+      );
       // Lost between the run's end and the reply.
       s.state.remember = async (...x) => {
         if (how === "cut" || lost) return remember(...x);
@@ -762,7 +814,13 @@ llm:
       release();
       await first.done();
       expect(first.run.failed).toBeInstanceOf(Interrupted);
-      await (await handled(at, () => s.arrive(a), (fn) => db.transaction(fn))).done();
+      await (
+        await handled(
+          at,
+          () => s.arrive(a),
+          (fn) => db.transaction(fn),
+        )
+      ).done();
       await s.drain();
       expect(went).toEqual(how === "cut" ? ["full"] : []);
       // The full run knew nothing of the second alert, so an update sees to it.
@@ -778,18 +836,30 @@ llm:
       const a = event("A43", { host: "h43" });
       const at = eventOf("Ev-groups", [key(a), `slack:T1:C1:${a.ts}`]);
       const one = logged(runs, "resume", cfg);
-      const first = await handled(at, () => one.arrive(a), (fn) => db.transaction(fn));
+      const first = await handled(
+        at,
+        () => one.arrive(a),
+        (fn) => db.transaction(fn),
+      );
       await one.arrive(event("A43", { host: "h46" }, 3));
       await first.done();
       expect(first.run.failed).toBeInstanceOf(Interrupted);
       // Without Redis the next Pod has no burst of it: another group of the alert joins the one it opens.
       const two = logged(runs, "resume", cfg);
-      const again = await handled(at, () => two.arrive(a), (fn) => db.transaction(fn));
+      const again = await handled(
+        at,
+        () => two.arrive(a),
+        (fn) => db.transaction(fn),
+      );
       await two.arrive(event("A43", { host: "h44" }, 5));
       await again.done();
       await two.drain();
       expect(went).toEqual([]);
-      expect(runs.inputs.map((i) => [i.phase, ctx(i).groups?.length])).toEqual([["first_look", 2], ["full", 2], ["full", 2]]);
+      expect(runs.inputs.map((i) => [i.phase, ctx(i).groups?.length])).toEqual([
+        ["first_look", 2],
+        ["full", 2],
+        ["full", 2],
+      ]);
       expect(runs.inputs[1]!.notes!.join()).not.toContain("The first look saw");
       expect(runs.inputs[2]!.notes!.join()).toContain("The first look saw 1 of these groups");
     });
@@ -803,7 +873,11 @@ llm:
       await s.drain();
       const at = eventOf("Ev-why", [`slack:T1:C1:${a.ts}`]);
       const ask = async () => {
-        const h = await handled(at, () => s.t.onFollowUp({ channel: "C1", threadTs: a.ts, ts: "1796560000.000001", user: "U1", text: "why?", botUserId: BOT }), (fn) => db.transaction(fn));
+        const h = await handled(
+          at,
+          () => s.t.onFollowUp({ channel: "C1", threadTs: a.ts, ts: "1796560000.000001", user: "U1", text: "why?", botUserId: BOT }),
+          (fn) => db.transaction(fn),
+        );
         await h.done();
         return h.run;
       };
@@ -815,7 +889,7 @@ llm:
       expect(runs.inputs.filter((i) => i.phase === "followup")).toHaveLength(2);
     });
 
-    it("does not leave a follow-up at \"looking into it\" when its thread's new triage goes on by the time it is handled again", async () => {
+    it('does not leave a follow-up at "looking into it" when its thread\'s new triage goes on by the time it is handled again', async () => {
       let lost = false;
       const { runs } = stored(async (input) => (input.phase === "followup" && !lost ? ((lost = true), "interrupted") : undefined));
       const s = logged(runs, "resume");
@@ -823,7 +897,14 @@ llm:
       await s.arrive(a);
       await s.drain();
       const at = eventOf("Ev-wait", [`slack:T1:C1:${a.ts}`]);
-      const ask = async () => (await handled(at, () => s.t.onFollowUp({ channel: "C1", threadTs: a.ts, ts: "1796560000.000001", user: "U1", text: "why?", botUserId: BOT }), (fn) => db.transaction(fn))).done();
+      const ask = async () =>
+        (
+          await handled(
+            at,
+            () => s.t.onFollowUp({ channel: "C1", threadTs: a.ts, ts: "1796560000.000001", user: "U1", text: "why?", botUserId: BOT }),
+            (fn) => db.transaction(fn),
+          )
+        ).done();
       await ask();
       expect(s.thread(a)[1]).toMatch(/looking into/i);
       const release = hold(runs, runs.inputs.length + 1);
@@ -870,7 +951,11 @@ llm:
       return r;
     };
     const command = { channel: "C1", threadTs: b.ts, ts: "1796560000.000000", user: "U1", again: false, botUserId: BOT, group: { op: "split" as const } };
-    const h = await handled(eventOf(`Ev-split-${how}`), () => s.t.onCommand(command), (fn) => db.transaction(fn));
+    const h = await handled(
+      eventOf(`Ev-split-${how}`),
+      () => s.t.onCommand(command),
+      (fn) => db.transaction(fn),
+    );
     await h.done();
     expect(await s.t.drain(5000)).toBe(true);
     expect(h.run.failed).toBeUndefined();
@@ -889,7 +974,12 @@ llm:
     const s = service(runs);
     const [a, b] = [event("A24", { host: "h33" }), event("B24", { host: "h33" }, 30)];
     const at = eventOf("Ev1");
-    const handle = () => handled(at, () => s.t.onAlert(a), (fn) => db.transaction(fn));
+    const handle = () =>
+      handled(
+        at,
+        () => s.t.onAlert(a),
+        (fn) => db.transaction(fn),
+      );
     const first = await handle();
     await expect.poll(() => runs.inputs.length).toBe(1);
     await s.t.onAlert(b);
@@ -904,7 +994,11 @@ llm:
     await again.done();
     expect(await s.t.drain(5000)).toBe(true);
     expect(again.run.failed).toBeUndefined();
-    expect(runs.inputs.map((i) => [ctx(i).alert.name, i.phase])).toEqual([["A24", "first_look"], ["A24", "first_look"], ["A24", "full"]]);
+    expect(runs.inputs.map((i) => [ctx(i).alert.name, i.phase])).toEqual([
+      ["A24", "first_look"],
+      ["A24", "first_look"],
+      ["A24", "full"],
+    ]);
     expect(s.thread(a)).toHaveLength(1);
     expect(s.thread(a)[0]).toContain("B24");
   });

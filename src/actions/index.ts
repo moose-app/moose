@@ -54,7 +54,8 @@ export function checkRoutes(routes: NonNullable<ActionServiceOptions["routes"]>,
       if (!type) throw new Error(`${at}: no such action type`);
       if (name === restartType.name && !RESTART_ROUTES.includes(route)) throw new Error(`${at}: only the routes ${RESTART_ROUTES.join(" and ")} propose a restart`);
       if (entry.mode && entry.mode !== "ask" && !type.unattended) throw new Error(`${at}: mode ${entry.mode} is not for this type, which needs a person`);
-      if (type.approvers.from === "route" && !entry.approvers && (entry.mode ?? (type.unattended ? "shadow" : "ask")) === "ask") throw new Error(`${at}: needs approvers, since this type has none of its own`);
+      if (type.approvers.from === "route" && !entry.approvers && (entry.mode ?? (type.unattended ? "shadow" : "ask")) === "ask")
+        throw new Error(`${at}: needs approvers, since this type has none of its own`);
       if (type.approvers.from === "fixed" && entry.approvers) throw new Error(`${at}: this type's approver is fixed and takes no approvers`);
     }
   }

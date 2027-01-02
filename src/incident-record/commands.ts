@@ -92,7 +92,9 @@ export class IncidentRecordCommands {
     if (task.viaApp) return "That has to be typed by you in Slack, not posted by an app.";
     const who = await resolveRequesterIdentity(slack, task.actor.id, this.o.emailDomains);
     if (!who.ok && who.reason !== "email_missing") {
-      return who.reason === "lookup_failed" || who.reason === "lookup_unavailable" ? "I couldn't ask Slack about your account; try again shortly." : "Only company members can write up incidents: not guests, external or app accounts.";
+      return who.reason === "lookup_failed" || who.reason === "lookup_unavailable"
+        ? "I couldn't ask Slack about your account; try again shortly."
+        : "Only company members can write up incidents: not guests, external or app accounts.";
     }
     const team = (await slack.botWorkspace?.().catch(() => undefined))?.teamId;
     if (!team) return "I couldn't ask Slack which workspace this is; try again shortly.";
@@ -290,7 +292,10 @@ export class IncidentRecordCommands {
     let longThreads = 0;
     const threads: { channel: string; messages: Awaited<ReturnType<SlackReader["thread"]>> }[] = [];
     for (const t of [{ channel: here.channel, ts: here.threadTs }, ...others]) {
-      const kind = await here.slack.channel(t.channel).then((c) => c.kind, () => undefined);
+      const kind = await here.slack.channel(t.channel).then(
+        (c) => c.kind,
+        () => undefined,
+      );
       if (kind !== "public") {
         if (kind) hidden++;
         else unread++;
@@ -374,16 +379,22 @@ export class IncidentRecordCommands {
       await this.o.db.transaction((tx) => this.records.release(tx, r.id));
       const now = await this.o.db.transaction((tx) => this.records.get(tx, r.sessionId));
       this.o.log.warn({ err: errorText(err), recordId: r.id, revision }, "incident record not published");
-      const why = err instanceof WriteRefused ? err.message : err instanceof Withdrawn ? "Cancelled." : err instanceof ConfluenceError ? `Confluence answered ${err.status}.` : "The write failed; it has been logged.";
-      const left = page
-        ? `: <${page.url}|the page> shows revision ${revision}, the knowledge base does not`
-        : now?.page?.id && now.page.revision === revision
-          ? ": the page may already show it"
-          : "";
+      const why =
+        err instanceof WriteRefused
+          ? err.message
+          : err instanceof Withdrawn
+            ? "Cancelled."
+            : err instanceof ConfluenceError
+              ? `Confluence answered ${err.status}.`
+              : "The write failed; it has been logged.";
+      const left = page ? `: <${page.url}|the page> shows revision ${revision}, the knowledge base does not` : now?.page?.id && now.page.revision === revision ? ": the page may already show it" : "";
       return `${why} The record is not fully published${left}. \`writeup publish ${revision}\` tries again.`;
     }
     // Adoption and time to a record are read from these and the rows.
-    this.o.log.info({ recordId: r.id, revision, by: here.user, sinceThreadSec: Math.round(Date.now() / 1000 - Number(r.threadTs)), sinceDraftSec: Math.round((Date.now() - r.createdAt.getTime()) / 1000) }, "incident record published");
+    this.o.log.info(
+      { recordId: r.id, revision, by: here.user, sinceThreadSec: Math.round(Date.now() / 1000 - Number(r.threadTs)), sinceDraftSec: Math.round((Date.now() - r.createdAt.getTime()) / 1000) },
+      "incident record published",
+    );
     return `Published revision ${revision}: <${page.url}|Confluence page>, and saved to the knowledge base.`;
   }
 
@@ -442,7 +453,11 @@ export class IncidentRecordCommands {
       if (partial) await this.unpublish(r);
     } catch (err) {
       this.o.log.warn({ err: errorText(err), recordId: r.id }, "incident record: page of a failed publication not removed");
-      return err instanceof WriteRefused ? `${err.message} The draft stays.` : err instanceof Withdrawn ? "Cancelled. The draft stays." : "I couldn't remove what the failed publication wrote; the draft stays. Try `writeup discard` again.";
+      return err instanceof WriteRefused
+        ? `${err.message} The draft stays.`
+        : err instanceof Withdrawn
+          ? "Cancelled. The draft stays."
+          : "I couldn't remove what the failed publication wrote; the draft stays. Try `writeup discard` again.";
     } finally {
       await this.o.db.transaction((tx) => this.records.release(tx, r.id));
     }

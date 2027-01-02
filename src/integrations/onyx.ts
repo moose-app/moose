@@ -94,11 +94,7 @@ export class HttpOnyxClient implements OnyxClient {
 
   async search(query: string, limit: number): Promise<OnyxSearchResult[]> {
     // Onyx rejects queries over 2048 characters.
-    const res = await this.call(
-      this.searchUrl,
-      { method: "POST", body: JSON.stringify({ query: query.slice(0, 2048) }) },
-      this.s.searchTimeoutMs ?? 90_000,
-    );
+    const res = await this.call(this.searchUrl, { method: "POST", body: JSON.stringify({ query: query.slice(0, 2048) }) }, this.s.searchTimeoutMs ?? 90_000);
     const j = (await res.json().catch(() => ({}))) as {
       results?: { title?: string; content?: string; link?: string | null; updated_at?: string | null }[];
     };

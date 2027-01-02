@@ -28,9 +28,7 @@ export async function loadConfiguredSkillPacks(cfg: Config, log: Pick<Logger, "i
 
 /** Each entry's agent version: the packs from `agent.entries` that loaded. Entries without packs have none. */
 export function entryVersions(cfg: Config, index: SkillPackIndex): Partial<Record<string, string>> {
-  return Object.fromEntries(
-    Object.entries(cfg.agent.entries).map(([entry, names]) => [entry, packsVersion((names ?? []).map((n) => index.get(n)).filter((p): p is SkillPack => !!p))]),
-  );
+  return Object.fromEntries(Object.entries(cfg.agent.entries).map(([entry, names]) => [entry, packsVersion((names ?? []).map((n) => index.get(n)).filter((p): p is SkillPack => !!p))]));
 }
 
 /**

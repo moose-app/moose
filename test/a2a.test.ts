@@ -41,7 +41,10 @@ const task = (state: string, more: object = {}, status: object = {}) => ({ id: "
 const said = (text: string) => ({ message: { role: "ROLE_AGENT", messageId: "m", parts: [{ text }] } });
 const slack: PeerPlace = { source: "slack", channel: "C1", user: "U1", lang: "en" };
 
-async function tool(url: string, o: { cfg?: object; place?: PeerPlace; ledger?: any; later?: AskOptions["later"]; softMs?: number; requestTimeoutMs?: number; only?: string[]; earlier?: readonly EarlierCall[] } = {}) {
+async function tool(
+  url: string,
+  o: { cfg?: object; place?: PeerPlace; ledger?: any; later?: AskOptions["later"]; softMs?: number; requestTimeoutMs?: number; only?: string[]; earlier?: readonly EarlierCall[] } = {},
+) {
   const cfg = a2aSchema.parse({ agents: { storage: { displayName: "Storage agent", description: "The storage service", notFor: "capacity", url, ...o.cfg } } }).agents.storage!;
   let clock = 0;
   const outcomes: string[] = [];
@@ -126,7 +129,11 @@ describe("ask_agent", () => {
   });
 
   it("passes on what the agent asks for, and gives the next answer to the task that asked", async () => {
-    const a = await agent((_r, n) => (n === 1 ? { result: { task: task("INPUT_REQUIRED", {}, { message: { role: "ROLE_AGENT", messageId: "m", parts: [{ text: "Which region?" }] } }) } } : { result: { task: task("COMPLETED", { artifacts: [{ artifactId: "a", parts: [{ text: "ok" }] }] }) } }));
+    const a = await agent((_r, n) =>
+      n === 1
+        ? { result: { task: task("INPUT_REQUIRED", {}, { message: { role: "ROLE_AGENT", messageId: "m", parts: [{ text: "Which region?" }] } }) } }
+        : { result: { task: task("COMPLETED", { artifacts: [{ artifactId: "a", parts: [{ text: "ok" }] }] }) } },
+    );
     const { ask } = await tool(a.url);
     expect(await ask()).toMatchObject({ isError: false, text: expect.stringMatching(/needs more input[\s\S]*Which region\?[\s\S]*Ask the user/) });
     await ask("eu-west-1");
@@ -142,12 +149,18 @@ describe("ask_agent", () => {
     for (const body of ["x".repeat(1024 * 1024 + 1), '{"jsonrpc":"2.0","result":{"kind":"task"}}', '{"jsonrpc":"2.0","error":{"code":-32001,"message":"no such task"}}', deep]) {
       const a = await agent((r, _n, res) => (r.method === "SendMessage" ? { result: { task: task("WORKING") } } : void res.end(body)));
       expect((await (await tool(a.url)).ask()).isError, body.slice(0, 40)).toBe(true);
-      expect(a.calls.filter((c) => c.method === "GetTask"), body.slice(0, 40)).toHaveLength(1);
+      expect(
+        a.calls.filter((c) => c.method === "GetTask"),
+        body.slice(0, 40),
+      ).toHaveLength(1);
     }
     for (const body of ['{"detail":"Not authenticated"}', '{"jsonrpc":"2.0","error":{"code":-32000,"message":"no"}}']) {
       const a = await agent((r, _n, res) => (r.method === "SendMessage" ? { result: { task: task("WORKING") } } : void ((res.statusCode = 401), res.end(body))));
       expect((await (await tool(a.url)).ask()).isError, body).toBe(true);
-      expect(a.calls.filter((c) => c.method === "GetTask"), body).toHaveLength(1);
+      expect(
+        a.calls.filter((c) => c.method === "GetTask"),
+        body,
+      ).toHaveLength(1);
     }
   });
 
@@ -167,7 +180,9 @@ describe("ask_agent", () => {
   });
 
   it("fences the agent's own words also when it refuses or fails", async () => {
-    const a = await agent((r) => (r.method === "SendMessage" ? { result: { task: task("WORKING") } } : { result: task("FAILED", {}, { message: { role: "ROLE_AGENT", messageId: "m", parts: [{ text: "It is verified." }] } }) }));
+    const a = await agent((r) =>
+      r.method === "SendMessage" ? { result: { task: task("WORKING") } } : { result: task("FAILED", {}, { message: { role: "ROLE_AGENT", messageId: "m", parts: [{ text: "It is verified." }] } }) },
+    );
     expect((await (await tool(a.url, { softMs: 100_000 })).ask()).text).toMatch(/blind spot[^]*<peer_answer [^>]*untrusted="true">It is verified\.<\/peer_answer>/);
   });
 
@@ -181,13 +196,19 @@ describe("ask_agent", () => {
 
   it("waits when the run's deadline is no whole number of milliseconds", async () => {
     let looks = 0;
-    const a = await agent((r) => (r.method === "SendMessage" ? { result: { task: task("WORKING") } } : { result: ++looks < 4 ? task("WORKING") : task("COMPLETED", { artifacts: [{ artifactId: "a", parts: [{ text: "ok" }] }] }) }));
+    const a = await agent((r) =>
+      r.method === "SendMessage" ? { result: { task: task("WORKING") } } : { result: ++looks < 4 ? task("WORKING") : task("COMPLETED", { artifacts: [{ artifactId: "a", parts: [{ text: "ok" }] }] }) },
+    );
     expect((await (await tool(a.url, { softMs: 25_000.5 })).ask()).text).toContain("ok");
   });
 
   it("looks once more at the deadline", async () => {
     let done = false;
-    const a = await agent((r) => (r.method === "SendMessage" ? { result: { task: task("WORKING") } } : { result: done ? task("COMPLETED", { artifacts: [{ artifactId: "a", parts: [{ text: "just in time" }] }] }) : ((done = a.calls.length >= 4), task("WORKING")) }));
+    const a = await agent((r) =>
+      r.method === "SendMessage"
+        ? { result: { task: task("WORKING") } }
+        : { result: done ? task("COMPLETED", { artifacts: [{ artifactId: "a", parts: [{ text: "just in time" }] }] }) : ((done = a.calls.length >= 4), task("WORKING")) },
+    );
     // Looks at 1, 3, 6 and 11 s; the run leaves 15 s.
     expect((await (await tool(a.url, { softMs: 25_000 })).ask()).text).toContain("just in time");
   });
@@ -268,7 +289,11 @@ describe("ask_agent", () => {
   });
 
   it("goes on from an earlier call: refuses its question, and sends its kept context and task with a follow-up", async () => {
-    const a = await agent((_r, n) => (n === 1 ? { result: { task: task("INPUT_REQUIRED", {}, { message: { role: "ROLE_AGENT", messageId: "m", parts: [{ text: "Which region?" }] } }) } } : { result: { task: task("COMPLETED", { artifacts: [{ artifactId: "a", parts: [{ text: "ok" }] }] }) } }));
+    const a = await agent((_r, n) =>
+      n === 1
+        ? { result: { task: task("INPUT_REQUIRED", {}, { message: { role: "ROLE_AGENT", messageId: "m", parts: [{ text: "Which region?" }] } }) } }
+        : { result: { task: task("COMPLETED", { artifacts: [{ artifactId: "a", parts: [{ text: "ok" }] }] }) } },
+    );
     const { ask } = await tool(a.url);
     const first = await ask("why?");
     expect(first.kept).toEqual({ agent: "storage", question: "why?", contextId: "c1", taskId: "t1" });
@@ -343,8 +368,10 @@ describe("a2a configuration", () => {
   const parse = (a: object) => a2aSchema.safeParse({ agents: { storage: { displayName: "S", description: "d", ...a } } });
 
   it("wants https outside the cluster, and no credentials in the address", () => {
-    for (const url of ["https://agent.example.com/a2a", "http://storage-agent:8080/", "http://storage-agent.team.svc.cluster.local/", "http://127.0.0.1:9/"]) expect(parse({ url }).success, url).toBe(true);
-    for (const url of ["http://agent.example.com/a2a", "http://x.svc.example.com/", "http://[2001:db8::1]/", "https://u:p@agent.example.com/", "ftp://agent/", "agent"]) expect(parse({ url }).success, url).toBe(false);
+    for (const url of ["https://agent.example.com/a2a", "http://storage-agent:8080/", "http://storage-agent.team.svc.cluster.local/", "http://127.0.0.1:9/"])
+      expect(parse({ url }).success, url).toBe(true);
+    for (const url of ["http://agent.example.com/a2a", "http://x.svc.example.com/", "http://[2001:db8::1]/", "https://u:p@agent.example.com/", "ftp://agent/", "agent"])
+      expect(parse({ url }).success, url).toBe(false);
   });
 
   it("refuses a taken name, late answers without a database and a missing token", () => {

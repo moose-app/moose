@@ -16,7 +16,8 @@ const telemetry = startTelemetry({ exporter })!;
 
 const base = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a" };
 const cfgFor = (admission = "") =>
-  loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`).admission;
+  loadConfig({ ...base, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true${admission ? `, ${admission}` : ""} }\n`)
+    .admission;
 const log = { info: () => {}, warn: () => {} } as never;
 const single = () => AdmissionRequest.parse(JSON.parse(readFileSync(new URL("./fixtures/admission/single-admit.request.json", import.meta.url), "utf8")));
 
@@ -78,7 +79,10 @@ describe("holdout sampling", () => {
     expect(out.results[0]).toMatchObject({ verdict: "annotate", reason: "known_case", source: "holdout", note: "Would have been suppressed (holdout sample): Known noisy." });
     expect(metrics.render().join("\n")).toContain('moose_admission_decisions_total{verdict="annotate",source="holdout",mode="shadow"} 1');
     await telemetry.flush();
-    const events = exporter.getFinishedSpans().flatMap((s) => s.events).filter((e) => e.name === "admission.result");
+    const events = exporter
+      .getFinishedSpans()
+      .flatMap((s) => s.events)
+      .filter((e) => e.name === "admission.result");
     expect(events[0]?.attributes).toMatchObject({ holdout: true, source: "holdout", id: out.results[0]!.id, firing_started_at: request().groups[0]!.firing_started_at });
   });
 
@@ -88,7 +92,10 @@ describe("holdout sampling", () => {
     const out = await ask(request());
     expect(out.results[0]).toMatchObject({ verdict: "suppress", reason: "known_case", source: "case" });
     await telemetry.flush();
-    const events = exporter.getFinishedSpans().flatMap((s) => s.events).filter((e) => e.name === "admission.result");
+    const events = exporter
+      .getFinishedSpans()
+      .flatMap((s) => s.events)
+      .filter((e) => e.name === "admission.result");
     expect(events[0]?.attributes).not.toHaveProperty("holdout");
   });
 
@@ -98,7 +105,6 @@ describe("holdout sampling", () => {
     await ask(req);
     expect((await ask(req)).results[0]).toMatchObject({ verdict: "annotate", source: "holdout" });
   });
-
 });
 
 describe("admission.result firing_started_at", () => {
@@ -107,13 +113,19 @@ describe("admission.result firing_started_at", () => {
     exporter.reset();
     await ask(req);
     await telemetry.flush();
-    return exporter.getFinishedSpans().flatMap((s) => s.events).find((e) => e.name === "admission.result")!.attributes!;
+    return exporter
+      .getFinishedSpans()
+      .flatMap((s) => s.events)
+      .find((e) => e.name === "admission.result")!.attributes!;
   };
   const startedAt = request().groups[0]!.firing_started_at;
 
   it("is on suppress and admit events, without holdout", async () => {
     const { ask } = build("policy: { holdout: { ratio: 0 } }");
-    for (const [req, verdict] of [[request(), "suppress"], [single(), "admit"]] as const) {
+    for (const [req, verdict] of [
+      [request(), "suppress"],
+      [single(), "admit"],
+    ] as const) {
       const attributes = await event(ask, req);
       expect(attributes).toMatchObject({ verdict, firing_started_at: startedAt });
       expect(attributes).not.toHaveProperty("holdout");
@@ -128,7 +140,10 @@ describe("admission.result firing_started_at", () => {
     exporter.reset();
     await ask(AdmissionRequest.parse(req));
     await telemetry.flush();
-    const events = exporter.getFinishedSpans().flatMap((s) => s.events).filter((e) => e.name === "admission.result");
+    const events = exporter
+      .getFinishedSpans()
+      .flatMap((s) => s.events)
+      .filter((e) => e.name === "admission.result");
     expect(new Set(events.map((e) => e.attributes!.group_key)).size).toBe(500);
   });
 
@@ -143,7 +158,15 @@ describe("admission.result firing_started_at", () => {
 describe("cached suppress", () => {
   it("is sampled when the ratio would now select it", async () => {
     const cfg = cfgFor();
-    const mk = (ratio: number) => createDecide({ cfg: { ...cfg, policy: { ...cfg.policy, holdout: { ratio } } }, history, state: new RedisAdmissionState(undefined, log), cases: known, log, now: () => Date.parse("2026-12-01T12:00:00Z") });
+    const mk = (ratio: number) =>
+      createDecide({
+        cfg: { ...cfg, policy: { ...cfg.policy, holdout: { ratio } } },
+        history,
+        state: new RedisAdmissionState(undefined, log),
+        cases: known,
+        log,
+        now: () => Date.parse("2026-12-01T12:00:00Z"),
+      });
     const first = mk(0);
     const second = mk(1);
     // One handler (one cache), whose override is the second decider's.

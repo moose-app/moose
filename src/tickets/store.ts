@@ -109,12 +109,10 @@ export class PgTickets {
 
   /** Not created: tried again in `ms`. `held`: by a stop, which counts for nothing. */
   later(tx: Tx, t: Leased, ms: number, error: string, held: boolean): Promise<boolean> {
-    return this.held(
-      tx,
-      t,
-      `state = 'pending', lease = NULL, due_at = clock_timestamp() + make_interval(secs => $3), error = $4${held ? ", tries = tries - 1, since = clock_timestamp()" : ""}`,
-      [secs(ms), error],
-    );
+    return this.held(tx, t, `state = 'pending', lease = NULL, due_at = clock_timestamp() + make_interval(secs => $3), error = $4${held ? ", tries = tries - 1, since = clock_timestamp()" : ""}`, [
+      secs(ms),
+      error,
+    ]);
   }
 
   /** It may exist: searched for in `ms`. */

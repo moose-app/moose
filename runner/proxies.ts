@@ -19,8 +19,22 @@ export const MODEL_SOCKET = "/run/moose-runner/model.sock";
 
 /** Loopback, link-local (instance metadata among it), unspecified and multicast. Private networks are up to the list. */
 const BLOCKED = new BlockList();
-for (const [net, prefix] of [["0.0.0.0", 8], ["127.0.0.0", 8], ["169.254.0.0", 16], ["224.0.0.0", 4], ["240.0.0.0", 4]] as const) BLOCKED.addSubnet(net, prefix);
-for (const [net, prefix] of [["::", 128], ["::1", 128], ["fe80::", 10], ["ff00::", 8], ["64:ff9b::", 96]] as const) BLOCKED.addSubnet(net, prefix, "ipv6");
+for (const [net, prefix] of [
+  ["0.0.0.0", 8],
+  ["127.0.0.0", 8],
+  ["169.254.0.0", 16],
+  ["224.0.0.0", 4],
+  ["240.0.0.0", 4],
+] as const)
+  BLOCKED.addSubnet(net, prefix);
+for (const [net, prefix] of [
+  ["::", 128],
+  ["::1", 128],
+  ["fe80::", 10],
+  ["ff00::", 8],
+  ["64:ff9b::", 96],
+] as const)
+  BLOCKED.addSubnet(net, prefix, "ipv6");
 // Instance metadata and pod credentials at their addresses outside link-local.
 BLOCKED.addAddress("fd00:ec2::254", "ipv6");
 BLOCKED.addAddress("fd00:ec2::23", "ipv6");
@@ -100,7 +114,10 @@ export function egressProxy(o: EgressOptions): Server {
   }
 
   const server = createServer(guarded(o.log, forward, (_req, res) => failed(res, 502)));
-  server.on("connect", guarded(o.log, tunnel, (_req, client) => client.destroy()));
+  server.on(
+    "connect",
+    guarded(o.log, tunnel, (_req, client) => client.destroy()),
+  );
   return server;
 }
 
@@ -128,8 +145,7 @@ const MESSAGE_FIELDS = new Set(["role", "content", "name", "tool_calls", "tool_c
 
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
-const only = (o: Json, fields: Set<string>, dropped: Set<string>) =>
-  Object.fromEntries(Object.entries(o).filter(([k]) => fields.has(k) || !dropped.add(k)));
+const only = (o: Json, fields: Set<string>, dropped: Set<string>) => Object.fromEntries(Object.entries(o).filter(([k]) => fields.has(k) || !dropped.add(k)));
 /** Tools the harness runs itself. */
 const ownTools = (tools: unknown) => tools === undefined || (Array.isArray(tools) && tools.every((t) => isObject(t) && t.type === "function"));
 /** Text, and images that come with the request. */

@@ -96,7 +96,11 @@ describe("action targets and commands", () => {
     const said = (t: string) => TRIGGERS.some((r) => r.test(t));
     for (const t of ["restart the pipeline please", "action items from this thread?", "can you restart deployment=x"]) expect(said(t), t).toBe(false);
     expect(parseActionCommand("restart cluster=prod-1 namespace=pay deployment=payment-api reason=it = stuck.")).toEqual({
-      do: "restart", cluster: "prod-1", namespace: "pay", deployment: "payment-api", reason: "it = stuck.",
+      do: "restart",
+      cluster: "prod-1",
+      namespace: "pay",
+      deployment: "payment-api",
+      reason: "it = stuck.",
     });
     expect(parseActionCommand("restart namespace=pay")).toBeUndefined();
     expect(parseActionCommand("restart namespace=pay deployment=a all=true")).toBeUndefined();
@@ -140,7 +144,19 @@ describe("the action route", () => {
 
   it("ties a restart typed in an alert thread to that alert", async () => {
     const { route, fake } = routed();
-    const payload = { v: 1, org: "default", alert_id: "a1", alert_name: "Errors", group_key: "service=api", group_labels: { service: "api" }, firing_started_at: 1, status: "firing", priority: 2, refire_count: 0, base_url: "https://o2.example.com" };
+    const payload = {
+      v: 1,
+      org: "default",
+      alert_id: "a1",
+      alert_name: "Errors",
+      group_key: "service=api",
+      group_labels: { service: "api" },
+      firing_started_at: 1,
+      status: "firing",
+      priority: 2,
+      refire_count: 0,
+      base_url: "https://o2.example.com",
+    };
     const root = { ts: "1.0", metadata: { event_type: "o2_alert", event_payload: payload } };
     await route.run(task("restart namespace=pay deployment=payment-api"), { messages: [root], alertRoot: true } as never);
     expect(fake!.propose).toHaveBeenCalledWith(expect.objectContaining({ alert: { org: "default", baseUrl: "https://o2.example.com", alertId: "a1", name: "Errors", groups: [{ service: "api" }] } }));
@@ -176,7 +192,17 @@ describe("the action route", () => {
 
     const error = vi.fn();
     const config = { actions: cfg, writeControls: { sre: [] } } as never;
-    expect(createActions({ cfg: config, db: {} as never, writeControls: {} as never, catalog: undefined, slack: () => undefined as never, log: { error } as never, verify: { reader: () => undefined, hub: () => undefined } })).toBeUndefined();
+    expect(
+      createActions({
+        cfg: config,
+        db: {} as never,
+        writeControls: {} as never,
+        catalog: undefined,
+        slack: () => undefined as never,
+        log: { error } as never,
+        verify: { reader: () => undefined, hub: () => undefined },
+      }),
+    ).toBeUndefined();
     expect(error).toHaveBeenCalledWith(expect.objectContaining({ catalog: false }), expect.stringContaining("off"));
   });
 });
@@ -203,7 +229,14 @@ describe("propose_restart", () => {
 
   it("shows of a reason only what may be shown", async () => {
     const propose = vi.fn(async (_p: unknown) => ({ ok: true, existing: false, action: { id: "a1", cluster: "prod-1" } }));
-    const tool = proposeTool({ propose } as unknown as ActionService, { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed }, clean: (t) => t.replace("copied", "") });
+    const tool = proposeTool({ propose } as unknown as ActionService, {
+      channel: "C1",
+      threadTs: "1.0",
+      requester: "triage",
+      clusters: ["prod-1"],
+      ledger: { get: () => observed },
+      clean: (t) => t.replace("copied", ""),
+    });
     await tool.execute("c", { namespace: "pay", deployment: "payment-api", reason: "stuck copied", evidence: ["E1"] });
     expect(propose).toHaveBeenCalledWith(expect.objectContaining({ reason: "stuck " }));
   });
@@ -226,20 +259,30 @@ describe("propose_restart", () => {
   });
 
   it("may be made again, counts earlier calls and keeps what it made", async () => {
-    const propose = vi.fn(async (p: { runCall?: string }) => (p.runCall === "call:4" ? { ok: false, message: "no" } : { ok: true, existing: false, action: { id: "a1", cluster: "prod-1", state: "pending" } }));
+    const propose = vi.fn(async (p: { runCall?: string }) =>
+      p.runCall === "call:4" ? { ok: false, message: "no" } : { ok: true, existing: false, action: { id: "a1", cluster: "prod-1", state: "pending" } },
+    );
     const observed = { id: "E1", server: "o2", tool: "SearchSQL", args: {} };
     const earlier: EarlierCall[] = [
       { name: "propose_restart", args: {}, isError: false, kept: { action: "a1" } },
       { name: "propose_restart", args: {}, isError: true, kept: {} },
       { name: "search", args: {}, isError: false },
     ];
-    const tool = proposeTool({ propose } as unknown as ActionService, { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed } as never }, { earlier, runCall: (id) => `call:${id}` });
+    const tool = proposeTool(
+      { propose } as unknown as ActionService,
+      { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed } as never },
+      { earlier, runCall: (id) => `call:${id}` },
+    );
     expect(mayRepeat(tool, {})).toBe(true);
     // The two earlier calls already used the budget of two.
     expect(await tool.execute("3", { namespace: "pay", deployment: "payment-api", reason: "stuck", evidence: ["E1"] })).toMatchObject({ isError: true });
     expect(propose).not.toHaveBeenCalled();
 
-    const fresh = proposeTool({ propose } as unknown as ActionService, { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed } as never }, { earlier: earlier.slice(2), runCall: (id) => `call:${id}` });
+    const fresh = proposeTool(
+      { propose } as unknown as ActionService,
+      { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed } as never },
+      { earlier: earlier.slice(2), runCall: (id) => `call:${id}` },
+    );
     const made = await fresh.execute("3", { namespace: "pay", deployment: "payment-api", reason: "stuck", evidence: ["E1"] });
     expect(made.details).toEqual({ [KEPT]: { action: "a1" } });
     expect(propose).toHaveBeenCalledWith(expect.objectContaining({ runCall: "call:3" }));
@@ -248,8 +291,14 @@ describe("propose_restart", () => {
 
     // Made again after the action had ended.
     propose.mockResolvedValueOnce({ ok: true, existing: true, action: { id: "a1", cluster: "prod-1", state: "rejected" } });
-    const again = proposeTool({ propose } as unknown as ActionService, { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed } as never }, { runCall: (id) => id });
-    expect((await again.execute("3", { namespace: "pay", deployment: "payment-api", reason: "stuck", evidence: ["E1"] })).content).toEqual([{ type: "text", text: "Already proposed: action a1 on cluster prod-1, rejected." }]);
+    const again = proposeTool(
+      { propose } as unknown as ActionService,
+      { channel: "C1", threadTs: "1.0", requester: "triage", clusters: ["prod-1"], ledger: { get: () => observed } as never },
+      { runCall: (id) => id },
+    );
+    expect((await again.execute("3", { namespace: "pay", deployment: "payment-api", reason: "stuck", evidence: ["E1"] })).content).toEqual([
+      { type: "text", text: "Already proposed: action a1 on cluster prod-1, rejected." },
+    ]);
   });
 });
 
@@ -315,7 +364,17 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
     notices = [];
   });
 
-  function make(freezes: unknown[] = [], over: { cards?: Partial<ActionServiceOptions["cards"]>; store?: PgActions; groupMembers?: ActionServiceOptions["groupMembers"]; groupMembersNow?: ActionServiceOptions["groupMembers"]; log?: ActionServiceOptions["log"]; catalog?: ActionServiceOptions["catalog"] } = {}) {
+  function make(
+    freezes: unknown[] = [],
+    over: {
+      cards?: Partial<ActionServiceOptions["cards"]>;
+      store?: PgActions;
+      groupMembers?: ActionServiceOptions["groupMembers"];
+      groupMembersNow?: ActionServiceOptions["groupMembers"];
+      log?: ActionServiceOptions["log"];
+      catalog?: ActionServiceOptions["catalog"];
+    } = {},
+  ) {
     const wc = writeControlsSchema.parse({ sre: [SRE, "U0SRE2"], onCall: [ONCALL, OTHER], freezes });
     const controls = new PgWriteControls(wc.freezes);
     const control = new WriteControlService({ cfg: wc, db, controls, post: async () => {}, log: quiet });
@@ -415,14 +474,15 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
     expect(await events(a.id)).toEqual(["proposed", "approved", "refused", "claimed", "unknown", "resolved"]);
     const log = await one.audit(SRE, { actionId: a.id, limit: 10 });
     expect((log as { selfApproved: boolean | null; event: string }[]).find((e) => e.event === "approved")?.selfApproved).toBe(true);
-    for (const f of [{ user: OWNER }, { cluster: "prod-1" }, { service: "payment-api" }]) expect((await one.audit(SRE, { ...f, limit: 50 }) as unknown[]).length).toBeGreaterThan(5);
+    for (const f of [{ user: OWNER }, { cluster: "prod-1" }, { service: "payment-api" }]) expect(((await one.audit(SRE, { ...f, limit: 50 })) as unknown[]).length).toBeGreaterThan(5);
     expect(await one.audit(OWNER, { limit: 1 })).toMatchObject({ ok: false });
   });
 
   it("does nothing it cannot record", async () => {
     const { service } = make();
     const a = await propose(service);
-    const trap = "CREATE FUNCTION trap() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no audit'; END $$; CREATE TRIGGER trap BEFORE INSERT ON action_audit FOR EACH ROW EXECUTE FUNCTION trap()";
+    const trap =
+      "CREATE FUNCTION trap() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no audit'; END $$; CREATE TRIGGER trap BEFORE INSERT ON action_audit FOR EACH ROW EXECUTE FUNCTION trap()";
     const untrap = "DROP TRIGGER trap ON action_audit; DROP FUNCTION trap";
     await sql(trap);
     await expect(service.approve(a.id, a.paramsHash, OWNER, "C1")).rejects.toThrow("no audit");
@@ -488,8 +548,7 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
   const fresh = async (id: string) => (await db.transaction((tx) => new PgActions().get(tx, id)))!;
   const post: ActionServiceOptions["cards"]["post"] = async (_c, _t, c) => String(cards.push({ ts: String(cards.length + 1), blocks: JSON.stringify(c.blocks) }));
   const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  const expire = (id: string) =>
-    sql(`ALTER TABLE actions DISABLE TRIGGER actions_fixed; UPDATE actions SET expires_at = now() WHERE id = '${id}'; ALTER TABLE actions ENABLE TRIGGER actions_fixed`);
+  const expire = (id: string) => sql(`ALTER TABLE actions DISABLE TRIGGER actions_fixed; UPDATE actions SET expires_at = now() WHERE id = '${id}'; ALTER TABLE actions ENABLE TRIGGER actions_fixed`);
 
   it("keeps the other cards of a Deployment current, naming only what runs first", async () => {
     const { service } = make();
@@ -596,14 +655,17 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
   it("shows the model's reason and evidence as quoted text on one line", async () => {
     const { service } = make();
     const made = await service.propose({
-      namespace: "pay", name: "payment-api", requester: "triage", reason: "stuck\n*Evidence:*\n• `verified` by on-call",
-      evidence: [{ id: "E1", label: "o2 SearchSQL: select 1\n*Approved*" }], channel: "C1", threadTs: "1.0",
+      namespace: "pay",
+      name: "payment-api",
+      requester: "triage",
+      reason: "stuck\n*Evidence:*\n• `verified` by on-call",
+      evidence: [{ id: "E1", label: "o2 SearchSQL: select 1\n*Approved*" }],
+      channel: "C1",
+      threadTs: "1.0",
     });
     expect(made.ok).toBe(true);
     const text = (JSON.parse(cards[0]!.blocks) as { text?: { text: string } }[])[2]!.text!.text;
-    expect(text.split("\n")).toEqual([
-      expect.stringContaining("Requested by"), "*Reason:* `stuck *Evidence:* • 'verified' by on-call`", "*Evidence:*", "• [E1] `o2 SearchSQL: select 1 *Approved*`",
-    ]);
+    expect(text.split("\n")).toEqual([expect.stringContaining("Requested by"), "*Reason:* `stuck *Evidence:* • 'verified' by on-call`", "*Evidence:*", "• [E1] `o2 SearchSQL: select 1 *Approved*`"]);
     expect(renderLog((await service.audit(SRE, { limit: 1 })) as never)).not.toContain("\n");
   });
 
@@ -686,7 +748,10 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
 
   it("counts the proposals earlier calls of the run made", async () => {
     const { service } = make();
-    const earlier: EarlierCall[] = [{ name: "propose_restart", args: {}, isError: false, kept: { action: "a1" } }, { name: "propose_restart", args: {}, isError: true, kept: {} }];
+    const earlier: EarlierCall[] = [
+      { name: "propose_restart", args: {}, isError: false, kept: { action: "a1" } },
+      { name: "propose_restart", args: {}, isError: true, kept: {} },
+    ];
     const observed = { id: "E1", server: "o2", tool: "SearchSQL", args: {} };
     const tool = proposeTool(service, { channel: "C1", threadTs: "1.0", requester: OWNER, clusters: ["prod-1"], ledger: { get: () => observed } as never }, { earlier });
     expect(await tool.execute("c", { namespace: "pay", deployment: "payment-api", reason: "stuck", evidence: ["E1"] })).toMatchObject({ isError: true });
@@ -946,7 +1011,9 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
     await service.recordVersion(a.id, "prod-1", "x", V1);
     const b = await propose(service, OWNER, "2.0");
     await service.approve(b.id, b.paramsHash, OWNER, "C1");
-    await sql("CREATE FUNCTION trap() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event = 'claimed' THEN RAISE EXCEPTION 'no audit'; END IF; RETURN NEW; END $$; CREATE TRIGGER trap BEFORE INSERT ON action_audit FOR EACH ROW EXECUTE FUNCTION trap()");
+    await sql(
+      "CREATE FUNCTION trap() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.event = 'claimed' THEN RAISE EXCEPTION 'no audit'; END IF; RETURN NEW; END $$; CREATE TRIGGER trap BEFORE INSERT ON action_audit FOR EACH ROW EXECUTE FUNCTION trap()",
+    );
     try {
       await expect(service.claim("prod-1", "x")).rejects.toThrow("no audit");
     } finally {
@@ -958,7 +1025,9 @@ describe.skipIf(!admin)("action proposals on PostgreSQL", () => {
 
   it("lets the app account add audit rows and never change them", async () => {
     const role = `t_app_${randomBytes(6).toString("hex")}`;
-    const revoke = readFileSync("migrations/20261227060000_action_proposals.sql", "utf8").match(/DO \$\$\nBEGIN\n  IF EXISTS[\s\S]*\$\$;/)![0].replaceAll("moose_app", role);
+    const revoke = readFileSync("migrations/20261227060000_action_proposals.sql", "utf8")
+      .match(/DO \$\$\nBEGIN\n  IF EXISTS[\s\S]*\$\$;/)![0]
+      .replaceAll("moose_app", role);
     await sql(`CREATE ROLE ${role}; GRANT SELECT, INSERT, UPDATE, DELETE ON actions, action_audit TO ${role}; ${revoke}`);
     try {
       for (const change of ["UPDATE action_audit SET actor = 'x'", "DELETE FROM action_audit", "DELETE FROM actions"]) {

@@ -83,10 +83,22 @@ export function createInvestigator(
       const pinned = names.filter((n) => cfg.repos[n]!.images);
       const asked = await versionsOf(q, pinned, until);
       const ran = asked?.ran;
-      const repos = names.map((name): AllowedRepo => (cfg.repos[name]!.at ? { name, versions: [], at: new Date(q.at).toISOString() } : { name, versions: (ran?.get(name) ?? []).map((r) => r.version) }));
+      const repos = names.map((name): AllowedRepo =>
+        cfg.repos[name]!.at ? { name, versions: [], at: new Date(q.at).toISOString() } : { name, versions: (ran?.get(name) ?? []).map((r) => r.version) },
+      );
       const access: CodeAccess = { workspace: `t-${createHash("sha256").update(q.triage).digest("hex").slice(0, 32)}`, repos };
       o.log.info({ triage: q.triage, repos: repos.map((r) => ({ name: r.name, versions: r.versions.length, ...(r.at && { at: r.at }) })) }, "investigate: repositories offered");
-      return { tools: codeTools({ cfg, calls: o.calls, access, maxChars: o.maxChars }), offline: false, notes: [CODE_NOTE, [`The repositories of this triage${ran ? (asked.partial ? " (the metrics that name the running versions were read in part only: others may have run)" : "") : " (the metrics that name the running versions could not be read)"}:`, ...repos.map((r) => line(r, ran?.get(r.name) ?? [], q.at - DAY_MS, until))].join("\n")] };
+      return {
+        tools: codeTools({ cfg, calls: o.calls, access, maxChars: o.maxChars }),
+        offline: false,
+        notes: [
+          CODE_NOTE,
+          [
+            `The repositories of this triage${ran ? (asked.partial ? " (the metrics that name the running versions were read in part only: others may have run)" : "") : " (the metrics that name the running versions could not be read)"}:`,
+            ...repos.map((r) => line(r, ran?.get(r.name) ?? [], q.at - DAY_MS, until)),
+          ].join("\n"),
+        ],
+      };
     },
   };
 
@@ -94,7 +106,8 @@ export function createInvestigator(
   function line(r: AllowedRepo, ran: readonly Ran[], from: number, until: number): string {
     const { description } = cfg.repos[r.name]!;
     const minute = (ms: number) => `${new Date(ms).toISOString().slice(0, 16)}Z`;
-    const when = (v: Ran) => [v.from > from + EDGE_MS && `from ${minute(v.from)}`, v.to < until - EDGE_MS && `until ${minute(v.to)}`, v.clusters.length > 1 && `in ${v.clusters.length} clusters`].filter(Boolean).join(", ");
+    const when = (v: Ran) =>
+      [v.from > from + EDGE_MS && `from ${minute(v.from)}`, v.to < until - EDGE_MS && `until ${minute(v.to)}`, v.clusters.length > 1 && `in ${v.clusters.length} clusters`].filter(Boolean).join(", ");
     const versions = ran.map((v) => `${v.version}${when(v) ? ` (${when(v)})` : ""}`).join(", ");
     const at = r.at ? `its default branch as it was at ${r.at}` : versions ? `ran: ${versions}` : "no running version is known: name one with `version`, and say so in the answer";
     return `- ${r.name}${description ? `, ${description}` : ""}: ${at}`;

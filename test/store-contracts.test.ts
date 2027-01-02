@@ -3,10 +3,12 @@ import { checkWrite } from "../src/store/write-controls.js";
 import { compositionContract, inboxContract, replyOutboxContract, sessionsContract, timersContract, workspaceJobsContract, writeControlsContract } from "./contracts/store.js";
 import { MemoryDatabase, MemoryInbox, MemoryReplyOutbox, MemorySessions, MemoryTimers, MemoryWorkspaceJobs, MemoryWriteControls } from "./doubles/store.js";
 
-const on = <T>(store: (db: MemoryDatabase) => T) => async () => {
-  const db = new MemoryDatabase();
-  return { db, store: store(db) };
-};
+const on =
+  <T>(store: (db: MemoryDatabase) => T) =>
+  async () => {
+    const db = new MemoryDatabase();
+    return { db, store: store(db) };
+  };
 
 describe("in-memory doubles", () => {
   inboxContract(on((db) => new MemoryInbox(db)));

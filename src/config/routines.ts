@@ -32,7 +32,10 @@ const slackTarget = z
     // Who to mention with the post, e.g. <!subteam^S0123>.
     mention: z.string().min(1).optional(),
     // Which part of the report; `all` is the whole of it, other names are the routine type's own.
-    section: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).default("all"),
+    section: z
+      .string()
+      .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/)
+      .default("all"),
   })
   .strict();
 
@@ -42,7 +45,10 @@ const delivery = z
     notify: z.enum(["always", "when_findings"]).default("always"),
     slack: z.array(slackTarget).default([]),
     // The page goes under `parent` (a page or folder id) in `space`; the Outbox checks the parent is in it.
-    confluence: z.object({ space: z.string().min(1), parent: z.string().min(1), monthlyFolder: z.boolean().default(false) }).strict().optional(),
+    confluence: z
+      .object({ space: z.string().min(1), parent: z.string().min(1), monthlyFolder: z.boolean().default(false) })
+      .strict()
+      .optional(),
   })
   .strict()
   .refine((d) => d.slack.length > 0 || d.confluence !== undefined, "needs at least one target: slack or confluence");
@@ -87,9 +93,7 @@ const pipelineRoutine = z
 export const routineSchema = z.discriminatedUnion("kind", [agentRoutine, pipelineRoutine]);
 export type Routine = z.infer<typeof routineSchema>;
 
-export const routinesSchema = z
-  .record(z.string().regex(ROUTINE_NAME, "lowercase letters, digits and dashes, starting with a letter and not ending in a dash, at most 52"), routineSchema)
-  .default({});
+export const routinesSchema = z.record(z.string().regex(ROUTINE_NAME, "lowercase letters, digits and dashes, starting with a letter and not ending in a dash, at most 52"), routineSchema).default({});
 
 /** Where routines may deliver, and where everything goes on a dry run. */
 export const outboxSchema = z
@@ -122,7 +126,10 @@ export const outboxSchema = z
 export const artifactsSchema = z
   .object({
     // The bucket; keys are always under jobs/ (the IAM policy allows nothing else).
-    s3: z.object({ bucket: z.string().min(1) }).strict().optional(),
+    s3: z
+      .object({ bucket: z.string().min(1) })
+      .strict()
+      .optional(),
   })
   .strict()
   .prefault({});
@@ -185,8 +192,6 @@ export function routineIssues(cfg: {
  */
 export function routinePackIssues(routines: Record<string, Routine>, canExecute: (pack: string) => boolean): string[] {
   return Object.entries(routines).flatMap(([name, r]) =>
-    r.kind === "pipeline"
-      ? r.packs.filter(canExecute).map((p) => `routines.${name}.packs: skill pack "${p}" declares sandbox; a pipeline routine's classify run may not execute anything`)
-      : [],
+    r.kind === "pipeline" ? r.packs.filter(canExecute).map((p) => `routines.${name}.packs: skill pack "${p}" declares sandbox; a pipeline routine's classify run may not execute anything`) : [],
   );
 }

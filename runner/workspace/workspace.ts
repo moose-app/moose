@@ -5,8 +5,33 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
 import { z } from "zod";
-import { type AllowedRepo, allowedRepo, CALL_TIMEOUT_MS, DEFAULT_BRANCH, issuesText, MAX_COMMITS, MAX_DIRS, repoName, repoPath, toolArgs, versionName, workspaceId } from "../../src/investigate/protocol.js";
-import { CallFailed, type Hit, MAX_FILE_BYTES, type OpError, type RawCommit, type RepoState, repoStateSchema, type Resolved, type Unsearched, type WorkspaceConfig, type WorkspaceOps } from "./contract.js";
+import {
+  type AllowedRepo,
+  allowedRepo,
+  CALL_TIMEOUT_MS,
+  DEFAULT_BRANCH,
+  issuesText,
+  MAX_COMMITS,
+  MAX_DIRS,
+  repoName,
+  repoPath,
+  toolArgs,
+  versionName,
+  workspaceId,
+} from "../../src/investigate/protocol.js";
+import {
+  CallFailed,
+  type Hit,
+  MAX_FILE_BYTES,
+  type OpError,
+  type RawCommit,
+  type RepoState,
+  repoStateSchema,
+  type Resolved,
+  type Unsearched,
+  type WorkspaceConfig,
+  type WorkspaceOps,
+} from "./contract.js";
 import { git, GitError, type GitOptions } from "./git.js";
 
 // The workspace (docs/design/036 §3, §5, §6): reads the mirrors, keeps each triage's checkouts in the scratch
@@ -46,7 +71,10 @@ const requests = {
   "/resolve": z.strictObject({ repo: allowedRepo, version: versionName.optional() }),
   "/search": z.strictObject({
     workspace: workspaceId,
-    repos: z.array(z.strictObject({ repo: repoName, commit: commitId })).min(1).max(100),
+    repos: z
+      .array(z.strictObject({ repo: repoName, commit: commitId }))
+      .min(1)
+      .max(100),
     pattern: toolArgs.code_search.shape.pattern,
     under: repoPath.optional(),
     glob: toolArgs.code_search.shape.glob,
@@ -55,7 +83,14 @@ const requests = {
   "/file": z.strictObject({ repo: repoName, commit: commitId, path: repoPath }),
   "/list": z.strictObject({ repo: repoName, commit: commitId, path: repoPath.optional() }),
   "/log": z
-    .strictObject({ repo: repoName, commit: commitId, since: commitId.optional(), path: repoPath.optional(), lines: z.tuple([lineNo, lineNo]).optional(), limit: z.number().int().min(1).max(MAX_COMMITS) })
+    .strictObject({
+      repo: repoName,
+      commit: commitId,
+      since: commitId.optional(),
+      path: repoPath.optional(),
+      lines: z.tuple([lineNo, lineNo]).optional(),
+      limit: z.number().int().min(1).max(MAX_COMMITS),
+    })
     .refine((r) => !r.lines || (r.path && r.lines[0] <= r.lines[1]), "lines need a path, and a first line before the last"),
   "/names": z.strictObject({ repo: repoName, from: commitId, to: commitId }),
   "/changes": z.strictObject({ repo: repoName, since: z.iso.datetime(), until: z.iso.datetime(), dirs: z.array(repoPath).min(1).max(MAX_DIRS) }),
@@ -118,7 +153,7 @@ const dateOf = (seconds: string): string => new Date(Math.min(Math.max(Number(se
 /** Whether a file is searched: text, without a line that is too long. */
 function searchable(file: Buffer): boolean {
   if (file.includes(0)) return false;
-  for (let at = 0; file.length - at > MAX_LINE_BYTES; ) {
+  for (let at = 0; file.length - at > MAX_LINE_BYTES;) {
     const end = file.lastIndexOf(10, at + MAX_LINE_BYTES);
     if (end < at) return false;
     at = end + 1;
@@ -268,7 +303,11 @@ export function createWorkspace(o: WorkspaceOptions) {
     if (!commits.length) return { commits };
     // A merge against its first parent: what it brought. Ids come back in the order they went in.
     const named = parts(
-      await run(repo, ["diff-tree", "--stdin", "--always", "--root", "-r", "-z", "--name-only", "--no-renames", "--diff-merges=first-parent"], { signal, input: `${commits.map((c) => c.id).join("\n")}\n`, maxBuffer: MAX_LISTING_BYTES }),
+      await run(repo, ["diff-tree", "--stdin", "--always", "--root", "-r", "-z", "--name-only", "--no-renames", "--diff-merges=first-parent"], {
+        signal,
+        input: `${commits.map((c) => c.id).join("\n")}\n`,
+        maxBuffer: MAX_LISTING_BYTES,
+      }),
     );
     let at = -1;
     for (const name of named) {
@@ -281,7 +320,8 @@ export function createWorkspace(o: WorkspaceOptions) {
   async function names(req: { repo: string; from: string; to: string }, signal: AbortSignal): Promise<WorkspaceOps["/names"]["res"]> {
     const fields = parts(await run(req.repo, ["diff-tree", "-r", "-z", "--name-status", "--no-renames", req.from, req.to], { signal, maxBuffer: MAX_LISTING_BYTES }));
     const files: WorkspaceOps["/names"]["res"]["files"] = [];
-    for (let i = 0; i + 1 < fields.length && files.length < MAX_CHANGED_FILES; i += 2) files.push({ path: fields[i + 1]!, change: fields[i] === "A" ? "added" : fields[i] === "D" ? "removed" : "changed" });
+    for (let i = 0; i + 1 < fields.length && files.length < MAX_CHANGED_FILES; i += 2)
+      files.push({ path: fields[i + 1]!, change: fields[i] === "A" ? "added" : fields[i] === "D" ? "removed" : "changed" });
     return { files };
   }
 
@@ -293,7 +333,9 @@ export function createWorkspace(o: WorkspaceOptions) {
       const m = state.moves[i]!;
       if (Date.parse(m.by) <= since) break;
       if (m.after !== undefined && Date.parse(m.after) >= until) continue;
-      const files = parts(await run(req.repo, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", state.moves[i - 1]!.commit, m.commit, "--", ...req.dirs], { signal, maxBuffer: MAX_LISTING_BYTES }));
+      const files = parts(
+        await run(req.repo, ["diff-tree", "-r", "-z", "--name-only", "--no-renames", state.moves[i - 1]!.commit, m.commit, "--", ...req.dirs], { signal, maxBuffer: MAX_LISTING_BYTES }),
+      );
       const dirs = req.dirs.filter((d) => files.some((f) => f === d || f.startsWith(`${d}/`)));
       if (dirs.length) moves.push({ ...m, dirs });
     }
@@ -400,7 +442,7 @@ export function createWorkspace(o: WorkspaceOptions) {
 
   async function write(repo: string, files: readonly Entry[], dir: string, signal: AbortSignal): Promise<void> {
     for (const parent of new Set(files.map((e) => dirname(e.path)))) await mkdir(join(dir, parent), { recursive: true });
-    for (let i = 0; i < files.length; ) {
+    for (let i = 0; i < files.length;) {
       const from = i;
       for (let bytes = 0; i < files.length && i - from < BATCH_FILES && bytes < BATCH_BYTES; i++) bytes += files[i]!.size;
       const some = files.slice(from, i);
@@ -456,7 +498,24 @@ export function createWorkspace(o: WorkspaceOptions) {
     // --max-columns: the line itself is not wanted.
     // The two limits: without them a pattern of a few characters can take a gigabyte, and seconds for each line that
     // begins as it does, which would tell of a withheld line by the time it takes. Over the first it is refused, unread.
-    const args = ["--regex-size-limit=1M", "--dfa-size-limit=10M", "--no-config", "--engine=default", "--encoding=none", "--crlf", "--text", "--no-ignore", "--hidden", "--sort=path", "--color=never", "--no-heading", "--with-filename", "--line-number", "--null", "--max-columns=1"];
+    const args = [
+      "--regex-size-limit=1M",
+      "--dfa-size-limit=10M",
+      "--no-config",
+      "--engine=default",
+      "--encoding=none",
+      "--crlf",
+      "--text",
+      "--no-ignore",
+      "--hidden",
+      "--sort=path",
+      "--color=never",
+      "--no-heading",
+      "--with-filename",
+      "--line-number",
+      "--null",
+      "--max-columns=1",
+    ];
     if (ascii) args.push("--no-unicode");
     if (q.glob !== undefined) args.push(`--glob=${q.glob}`);
     args.push(`--regexp=${q.pattern}`, "--", `./${q.under ?? ""}`);

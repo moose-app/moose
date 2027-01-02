@@ -23,7 +23,11 @@ export type Note = Record<Field, string> & {
   threads: string[];
 };
 
-export const clean = (text: string) => redact(text.replaceAll("\0", "")).text.trim().slice(0, MAX_FIELD).replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
+export const clean = (text: string) =>
+  redact(text.replaceAll("\0", ""))
+    .text.trim()
+    .slice(0, MAX_FIELD)
+    .replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
 
 const str = z.string().default("");
 const schema = z.object({ goal: str, conclusion: str, done: str, ruledOut: str, openQuestions: str, nextStep: str, deadline: str });

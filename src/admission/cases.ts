@@ -30,10 +30,6 @@ export function loadCases(dir: string): Case[] {
 
 export function matchCase(cases: readonly Case[], alertName: string, labels: Record<string, string>, now: number): Case | undefined {
   return cases.find(
-    (c) =>
-      c.status === "active" &&
-      (!c.expires_at || Date.parse(c.expires_at) > now) &&
-      c.match.alert === alertName &&
-      Object.entries(c.match.labels).every(([k, v]) => labels[k] === v),
+    (c) => c.status === "active" && (!c.expires_at || Date.parse(c.expires_at) > now) && c.match.alert === alertName && Object.entries(c.match.labels).every(([k, v]) => labels[k] === v),
   );
 }

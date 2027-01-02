@@ -42,5 +42,4 @@ export function safeAnswer(answer: string): { text: string; cut: boolean } {
 }
 
 /** A file's name, in a code span. */
-export const safeName = (name: string) =>
-  `\`${wellFormed(neutral(redact(name.replace(/[\s\0`]+/g, " ").replace(/~{3,}/g, "~~")).text.slice(0, 200))).trim()}\``;
+export const safeName = (name: string) => `\`${wellFormed(neutral(redact(name.replace(/[\s\0`]+/g, " ").replace(/~{3,}/g, "~~")).text.slice(0, 200))).trim()}\``;

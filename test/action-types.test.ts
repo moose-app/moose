@@ -35,7 +35,13 @@ const change: ActionType<{ what: string; on: string[] }> = {
   targets: (p) => p.on,
   scope: () => ({ environment: "production", production: true }),
   approvers: { from: "route" },
-  card: (p) => ({ title: "Change a record", facts: [["Change", p.what], ["On", p.on.join(", ")]] }),
+  card: (p) => ({
+    title: "Change a record",
+    facts: [
+      ["Change", p.what],
+      ["On", p.on.join(", ")],
+    ],
+  }),
   run: { by: "bot", do: ran },
   reactions: true,
 };
@@ -101,7 +107,17 @@ describe("routes and registered types", () => {
     checkRoutes({ triage: { actions: { restart_deployment: {} } }, ...routes() } as never, all);
     // Checked even when actions are otherwise off.
     const off = { actions: actionsSchema.parse({}), routes: { x: { actions: { api_change: {} } } } } as never;
-    expect(() => createActions({ cfg: off, db: undefined, writeControls: undefined, catalog: undefined, slack: () => undefined as never, log: quiet as never, verify: { reader: () => undefined, hub: () => undefined } })).toThrow("no such action type");
+    expect(() =>
+      createActions({
+        cfg: off,
+        db: undefined,
+        writeControls: undefined,
+        catalog: undefined,
+        slack: () => undefined as never,
+        log: quiet as never,
+        verify: { reader: () => undefined, hub: () => undefined },
+      }),
+    ).toThrow("no such action type");
   });
 
   it("refuses a route the router's model could use to pick the approvers", () => {
@@ -127,7 +143,10 @@ describe("the reaction event", () => {
     const g = createSlack(config, pino({ level: "silent" }), () => ({ handleAction }) as never, new Dedupe());
     let n = 0;
     const react = (reaction: string, channel = "C1", item = "message") =>
-      g.app.processEvent({ body: { type: "event_callback", team_id: "T1", event_id: `Ev${++n}`, event: { type: "reaction_added", user: "U1", reaction, item: { type: item, channel, ts: "5.0" } } }, ack: async () => {} } as never);
+      g.app.processEvent({
+        body: { type: "event_callback", team_id: "T1", event_id: `Ev${++n}`, event: { type: "reaction_added", user: "U1", reaction, item: { type: item, channel, ts: "5.0" } } },
+        ack: async () => {},
+      } as never);
     // Not listened for until a type takes reactions.
     await react("+1");
     expect(handleAction).not.toHaveBeenCalled();
@@ -196,7 +215,16 @@ describe.skipIf(!admin)("action types on PostgreSQL", () => {
     return { service, control };
   }
   const propose = async (s: ActionService, more: Partial<TypedProposal> = {}) => {
-    const p = await s.proposeAction({ type: "api_change", params: { what: "rename", on: ["a", "b"] }, route: "library-help", requester: ASKER, reason: "asked", channel: "C1", threadTs: "1.0", ...more });
+    const p = await s.proposeAction({
+      type: "api_change",
+      params: { what: "rename", on: ["a", "b"] },
+      route: "library-help",
+      requester: ASKER,
+      reason: "asked",
+      channel: "C1",
+      threadTs: "1.0",
+      ...more,
+    });
     if (!p.ok) throw new Error(p.message);
     return p.action;
   };
@@ -231,7 +259,10 @@ describe.skipIf(!admin)("action types on PostgreSQL", () => {
     // The version before claims by cluster alone, and no other type can name one.
     for (const cluster of ["prod-1", "stage-1"]) expect(await sql(url, `SELECT id FROM actions WHERE cluster = '${cluster}' AND state = 'approved'`)).toEqual([]);
     await expect(
-      sql(url, "INSERT INTO actions (type, cluster, params_hash, service, environment, requester, reason, evidence, channel, expires_at) VALUES ('api_change', 'prod-1', 'h', '', '', 'u', 'r', '[]', 'C', now())"),
+      sql(
+        url,
+        "INSERT INTO actions (type, cluster, params_hash, service, environment, requester, reason, evidence, channel, expires_at) VALUES ('api_change', 'prod-1', 'h', '', '', 'u', 'r', '[]', 'C', now())",
+      ),
     ).rejects.toThrow("actions_queue_check");
   });
 
@@ -240,7 +271,10 @@ describe.skipIf(!admin)("action types on PostgreSQL", () => {
     const library = await propose(service);
     const billing = await propose(service, { route: "billing-help", channel: "C2" });
     expect(billing.id).not.toBe(library.id);
-    for (const [a, other] of [[library, BOB], [billing, ALICE]] as const) {
+    for (const [a, other] of [
+      [library, BOB],
+      [billing, ALICE],
+    ] as const) {
       expect((await service.approve(a.id, a.paramsHash, other, a.channel)).ok).toBe(false);
       expect((await service.reject(a.id, a.paramsHash, other, a.channel)).ok).toBe(false);
     }
@@ -458,8 +492,24 @@ describe.skipIf(!admin)("action types on PostgreSQL", () => {
   it("knows a registered type in a stop's scope", () => {
     const { control } = make();
     const wc = { sre: [SRE] };
-    const service = new WriteControlService({ cfg: writeControlsSchema.parse(wc), db, controls: new PgWriteControls([]), post: async () => {}, log: quiet, known: () => ({ actionType: ["restart_deployment"] }) });
-    createActions({ cfg: { actions: actionsSchema.parse({}), routes: {}, writeControls: wc } as never, types, db: undefined, writeControls: { service, controls: {} as never }, catalog: undefined, slack: () => undefined as never, log: quiet as never, verify: { reader: () => undefined, hub: () => undefined } });
+    const service = new WriteControlService({
+      cfg: writeControlsSchema.parse(wc),
+      db,
+      controls: new PgWriteControls([]),
+      post: async () => {},
+      log: quiet,
+      known: () => ({ actionType: ["restart_deployment"] }),
+    });
+    createActions({
+      cfg: { actions: actionsSchema.parse({}), routes: {}, writeControls: wc } as never,
+      types,
+      db: undefined,
+      writeControls: { service, controls: {} as never },
+      catalog: undefined,
+      slack: () => undefined as never,
+      log: quiet as never,
+      verify: { reader: () => undefined, hub: () => undefined },
+    });
     expect(service.warning({ level: "writes", scope: { actionType: "api_change" } })).toBeUndefined();
     expect(service.warning({ level: "writes", scope: { actionType: "api_chnge" } })).toContain("unknown action");
     for (const scope of [{}, { actionType: "api_change" }]) {
@@ -512,10 +562,23 @@ describe.skipIf(!admin)("action types on PostgreSQL", () => {
     const said: string[] = [];
     const config = { actions: actionsSchema.parse({}), routes: routes(), writeControls: wc, mcp: undefined };
     const actions = createActions({
-      cfg: config as never, types, db, writeControls: { controls, service: new WriteControlService({ cfg: wc, db, controls, post: async () => {}, log: quiet }) }, catalog: undefined,
-      slack: () => ({ chat: { postMessage: async () => ({ ts: "1" }), update: async () => {} } }) as never, log: quiet as never, verify: { reader: () => undefined, hub: () => undefined },
+      cfg: config as never,
+      types,
+      db,
+      writeControls: { controls, service: new WriteControlService({ cfg: wc, db, controls, post: async () => {}, log: quiet }) },
+      catalog: undefined,
+      slack: () => ({ chat: { postMessage: async () => ({ ts: "1" }), update: async () => {} } }) as never,
+      log: quiet as never,
+      verify: { reader: () => undefined, hub: () => undefined },
     })!;
-    const route = buildRoutes({ cfg: { ...config, routes: {} } as never, skills: [], notifier: { ephemeral: async (_t: unknown, _u: unknown, text: string) => void said.push(text) } as never, log: quiet as never, actions: () => actions.service, context: () => undefined } as never).find((r) => r.name === "action")!;
+    const route = buildRoutes({
+      cfg: { ...config, routes: {} } as never,
+      skills: [],
+      notifier: { ephemeral: async (_t: unknown, _u: unknown, text: string) => void said.push(text) } as never,
+      log: quiet as never,
+      actions: () => actions.service,
+      context: () => undefined,
+    } as never).find((r) => r.name === "action")!;
     expect(route.available({} as never)).toBe(true);
     expect(route.description).toContain("action resolve");
     expect(route.description).not.toMatch(/restart|exempt/i);
@@ -527,7 +590,12 @@ describe.skipIf(!admin)("action types on PostgreSQL", () => {
     await type("action log", SRE);
     await type("restart namespace=pay deployment=payment-api", ALICE);
     await type("action nonsense", ALICE);
-    expect(said).toEqual([expect.stringContaining("Recorded as failed"), expect.stringContaining("*resolved*"), expect.stringContaining("not configured"), expect.stringMatching(/^Usage: `action resolve/)]);
+    expect(said).toEqual([
+      expect.stringContaining("Recorded as failed"),
+      expect.stringContaining("*resolved*"),
+      expect.stringContaining("not configured"),
+      expect.stringMatching(/^Usage: `action resolve/),
+    ]);
   });
 
   it("calls an action of the bot's unknown when it does not end in time, or is never heard of again", async () => {
@@ -592,13 +660,22 @@ describe.skipIf(!admin)("restarts from before the action types", () => {
       await old('[{"id":"E1","label":"l"}]');
       const rows = await sql(url, "SELECT route, targets, production, params->>'name' AS n FROM actions ORDER BY created_at");
       const filled = { targets: ["cluster:prod-1/pay/payment-api"], production: true, n: "payment-api" };
-      expect(rows).toEqual([{ route: "action", ...filled }, { route: "triage", ...filled }]);
+      expect(rows).toEqual([
+        { route: "action", ...filled },
+        { route: "triage", ...filled },
+      ]);
 
       // The row from before is approved and claimed as any other.
       const db = new Database({ url, poolSize: 2, queryTimeoutMs: 5000, log: quiet });
       const wc = writeControlsSchema.parse({});
       const service = new ActionService({
-        cfg, db, controls: new PgWriteControls(wc.freezes), exemptions: {} as never, catalog, auditors: [], log: quiet,
+        cfg,
+        db,
+        controls: new PgWriteControls(wc.freezes),
+        exemptions: {} as never,
+        catalog,
+        auditors: [],
+        log: quiet,
         cards: { post: async () => "1", update: async () => {}, notice: async () => {} },
         groupMembers: async () => [],
       });

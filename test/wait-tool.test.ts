@@ -13,7 +13,6 @@ import { MemoryDatabase, MemoryTimers } from "./doubles/store.js";
 
 const NOW = new Date("2027-01-01T00:00:00.000Z");
 const MINUTE = 60_000;
-const at = (minutes: number, from = NOW) => new Date(from.getTime() + minutes * MINUTE).toISOString();
 
 afterEach(() => {
   vi.useRealTimers();
@@ -26,7 +25,7 @@ describe("the tool `wait`", () => {
     const tool = waitTool({ db, timers }, { runCall: (id) => id, waitUntil: new Date(NOW.getTime() + 60 * MINUTE), ...part });
     return { db, timers, tool };
   }
-  const waits = (minutes: number, over: Partial<Pick<RunPart, "earlier" | "runCall" | "waitUntil">> = {}) => Array.from({ length: minutes }, (_, i) => ({ name: WAIT_TOOL, args: { minutes: 5 }, isError: false, kept: undefined, i }));
+  const waits = (times: number) => Array.from({ length: times }, (_, i) => ({ name: WAIT_TOOL, args: { minutes: 5 }, isError: false, kept: undefined, i }));
   const pending = (s: ReturnType<typeof setup>) => s.db.transaction((tx) => s.timers.pending(tx));
 
   it("names itself, may be called again, and takes minutes of at least the shortest timer", () => {
@@ -36,7 +35,7 @@ describe("the tool `wait`", () => {
     expect(tool.name).toBe("wait");
     expect(tool.label).toBe("Wait");
     expect(mayRepeat(tool, { minutes: 5 })).toBe(true);
-    const schema: { properties: { minutes: { minimum: number } } } = tool.parameters;
+    const schema = tool.parameters as { properties: { minutes: { minimum: number } } };
     expect(schema.properties.minutes.minimum).toBe(MIN_TIMER_MS / MINUTE);
   });
 
@@ -79,7 +78,11 @@ describe("the tool `wait`", () => {
     expect(await pending(noUntil)).toEqual([]);
 
     const eight = setup({ earlier: waits(8) });
-    expect(await eight.tool.execute("c1", { minutes: 10 })).toEqual({ content: [{ type: "text", text: "You cannot wait again in this run. Answer with what you have." }], details: undefined, isError: true });
+    expect(await eight.tool.execute("c1", { minutes: 10 })).toEqual({
+      content: [{ type: "text", text: "You cannot wait again in this run. Answer with what you have." }],
+      details: undefined,
+      isError: true,
+    });
     expect(await pending(eight)).toEqual([]);
     // A failed wait and the calls of other tools do not count.
     const notWaits = [...waits(8).map((c) => ({ ...c, isError: true })), ...Array.from({ length: 5 }, () => ({ name: "read", args: {}, isError: false }))];
@@ -236,7 +239,8 @@ describe("the Cancel button of a run that waits", () => {
 
   function setup(o: { keys?: string[]; result?: { stopped: number; others: boolean }; fails?: Error; admins?: string[] } = {}) {
     const db = new MemoryDatabase();
-    const cancelFn = o.fails ? vi.fn(async () => Promise.reject(o.fails)) : vi.fn(async () => o.result ?? { stopped: 1, others: false });
+    const { fails } = o;
+    const cancelFn = fails ? vi.fn(async () => Promise.reject(fails)) : vi.fn(async () => o.result ?? { stopped: 1, others: false });
     const source = vi.fn(async (p: string) => place(p));
     const keysOf = vi.fn(async () => o.keys ?? ["slack:T1:C1:9.1"]);
     const log = { info: vi.fn(), error: vi.fn() };
@@ -277,7 +281,11 @@ describe("the Cancel button of a run that waits", () => {
     const partialZh = setup({ result: { stopped: 1, others: true } });
     expect((await partialZh.button({ value: "r1|zh", user: "U1", channel: "C1" })).text).toBe("已取消。已经执行的操作不会撤回。这里还有别人发起的任务在继续，只有发起人或管理员可以取消。");
     const others = setup({ result: { stopped: 0, others: true } });
-    expect(await others.button({ value: "r1|en", user: "U1", channel: "C1" })).toEqual({ stopped: false, text: "What goes on here was asked for by somebody else: only they or an admin can cancel it.", threadTs: "9.1" });
+    expect(await others.button({ value: "r1|en", user: "U1", channel: "C1" })).toEqual({
+      stopped: false,
+      text: "What goes on here was asked for by somebody else: only they or an admin can cancel it.",
+      threadTs: "9.1",
+    });
     const none = setup({ result: { stopped: 0, others: false } });
     expect(await none.button({ value: "r1|en", user: "U1", channel: "C1" })).toEqual({ stopped: false, text: "There is nothing here that you can cancel.", threadTs: "9.1" });
     expect((await setup({ result: { stopped: 0, others: false } }).button({ value: "r1|zh", user: "U1", channel: "C1" })).text).toBe("这里没有你可以取消的任务。");
@@ -297,7 +305,11 @@ describe("the Cancel button of a run that waits", () => {
     expect(await changed.button({ value: "r1|en", user: "U1", channel: "C1" })).toEqual({ stopped: false, text: "This thread was just merged or separated: try again.", threadTs: "9.1" });
     expect((await setup({ fails: new SessionsChanged("moved") }).button({ value: "r1|zh", user: "U1", channel: "C1" })).text).toBe("这个话题刚刚被合并或拆分，请再试一次。");
     const failed = setup({ fails: new Error("database is away") });
-    expect(await failed.button({ value: "r1|en", user: "U1", channel: "C1" })).toEqual({ stopped: false, text: ":warning: That failed, and I cannot tell whether it was cancelled: try again.", threadTs: "9.1" });
+    expect(await failed.button({ value: "r1|en", user: "U1", channel: "C1" })).toEqual({
+      stopped: false,
+      text: ":warning: That failed, and I cannot tell whether it was cancelled: try again.",
+      threadTs: "9.1",
+    });
     expect(failed.log.error).toHaveBeenCalled();
     // Nor does it say that there is nothing when it could not look.
     failed.keysOf.mockRejectedValueOnce(new Error("database is away"));

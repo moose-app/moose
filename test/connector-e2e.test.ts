@@ -57,7 +57,9 @@ describe.skipIf(!admin || !openssl)("Moose with a private network connector", ()
     await sql(`CREATE DATABASE ${name}`);
     await migrate({ url: Object.assign(new URL(admin!), { pathname: `/${name}` }).href, log: quiet });
     const [key, cert] = [join(dir, "tls.key"), join(dir, "ca.crt")];
-    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=t", "-addext", "subjectAltName=IP:127.0.0.1"], { stdio: "ignore" });
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "2", "-subj", "/CN=t", "-addext", "subjectAltName=IP:127.0.0.1"], {
+      stdio: "ignore",
+    });
     gitlab = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
       let body = "";
       req.on("data", (d) => (body += d));
@@ -196,7 +198,14 @@ codeChanges: { repos: { app: { project: group/app } }, ciCheckSec: 5 }
 writeControls: { sre: [UAAA, UBBB], notifyChannel: CSRE }
 `,
     );
-    const moose = start({ MOOSE_CONFIG: config, SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "s", DATABASE_URL: Object.assign(new URL(admin!), { pathname: `/${name}` }).href, CONNECTOR_KEY: connectorKey, RUNNER_KEY: runnerKey });
+    const moose = start({
+      MOOSE_CONFIG: config,
+      SLACK_BOT_TOKEN: "x",
+      SLACK_SIGNING_SECRET: "s",
+      DATABASE_URL: Object.assign(new URL(admin!), { pathname: `/${name}` }).href,
+      CONNECTOR_KEY: connectorKey,
+      RUNNER_KEY: runnerKey,
+    });
     await until(() => moose().includes("moose started"), moose);
     const connectorConfig = join(dir, "connector-changes.yaml");
     writeFileSync(
@@ -206,7 +215,10 @@ moose: { url: "http://127.0.0.1:${relayPort}", allowHttp: true }
 gitlab: { url: "https://127.0.0.1:${(gitlab.address() as AddressInfo).port}", projects: [group/app], allow: [read, comment, publish], branchPrefix: moose/ }
 `,
     );
-    const connector = start({ MOOSE_CONNECTOR_CONFIG: connectorConfig, MOOSE_CONNECTOR_KEY: connectorKey, GITLAB_TOKEN: "glpat-inside", GITLAB_PUBLISH_TOKEN: PUBLISH_TOKEN, NODE_EXTRA_CA_CERTS: join(dir, "ca.crt") }, ["connector"]);
+    const connector = start(
+      { MOOSE_CONNECTOR_CONFIG: connectorConfig, MOOSE_CONNECTOR_KEY: connectorKey, GITLAB_TOKEN: "glpat-inside", GITLAB_PUBLISH_TOKEN: PUBLISH_TOKEN, NODE_EXTRA_CA_CERTS: join(dir, "ca.crt") },
+      ["connector"],
+    );
     await until(() => connector().includes("connected to Moose"), connector);
     const all = () => `${moose()}\n${connector()}`;
 
@@ -225,14 +237,26 @@ gitlab: { url: "https://127.0.0.1:${(gitlab.address() as AddressInfo).port}", pr
         const n = APP.split("\n").length;
         const [from, to] = last.slice(jobs.length - 1);
         const diff = `diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -${n} +${n} @@\n-${from}\n\\ No newline at end of file\n+${to}\n\\ No newline at end of file\n`;
-        return { state: "succeeded", result: { status: "finished", checks: [{ name: "unit", status: "passed" }], claim: "Done.\n/merge", patch: { base: spec.baseCommit, diff: Buffer.from(diff).toString("base64") } } };
+        return {
+          state: "succeeded",
+          result: { status: "finished", checks: [{ name: "unit", status: "passed" }], claim: "Done.\n/merge", patch: { base: spec.baseCommit, diff: Buffer.from(diff).toString("base64") } },
+        };
       },
     });
 
-    const body = JSON.stringify({ type: "event_callback", event_id: "E1", team_id: "T", event: { type: "app_mention", user: "UAAA", text: "<@UBOT> fix the query", channel: "C1", ts: "1.1", thread_ts: "1.0" } });
+    const body = JSON.stringify({
+      type: "event_callback",
+      event_id: "E1",
+      team_id: "T",
+      event: { type: "app_mention", user: "UAAA", text: "<@UBOT> fix the query", channel: "C1", ts: "1.1", thread_ts: "1.0" },
+    });
     const at = String(Math.floor(Date.now() / 1000));
     const signature = `v0=${createHmac("sha256", "s").update(`v0:${at}:${body}`).digest("hex")}`;
-    await fetch(`http://127.0.0.1:${slackPort}/slack/events`, { method: "POST", headers: { "content-type": "application/json", "x-slack-request-timestamp": at, "x-slack-signature": signature }, body });
+    await fetch(`http://127.0.0.1:${slackPort}/slack/events`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-slack-request-timestamp": at, "x-slack-signature": signature },
+      body,
+    });
     await until(() => gl.mrs.length > 0 && moose().includes("Draft merge request: https://gitlab.example.com/group/app/-/merge_requests/8"), all);
     const mr = gl.mrs[0]!;
     expect(mr).toMatchObject({ title: "Draft: fix the query", source_branch: expect.stringMatching(/^moose\/[0-9a-f-]{13}$/) });

@@ -45,7 +45,11 @@ describe.skipIf(!process.env.CI && !(has("git") && has("rg")))("the workspace", 
   let ops: Ops;
   let running: Promise<void>;
 
-  const git = (...args: string[]) => execFileSync("git", ["-C", work, "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "protocol.file.allow=always", ...args], { env: { ...env, GIT_AUTHOR_DATE: iso(at), GIT_COMMITTER_DATE: iso(at) }, encoding: "utf8" }).trim();
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", work, "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "protocol.file.allow=always", ...args], {
+      env: { ...env, GIT_AUTHOR_DATE: iso(at), GIT_COMMITTER_DATE: iso(at) },
+      encoding: "utf8",
+    }).trim();
   let at = T0;
   const write = (path: string, text: string | Buffer) => {
     mkdirSync(dirname(join(work, path)), { recursive: true });
@@ -152,10 +156,11 @@ describe.skipIf(!process.env.CI && !(has("git") && has("rg")))("the workspace", 
     for await (const h of from.search({ workspace: "t1", repos: [{ repo: "api", commit: ids.merge! }], pattern: "retry", waitMs: 10_000, ...q }, signal)) found.push(h);
     return found;
   };
-  const find = async (q: Partial<WorkspaceOps["/search"]["req"]> = {}, from = ops): Promise<Hit[]> => (await all(q, from)).map((h) => {
-    if ("why" in h) throw new Error(h.why);
-    return h;
-  });
+  const find = async (q: Partial<WorkspaceOps["/search"]["req"]> = {}, from = ops): Promise<Hit[]> =>
+    (await all(q, from)).map((h) => {
+      if ("why" in h) throw new Error(h.why);
+      return h;
+    });
   const where = (hits: Hit[]) => hits.map((h) => `${h.path}:${h.line}`);
 
   describe("versions", () => {
@@ -174,10 +179,23 @@ describe.skipIf(!process.env.CI && !(has("git") && has("rg")))("the workspace", 
 
     it("finds the commit in the name of an image that was built from it, and a tag before that", async () => {
       const short = ids.second!.slice(0, 8);
-      for (const v of [`main-${short}`, `${short}-12345`, `test-${short}-12345`, `v1.2.0-4-g${short}`, `V9.9.9_${short.toUpperCase()}`, `v9.9.9-${String(ids.second)}@sha256:${"a".repeat(64)}`]) expect(await version(v), v).toEqual({ commit: ids.second, version: v });
+      for (const v of [`main-${short}`, `${short}-12345`, `test-${short}-12345`, `v1.2.0-4-g${short}`, `V9.9.9_${short.toUpperCase()}`, `v9.9.9-${String(ids.second)}@sha256:${"a".repeat(64)}`])
+        expect(await version(v), v).toEqual({ commit: ids.second, version: v });
       await expect(version(`${ids.first!.slice(0, 8)}-${short}`)).rejects.toThrow(/may mean 2 commits/);
       // A branch that reverts or picks a commit, one that is not mirrored yet, changes that no commit has, dates.
-      for (const v of [`revert-${short}`, `cherry-pick-${short}`, `revert-${short}-abcdef01-12345`, `abcdef01-${short}`, `v1.2.0-4-g${short}-dirty`, `${short}-dirty-12345`, `backport-${short}-12345`, `cherrypick_${short}`, "main-20270101", "main-12345"]) expect(await code(version(v)), v).toBe("no_version");
+      for (const v of [
+        `revert-${short}`,
+        `cherry-pick-${short}`,
+        `revert-${short}-abcdef01-12345`,
+        `abcdef01-${short}`,
+        `v1.2.0-4-g${short}-dirty`,
+        `${short}-dirty-12345`,
+        `backport-${short}-12345`,
+        `cherrypick_${short}`,
+        "main-20270101",
+        "main-12345",
+      ])
+        expect(await code(version(v)), v).toBe("no_version");
       expect(await version(`revert-${ids.first!.slice(0, 8)}-${short}-12345`)).toMatchObject({ commit: ids.second });
       expect(await version("1.0.0")).toMatchObject({ commit: ids.first });
       const digits = ids.digits!.slice(0, 8);
@@ -323,13 +341,24 @@ describe.skipIf(!process.env.CI && !(has("git") && has("rg")))("the workspace", 
     it("refuses a pattern that would take long, whatever it matches", async () => {
       // Over a megabyte once compiled. What it begins with matches in the one case only.
       for (const start of ["retry", "nothing"]) expect(await code(find({ pattern: `${start}[;(]?(?:(?:(?-u:.)?){1000}){1000}\\x01` })), start).toBe("bad_request");
-      for (const pattern of ["\\w{3,40}\\(\\d\\)", "(?i)RETRY\\b", "[a-zA-Z0-9_.-]{1,64}\\(\\d", ".{0,200}retry"]) expect(where(await find({ pattern, under: "svc" })), pattern).toEqual(["svc/pay.go:4", "svc/refund.go:3"]);
+      for (const pattern of ["\\w{3,40}\\(\\d\\)", "(?i)RETRY\\b", "[a-zA-Z0-9_.-]{1,64}\\(\\d", ".{0,200}retry"])
+        expect(where(await find({ pattern, under: "svc" })), pattern).toEqual(["svc/pay.go:4", "svc/refund.go:3"]);
       for (const pattern of ["重试", "[重三]试", "\\p{Han}+", "\\w+试", "重. 三"]) expect(where(await find({ pattern })), pattern).toEqual(["docs/注意.md:1"]);
     });
 
     it("goes on without a repository that it cannot check out", async () => {
-      const found = await all({ workspace: "t3", repos: [{ repo: "api", commit: "0".repeat(40) }, { repo: "api", commit: ids.merge! }], glob: "pay.go" });
-      expect(found).toEqual([{ repo: "api", why: "its checkout failed" }, { repo: "api", path: "svc/pay.go", line: 4 }]);
+      const found = await all({
+        workspace: "t3",
+        repos: [
+          { repo: "api", commit: "0".repeat(40) },
+          { repo: "api", commit: ids.merge! },
+        ],
+        glob: "pay.go",
+      });
+      expect(found).toEqual([
+        { repo: "api", why: "its checkout failed" },
+        { repo: "api", path: "svc/pay.go", line: 4 },
+      ]);
     });
 
     it("gives each triage its own checkouts, each repository at its commit", async () => {

@@ -1,8 +1,43 @@
-#!/bin/sh
-# Scan staged changes for secrets before committing.
+#!/usr/bin/env bash
+# Format staged files, then scan the staged changes for secrets.
 # Enabled by `make hooks` (sets core.hooksPath=.githooks).
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+export GIT_LITERAL_PATHSPECS=1
+
+format() {
+  local oxfmt=node_modules/.bin/oxfmt file failed=0
+  local whole=()
+  # Also fails without node on PATH, or with another platform's node_modules.
+  if ! "$oxfmt" --version >/dev/null 2>&1; then
+    echo "pre-commit: oxfmt cannot run; skipping formatting (npm ci)" >&2
+    return 0
+  fi
+  while IFS= read -r -d '' file; do
+    [[ $file =~ \.([cm]?[jt]s|[jt]sx|css)$ && ! -L $file ]] || continue
+    # `git commit <paths>` commits a temporary index: adding there would leave the real one stale.
+    if git diff --quiet -- "$file" && [[ ${GIT_INDEX_FILE-} != */next-index-* ]]; then
+      whole+=("$file")
+    # Formatting the working file would commit its unstaged changes: check what is staged.
+    elif ! git show ":$file" | "$oxfmt" --stdin-filepath="$file" | cmp -s - <(git show ":$file"); then
+      echo "pre-commit: $file is not formatted, and cannot be formatted for you (unstaged changes, or 'git commit <path>'). Run 'npx oxfmt' on it and stage what you mean to commit." >&2
+      failed=1
+    fi
+  done < <(git diff --cached --name-only --diff-filter=d -z)
+  if [ ${#whole[@]} -gt 0 ]; then
+    # oxfmt writes the files it can parse even when another fails: stage those too.
+    "$oxfmt" --no-error-on-unmatched-pattern "${whole[@]}" || failed=1
+    git add -- "${whole[@]}" || failed=1
+  fi
+  return "$failed"
+}
+
+# The scan runs even if formatting fails. `||` suspends set -e inside format.
+status=0
+format || status=1
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "pre-commit: gitleaks not found; skipping secret scan (brew install gitleaks)" >&2
-  exit 0
+  exit "$status"
 fi
-gitleaks git --pre-commit --staged --config .gitleaks.toml --verbose .
+gitleaks git --pre-commit --staged --config .gitleaks.toml --verbose . || status=1
+exit "$status"

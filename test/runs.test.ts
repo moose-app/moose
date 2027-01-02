@@ -74,12 +74,15 @@ describe("RunManager", () => {
     const lines: Record<string, unknown>[] = [];
     const seen: unknown[] = [];
     const locked: unknown[] = [];
-    const m = manager({ run: (i, c) => (seen.push(flowAttribute()["moose.flow_id"]), runner.run(i, c)) }, {
-      concurrency: 1,
-      // The lock is renewed in the context it was asked for in.
-      sessionLock: { acquire: async () => (locked.push(flowAttribute()["moose.flow_id"]), true), release: async () => {} } as never,
-      log: pino({ mixin: flowAttribute }, { write: (l: string) => void lines.push(JSON.parse(l)) }),
-    });
+    const m = manager(
+      { run: (i, c) => (seen.push(flowAttribute()["moose.flow_id"]), runner.run(i, c)) },
+      {
+        concurrency: 1,
+        // The lock is renewed in the context it was asked for in.
+        sessionLock: { acquire: async () => (locked.push(flowAttribute()["moose.flow_id"]), true), release: async () => {} } as never,
+        log: pino({ mixin: flowAttribute }, { write: (l: string) => void lines.push(JSON.parse(l)) }),
+      },
+    );
     const [a, b, c] = ["a", "b", "c"].map((id) => inFlow({ flowId: `flow-${id}` }, () => submitted(m, q(id))));
     await tick();
     inFlow({ flowId: "other" }, () => c!.cancel());
@@ -272,7 +275,10 @@ describe("RunManager", () => {
         throw new RunError("model unavailable: breaker open; last error: 503 from gw.internal", "model_unavailable", { steps: 0 });
       },
     });
-    const res = await submitted(m, q("s1", { question: "这个错误为什么多了", context: { sql: "SELECT count(*) FROM k8s_logs", org_id: "default" }, links: [{ title: "Logs", url: "https://o2.example.com/web/logs" }] })).result;
+    const res = await submitted(
+      m,
+      q("s1", { question: "这个错误为什么多了", context: { sql: "SELECT count(*) FROM k8s_logs", org_id: "default" }, links: [{ title: "Logs", url: "https://o2.example.com/web/logs" }] }),
+    ).result;
     expect(res).toMatchObject({ state: "failed", degraded: true });
     expect(res.answer).toContain("AI 暂时不可用");
     expect(res.answer).toContain("SELECT count(*) FROM k8s_logs");
@@ -283,7 +289,14 @@ describe("RunManager", () => {
 
   it("degrades on a runner crash too, and logs it", async () => {
     const errors: unknown[] = [];
-    const m = manager({ run: async () => { throw new TypeError("boom"); } }, { log: { info: () => {}, warn: () => {}, error: (o: unknown) => errors.push(o) } as never });
+    const m = manager(
+      {
+        run: async () => {
+          throw new TypeError("boom");
+        },
+      },
+      { log: { info: () => {}, warn: () => {}, error: (o: unknown) => errors.push(o) } as never },
+    );
     const res = await submitted(m, q("s1")).result;
     expect(res).toMatchObject({ state: "failed", degraded: true, reason: "boom" });
     expect(errors).toHaveLength(1);
@@ -390,12 +403,15 @@ describe("RunManager", () => {
 
   it("finishes a run whose runner ignores the abort, freeing its slot and session", async () => {
     let calls = 0;
-    const m = manager({ run: () => (calls++ === 0 ? new Promise<RunOutcome>(() => {}) : Promise.resolve(ok())) }, {
-      concurrency: 1,
-      wallClockSec: { o2: 0.02, slack: 1, job: 1, triage: 1, event: 600 },
-      finalReserveSec: 0,
-      abortGraceMs: 10,
-    });
+    const m = manager(
+      { run: () => (calls++ === 0 ? new Promise<RunOutcome>(() => {}) : Promise.resolve(ok())) },
+      {
+        concurrency: 1,
+        wallClockSec: { o2: 0.02, slack: 1, job: 1, triage: 1, event: 600 },
+        finalReserveSec: 0,
+        abortGraceMs: 10,
+      },
+    );
     const stuck = submitted(m, q("s1"));
     const next = submitted(m, q("s1"));
     expect(await stuck.result).toMatchObject({ state: "failed", degraded: true });
@@ -413,7 +429,14 @@ describe("RunManager", () => {
 
   it("survives an observer that throws", async () => {
     const m = manager({ run: async (_i, ctx) => (ctx.observer.delta?.("x"), ok()) });
-    const bad = { started: () => { throw new Error("socket closed"); }, delta: () => { throw new Error("socket closed"); } };
+    const bad = {
+      started: () => {
+        throw new Error("socket closed");
+      },
+      delta: () => {
+        throw new Error("socket closed");
+      },
+    };
     expect((await submitted(m, q("s1"), bad).result).state).toBe("done");
   });
 });
@@ -439,7 +462,7 @@ describe("input budget", () => {
   const user = { role: "user" as const, content: "q", timestamp: 0 };
 
   const turn = { role: "assistant", content: [], api: "x", provider: "x", model: "x", usage: {}, stopReason: "toolUse", timestamp: 0 } as never;
-  const textAt = (ms: unknown[], i: number) => ((ms[i] as { content: { text: string }[] }).content[0]!.text);
+  const textAt = (ms: unknown[], i: number) => (ms[i] as { content: { text: string }[] }).content[0]!.text;
 
   it("stubs the oldest tool outputs first and keeps every result of the latest turn", () => {
     // turn 1: a, b; turn 2: c; turn 3 (parallel calls): d, e

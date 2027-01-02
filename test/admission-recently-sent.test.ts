@@ -15,7 +15,11 @@ vi.mock("../src/telemetry/spans.js", async (actual) => ({ ...(await actual<objec
 
 const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", MOOSE_JOB_KEY: "j", O2_ADMISSION_KEY: "a" };
 const cfgOf = (policy = "", rest = "checks: { recentlySent: { enabled: true } }") =>
-  loadConfig({ ...env, MOOSE_CONFIG: "f" }, () => `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true, policy: { holdout: { ratio: 0 }${policy && `, ${policy}`} }${rest && `, ${rest}`} }\n`).admission;
+  loadConfig(
+    { ...env, MOOSE_CONFIG: "f" },
+    () =>
+      `jobsApi: { enabled: true, callers: { job: { keyFromEnv: MOOSE_JOB_KEY } } }\nadmission: { enabled: true, policy: { holdout: { ratio: 0 }${policy && `, ${policy}`} }${rest && `, ${rest}`} }\n`,
+  ).admission;
 const SUPPRESS = "suppressReasons: [recently_sent]";
 const log = { info: () => {}, warn: () => {} } as never;
 const history = { flappingGroups: async () => undefined, firingOnCluster: async () => undefined } as never;
@@ -42,7 +46,21 @@ interface Ask {
   every?: number;
 }
 
-function request({ firing = 1, operator = ">", level = 10, labels = { job: "a" }, priority = 2, folder = "f1", escalated = false, key = "g", updatedAt = null, promql = "queue_depth", critical = 20, destinations = ["a", "b"], every = fixture.alert.frequency_sec }: Ask = {}): AdmissionRequest {
+function request({
+  firing = 1,
+  operator = ">",
+  level = 10,
+  labels = { job: "a" },
+  priority = 2,
+  folder = "f1",
+  escalated = false,
+  key = "g",
+  updatedAt = null,
+  promql = "queue_depth",
+  critical = 20,
+  destinations = ["a", "b"],
+  every = fixture.alert.frequency_sec,
+}: Ask = {}): AdmissionRequest {
   return {
     ...fixture,
     alert: { ...fixture.alert, name: "Rule", priority, folder_id: folder, updated_at: updatedAt, promql: promql ?? undefined, frequency_sec: every, threshold: { operator: ">", value: critical } },

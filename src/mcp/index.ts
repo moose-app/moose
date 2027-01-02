@@ -5,14 +5,7 @@ import { McpHub } from "./hub.js";
 import { createMcpRequesterSigner } from "./requester.js";
 
 export { McpHub, resultText, type McpHubOptions, type McpServerConfig } from "./hub.js";
-export {
-  createMcpRequesterSigner,
-  REQUESTER_TTL_MAX_SEC,
-  REQUESTER_TTL_SEC,
-  type McpRequesterSigner,
-  type RequesterIdentity,
-  type RequesterSignInput,
-} from "./requester.js";
+export { createMcpRequesterSigner, REQUESTER_TTL_MAX_SEC, REQUESTER_TTL_SEC, type McpRequesterSigner, type RequesterIdentity, type RequesterSignInput } from "./requester.js";
 
 /** The configured MCP servers behind the tool guard, connected. Servers that are down do not fail startup. */
 export async function startMcp(cfg: Config, log: Pick<Logger, "info" | "warn">, env: NodeJS.ProcessEnv = process.env): Promise<McpHub> {

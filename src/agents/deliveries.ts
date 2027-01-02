@@ -290,7 +290,12 @@ export class AgentDeliveries {
     const about = event.about && { about: { ...event.about, threads: [] } };
     // A deletion in a thread that is not named here is found by the alert's key, which its session has too.
     const kept = (key: string) => !key.startsWith("slack:") || threads.some((t) => key.startsWith(sessionKey.slack(team, t.channel, "")));
-    const at = (t: About["threads"][number]): Given => ({ event: { ...event, ...about, data, channel: t.channel, threadTs: t.ts }, team, by: cause.getStore()?.by, keys: [...new Set([sessionKey.slack(team, t.channel, t.ts), ...keys.filter(kept)])] as Keys });
+    const at = (t: About["threads"][number]): Given => ({
+      event: { ...event, ...about, data, channel: t.channel, threadTs: t.ts },
+      team,
+      by: cause.getStore()?.by,
+      keys: [...new Set([sessionKey.slack(team, t.channel, t.ts), ...keys.filter(kept)])] as Keys,
+    });
     if (!event.about) {
       const g = threads[0] && at(threads[0]);
       if (g && (await this.asked(tx, g.keys))) await this.store(tx, g.event, { ...g, by: g.by });
@@ -378,18 +383,25 @@ export class AgentDeliveries {
     const { cfg, db, inbox, log } = this.o;
     const n = cfg.agent.concurrency.subscribed;
     const worker = new InboxWorker({ db, inbox, holder, log, settleMs: 0, concurrency: n, total: n, maxEvents: 1, pollMs: 1000, ...o });
-    const handles = handler((e) => this.run(e), async (_tx, e) => this.dead(e), {
-      erased: async (_tx, e) => this.withdrawn(e, "deleted"),
-      cancelled: (e) => this.withdrawn(e, "cancelled"),
-    });
+    const handles = handler(
+      (e) => this.run(e),
+      async (_tx, e) => this.dead(e),
+      {
+        erased: async (_tx, e) => this.withdrawn(e, "deleted"),
+        cancelled: (e) => this.withdrawn(e, "cancelled"),
+      },
+    );
     const onAlerts = Object.keys(this.agents).filter((name) => this.agents[name]!.on.some((on) => on.event.startsWith("alert.")));
     if (onAlerts.length && !cfg.triage.platforms.length) log.warn({ agents: onAlerts }, "no alert starts these agents: triage.platforms lists no platform");
     for (const [name, a] of Object.entries(this.agents)) {
       // A step pack is for the routine engine alone.
       const missing = a.packs.filter((p) => packs.get(p)?.body === undefined || packs.get(p)?.pipeline);
-      const changed = (a.actions?.create_ticket?.requires ?? []).filter((r) => packs.get(r.pack)?.digest !== r.digest).map((r) => ({ pack: r.pack, pinned: r.digest, digest: packs.get(r.pack)?.digest }));
+      const changed = (a.actions?.create_ticket?.requires ?? [])
+        .filter((r) => packs.get(r.pack)?.digest !== r.digest)
+        .map((r) => ({ pack: r.pack, pinned: r.digest, digest: packs.get(r.pack)?.digest }));
       if (missing.length) log.error({ agent: name, packs: missing }, "agent is off: these skill packs did not load. Its events wait for a Pod where they do");
-      else if (changed.length) log.error({ agent: name, changed }, "agent is off: these skill packs have another digest than `requires` pins. Its events wait; review the pack, then change the digest");
+      else if (changed.length)
+        log.error({ agent: name, changed }, "agent is off: these skill packs have another digest than `requires` pins. Its events wait; review the pack, then change the digest");
       else for (const kind of [deliveryKind(name), `${SUBJECT_KIND}${name}`]) worker.handle(kind, { ...handles, backoffMs: o.backoffMs ?? DELIVERY_BACKOFF_MS }, name);
     }
     return worker;
@@ -427,11 +439,17 @@ export class AgentDeliveries {
     try {
       const { given } = await write(check);
       // Deleted or not, by when the event itself was stored: it may be newer than the delivery.
-      const stands = (tx: Tx) => check(tx).then(() => true, (err: unknown) => {
-        if (err instanceof Stopped) return false;
-        throw err;
-      });
-      outcome = await cause.run({ ...cause.getStore()!, keys: given.keys, by: given.by, at: given.at! }, () => this.act(e, name, given, { stands, ending, subject, overturned: () => void (refused = true) }));
+      const stands = (tx: Tx) =>
+        check(tx).then(
+          () => true,
+          (err: unknown) => {
+            if (err instanceof Stopped) return false;
+            throw err;
+          },
+        );
+      outcome = await cause.run({ ...cause.getStore()!, keys: given.keys, by: given.by, at: given.at! }, () =>
+        this.act(e, name, given, { stands, ending, subject, overturned: () => void (refused = true) }),
+      );
     } catch (err) {
       if (!(err instanceof Stopped)) throw err;
       outcome = err.outcome;
@@ -489,7 +507,18 @@ export class AgentDeliveries {
     };
     const run = await this.runName(e, event);
     const by = cause.getStore()?.by;
-    const end = runEnd(this, { agent: name, name: run, channel, threadTs, event: { name: event.name, id: event.key }, depth: event.depth, by: event.by, alert: isObj(event.data.alert) ? event.data.alert : undefined, recordOnly: a.reply === "none", stands });
+    const end = runEnd(this, {
+      agent: name,
+      name: run,
+      channel,
+      threadTs,
+      event: { name: event.name, id: event.key },
+      depth: event.depth,
+      by: event.by,
+      alert: isObj(event.data.alert) ? event.data.alert : undefined,
+      recordOnly: a.reply === "none",
+      stands,
+    });
     try {
       const started = await startRun({
         runs,
@@ -524,10 +553,13 @@ export class AgentDeliveries {
   }
 
   private threadOf(channel: string, ts: string): Promise<SlackMessage[] | undefined> {
-    return this.o.slack()!.thread(channel, ts).catch((err: { data?: { error?: unknown } }) => {
-      if (DELETED.has(err.data?.error)) return undefined;
-      throw err;
-    });
+    return this.o
+      .slack()!
+      .thread(channel, ts)
+      .catch((err: { data?: { error?: unknown } }) => {
+        if (DELETED.has(err.data?.error)) return undefined;
+        throw err;
+      });
   }
 
   /** The thread that the event's message is in. Its session becomes the delivery's, unless it has one. */
@@ -574,7 +606,13 @@ export class AgentDeliveries {
          GROUP BY e.kind, a.seen_at HAVING coalesce(a.seen_at, max(e.created_at)) <= clock_timestamp() - make_interval(hours => $1)`,
         [GONE_HOURS],
       );
-      const gone = rows.length ? await this.o.inbox.drop(tx, rows.map((r) => r.kind), `dropped: no Pod has had this agent in its configuration for ${GONE_HOURS} hours`) : [];
+      const gone = rows.length
+        ? await this.o.inbox.drop(
+            tx,
+            rows.map((r) => r.kind),
+            `dropped: no Pod has had this agent in its configuration for ${GONE_HOURS} hours`,
+          )
+        : [];
       const timers = await db.query<{ id: string; data: Waiting; flow_id: string | null }>(
         `UPDATE timers t SET state = 'cancelled' FROM agents a
          WHERE t.state = 'pending' AND t.purpose = $1 AND a.name = ${AGENT_IN("t.data->>'kind'")} AND a.seen_at <= clock_timestamp() - make_interval(hours => $2)
@@ -619,7 +657,10 @@ export class AgentDeliveries {
   private kindOf(channel: string): Promise<ChannelKind> {
     const kept = this.channels.get(channel);
     if (kept && kept.until > Date.now()) return kept.kind;
-    const kind = this.o.slack()!.channel(channel).then((c) => c.kind);
+    const kind = this.o
+      .slack()!
+      .channel(channel)
+      .then((c) => c.kind);
     this.channels.set(channel, { kind, until: Date.now() + KEEP_CHANNEL_MS });
     kind.catch(() => this.channels.delete(channel));
     return kind;

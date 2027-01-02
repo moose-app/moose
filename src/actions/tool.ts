@@ -39,7 +39,8 @@ export function proposeTool(service: ActionService, run: ProposalRun, part?: Pic
     name: PROPOSE_TOOL,
     label: "Propose a Deployment restart",
     executionMode: "sequential",
-    description: "Proposes restarting one Kubernetes Deployment, for a person to approve. It does not restart anything. You do not choose the cluster: code takes it from the alert and the service catalog.",
+    description:
+      "Proposes restarting one Kubernetes Deployment, for a person to approve. It does not restart anything. You do not choose the cluster: code takes it from the alert and the service catalog.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -64,7 +65,19 @@ export function proposeTool(service: ActionService, run: ProposalRun, part?: Pic
       // A peer agent's answer is a claim, and code says what could happen: neither can carry a proposal alone.
       if (!evidence.some((e) => isObserved(run.ledger.get(e.id)!))) return reply("Cite at least one result you observed yourself, not only another agent's answer or source code.", true);
       made++;
-      const p = await service.propose({ route: "triage", namespace: a.namespace, name: a.deployment, labelled: run.clusters, requester: run.requester, reason: run.clean?.(a.reason) ?? a.reason, evidence, channel: run.channel, threadTs: run.threadTs, alert: run.alert, runCall: part?.runCall?.(toolCallId) });
+      const p = await service.propose({
+        route: "triage",
+        namespace: a.namespace,
+        name: a.deployment,
+        labelled: run.clusters,
+        requester: run.requester,
+        reason: run.clean?.(a.reason) ?? a.reason,
+        evidence,
+        channel: run.channel,
+        threadTs: run.threadTs,
+        alert: run.alert,
+        runCall: part?.runCall?.(toolCallId),
+      });
       if (!p.ok) return reply(p.message, true, {});
       const { state } = p.action;
       const waits = state === "pending" ? "awaiting approval" : state === "approved" && state;

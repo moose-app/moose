@@ -67,7 +67,10 @@ export class LlmError extends Error {
 
 /** Every model of the chain has its breaker open: fail fast so the caller can degrade instead of waiting on timeouts. */
 export class ModelUnavailableError extends LlmError {
-  constructor(public readonly chain: string, lastError?: string) {
+  constructor(
+    public readonly chain: string,
+    lastError?: string,
+  ) {
     super(`model unavailable: every model of chain "${chain}" is failing (circuit breaker open)${lastError ? `; last error: ${lastError}` : ""}`);
     this.name = "ModelUnavailableError";
   }
@@ -116,8 +119,7 @@ const TRANSIENT = /\b(408|409|425|429|500|502|503|504)\b|timed? ?out|took too lo
 // Every other error counts, 400 included, since some gateways answer an unknown model name with a 400.
 // A timeout ("upstream request took too long") is the model's failure and must count, or a model that keeps
 // timing out never opens its breaker; every other "too long" (prompt_too_long, messages are too long, ...) is content.
-const REQUEST_ERROR =
-  /context[ _-]?(length|window)|maximum context|(?<!took[ _])too[ _-]long|too many tokens|content[ _-]?(filter|policy|management)|response_format/i;
+const REQUEST_ERROR = /context[ _-]?(length|window)|maximum context|(?<!took[ _])too[ _-]long|too many tokens|content[ _-]?(filter|policy|management)|response_format/i;
 
 /** A gateway error worth retrying (rate limit, 5xx, timeout, ...). A used-up budget is a 429 too, but stays used up. */
 export const isTransientError = (message: string): boolean => TRANSIENT.test(message) && !isBudgetExceeded(message);
@@ -142,7 +144,10 @@ export class PiLlmClient implements LlmClient {
   constructor(private d: LlmDeps) {}
 
   async chat(messages: ChatMessage[], opts: ChatOptions = {}): Promise<ChatResult> {
-    const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
+    const system = messages
+      .filter((m) => m.role === "system")
+      .map((m) => m.content)
+      .join("\n\n");
     const userMessages = messages.filter((m) => m.role === "user");
     const context: Context = {
       ...(system && { systemPrompt: system }),
@@ -157,7 +162,10 @@ export class PiLlmClient implements LlmClient {
     // model of the chain once this one's breaker opens.
     const picked = this.d.policy?.pick(chain);
     if (this.d.policy && !picked) {
-      const lastError = this.d.policy.steps?.(chain).map((s) => s.breaker.lastError).find(Boolean);
+      const lastError = this.d.policy
+        .steps?.(chain)
+        .map((s) => s.breaker.lastError)
+        .find(Boolean);
       throw new ModelUnavailableError(chain, lastError);
     }
     const step = picked?.step;
@@ -208,16 +216,19 @@ export class PiLlmClient implements LlmClient {
         });
         let msg: AssistantMessage;
         try {
-          msg = await this.d.complete(context, {
-            signal: opts.signal ? AbortSignal.any([AbortSignal.timeout(Math.max(1, deadline - now())), opts.signal]) : AbortSignal.timeout(Math.max(1, deadline - now())),
-            ...(temperature !== undefined && { temperature }),
-            ...(budget !== undefined && { maxTokens: budget }),
-            ...(reasoningEffort && { reasoningEffort }),
-            ...((opts.json || hasExtra) && {
-              onPayload: (p: unknown) =>
-                mergeBody(p as Record<string, unknown>, opts.json ? { response_format: { type: "json_object" } } : undefined, extra),
-            }),
-          }, step);
+          msg = await this.d.complete(
+            context,
+            {
+              signal: opts.signal ? AbortSignal.any([AbortSignal.timeout(Math.max(1, deadline - now())), opts.signal]) : AbortSignal.timeout(Math.max(1, deadline - now())),
+              ...(temperature !== undefined && { temperature }),
+              ...(budget !== undefined && { maxTokens: budget }),
+              ...(reasoningEffort && { reasoningEffort }),
+              ...((opts.json || hasExtra) && {
+                onPayload: (p: unknown) => mergeBody(p as Record<string, unknown>, opts.json ? { response_format: { type: "json_object" } } : undefined, extra),
+              }),
+            },
+            step,
+          );
         } catch (err) {
           last = (err as Error).message;
           endChatSpan(span, { error: last });
@@ -259,9 +270,7 @@ export class PiLlmClient implements LlmClient {
         }
         if (!text) {
           const thinking = thinkingChars(msg);
-          throw new LlmError(
-            `LLM returned no text content (stopReason=${msg.stopReason}, output tokens=${msg.usage.output}, thinking chars=${thinking}, maxTokens=${budget ?? "default"})`,
-          );
+          throw new LlmError(`LLM returned no text content (stopReason=${msg.stopReason}, output tokens=${msg.usage.output}, thinking chars=${thinking}, maxTokens=${budget ?? "default"})`);
         }
         return {
           text,
@@ -287,10 +296,7 @@ export class PiLlmClient implements LlmClient {
  * Build the configured client. `role: "router"` runs every call on the gate chain (`llm.routerModel` in the
  * single-model setup, falling back to `llm.model`). Fails fast with a clear message when no model is configured.
  */
-export function createLlm(
-  cfg: Config,
-  opts: { role?: "default" | "router"; llmModels?: LlmModels } = {},
-): LlmClient {
+export function createLlm(cfg: Config, opts: { role?: "default" | "router"; llmModels?: LlmModels } = {}): LlmClient {
   const llmModels = opts.llmModels ?? createLlmModels(cfg);
   return new PiLlmClient({
     complete: (context, o, step) => llmModels.models.complete(step!.model, context, o),

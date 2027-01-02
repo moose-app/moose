@@ -76,10 +76,7 @@ export class RunFiles {
     for (const name of new Set([...(this.files.has(EVENT_FILE) ? [EVENT_FILE] : []), ...names])) {
       const content = this.files.get(name);
       if (content === undefined) {
-        const how =
-          name.toLowerCase() === EVENT_FILE
-            ? `code writes ${EVENT_FILE}, and it goes with every command by itself: do not list it in \`files\``
-            : "save a result with save_as first";
+        const how = name.toLowerCase() === EVENT_FILE ? `code writes ${EVENT_FILE}, and it goes with every command by itself: do not list it in \`files\`` : "save a result with save_as first";
         return { ok: false, reason: `this run has no file ${JSON.stringify(name)}; ${how}. The command did not run.` };
       }
       out.push([name, content]);
@@ -99,8 +96,7 @@ export function withSaveAs(tool: AgentTool<any>, files: RunFiles, previewChars =
   // A tool with a parameter of that name keeps it.
   if (schema.properties && "save_as" in schema.properties) return tool;
   const description =
-    "File name, such as before.json: keep the whole result for run_skill_command's `files` instead of reading it. " +
-    "You get its size and first lines. The file is JSON {tool, args, time, result}.";
+    "File name, such as before.json: keep the whole result for run_skill_command's `files` instead of reading it. " + "You get its size and first lines. The file is JSON {tool, args, time, result}.";
   return {
     ...tool,
     parameters: { ...schema, properties: { ...schema.properties, save_as: { type: "string", description } } } as never,
@@ -119,9 +115,7 @@ export function withSaveAs(tool: AgentTool<any>, files: RunFiles, previewChars =
       const saved = files.save(name as string, tool.name, details[EXECUTED_ARGS] ?? args, full);
       // The model does not get the cut result instead: it could take it for the file.
       if (!saved.ok) return { content: [{ type: "text", text: `Not saved as ${name as string}: ${saved.reason}.` }], details, isError: true };
-      const text =
-        `Saved as ${name as string} (${count(saved.bytes)} bytes). First lines of the result:\n${preview(saved.redacted, previewChars)}` +
-        (PAST_WINDOW_TAIL.exec(shown)?.[0] ?? "");
+      const text = `Saved as ${name as string} (${count(saved.bytes)} bytes). First lines of the result:\n${preview(saved.redacted, previewChars)}` + (PAST_WINDOW_TAIL.exec(shown)?.[0] ?? "");
       return { ...r, details: { ...details, [CODE_CONTENT]: r.content }, content: [{ type: "text", text }] };
     },
   };

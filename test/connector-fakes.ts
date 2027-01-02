@@ -76,7 +76,18 @@ export function fakeGitlab() {
     if (path === `${P}/merge_requests`) {
       if (mrs.some((m) => m.source_branch === body.source_branch && m.state === "opened")) return { status: 409 };
       const iid = 8 + mrs.length;
-      mrs.push({ iid, web_url: `https://gitlab.example.com/group/app/-/merge_requests/${iid}`, title: body.title, state: "opened", sha: branches.get(body.source_branch)!.sha, source_branch: body.source_branch, source_project_id: 1, target_project_id: 1, description: body.description, head_pipeline: null });
+      mrs.push({
+        iid,
+        web_url: `https://gitlab.example.com/group/app/-/merge_requests/${iid}`,
+        title: body.title,
+        state: "opened",
+        sha: branches.get(body.source_branch)!.sha,
+        source_branch: body.source_branch,
+        source_project_id: 1,
+        target_project_id: 1,
+        description: body.description,
+        head_pipeline: null,
+      });
       return { status: 201, body: mrs.at(-1) };
     }
     if (path !== `${P}/repository/commits`) return undefined;
@@ -84,7 +95,9 @@ export function fakeGitlab() {
     // Without `force`, a branch that exists is not started again.
     if (at ? body.start_sha : !body.start_sha) return { status: 400 };
     const files: Tree = new Map(commits.get(at?.sha ?? body.start_sha)!.files);
-    const id = createHash("sha1").update(JSON.stringify([body, commits.size])).digest("hex");
+    const id = createHash("sha1")
+      .update(JSON.stringify([body, commits.size]))
+      .digest("hex");
     for (const a of body.actions as GitlabCommitAction[]) {
       const old = files.get(a.file_path);
       if (a.action === "create" ? old : !old || old.last !== a.last_commit_id) return { status: 400 };
@@ -110,9 +123,27 @@ export function fakeGitlab() {
     if (path === `${P}/merge_requests`) return ok([{ iid: 7, sha: HEAD, title: "Add a handler" }]);
     const mr = `${P}/merge_requests/7`;
     if (path === mr) {
-      return ok({ iid: 7, web_url: "", title: "Add a handler", state: "opened", sha: HEAD, diff_refs: { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: HEAD }, user: { can_merge: false }, head_pipeline: null });
+      return ok({
+        iid: 7,
+        web_url: "",
+        title: "Add a handler",
+        state: "opened",
+        sha: HEAD,
+        diff_refs: { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: HEAD },
+        user: { can_merge: false },
+        head_pipeline: null,
+      });
     }
-    if (path === `${mr}/diffs`) return ok([{ old_path: "app.py", new_path: "app.py", diff: `@@ -0,0 +1,${APP.split("\n").length} @@\n${APP.split("\n").map((l) => `+${l}`).join("\n")}\n` }]);
+    if (path === `${mr}/diffs`)
+      return ok([
+        {
+          old_path: "app.py",
+          new_path: "app.py",
+          diff: `@@ -0,0 +1,${APP.split("\n").length} @@\n${APP.split("\n")
+            .map((l) => `+${l}`)
+            .join("\n")}\n`,
+        },
+      ]);
     if (path.startsWith(`${P}/repository/files/`)) {
       const files = (commits.get(search.get("ref")!) ?? commits.get(BASE)!).files;
       const file = files.get(decodeURIComponent(path.split("/").at(-1)!));

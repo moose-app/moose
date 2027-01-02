@@ -182,14 +182,16 @@ describe("a confidential tool", () => {
   };
 
   it("takes the tools that carry text out from a run that called it, and no others", async () => {
-    expect(await ask([callTool("ask_peer", { q: "a" }), callTool("code_read", { q: "b" }), callTool("ask_peer", { q: "c" }), callTool("run_skill_command", { q: "d" }), callTool("query", { q: "e" }), callTool("code_read", { q: "f" })])).toEqual([
-      "end:ask_peer:ok",
-      "end:code_read:ok",
-      "end:ask_peer:error",
-      "end:run_skill_command:error",
-      "end:query:ok",
-      "end:code_read:ok",
-    ]);
+    expect(
+      await ask([
+        callTool("ask_peer", { q: "a" }),
+        callTool("code_read", { q: "b" }),
+        callTool("ask_peer", { q: "c" }),
+        callTool("run_skill_command", { q: "d" }),
+        callTool("query", { q: "e" }),
+        callTool("code_read", { q: "f" }),
+      ]),
+    ).toEqual(["end:ask_peer:ok", "end:code_read:ok", "end:ask_peer:error", "end:run_skill_command:error", "end:query:ok", "end:code_read:ok"]);
   });
 
   it("takes them from the start when the run was given such a result", async () => {

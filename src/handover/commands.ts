@@ -122,7 +122,8 @@ export class HandoverCommands {
   async run(task: Task, slack: SlackReader): Promise<string> {
     try {
       const who = await resolveRequesterIdentity(slack, task.actor.id, this.o.emailDomains);
-      if (!who.ok && who.reason !== "email_missing") return who.reason === "lookup_failed" || who.reason === "lookup_unavailable" ? "I couldn't ask Slack about your account; try again shortly." : REFUSED;
+      if (!who.ok && who.reason !== "email_missing")
+        return who.reason === "lookup_failed" || who.reason === "lookup_unavailable" ? "I couldn't ask Slack about your account; try again shortly." : REFUSED;
       const team = (await slack.botWorkspace?.().catch(() => undefined))?.teamId;
       if (!team) return "I couldn't ask Slack which workspace this is; try again shortly.";
       const user = task.actor.id;
@@ -177,7 +178,13 @@ export class HandoverCommands {
         const mine: TaskRecord[] = [];
         for (const owner of me.aliases) mine.push(...(await this.o.tasks.list(tx, { owner, state: OPEN })));
         // `send all` must not reach whoever an earlier run named.
-        for (const old of await this.handovers.draftsForOthers(tx, mine.map((t) => t.id), me.user, to, toTeam)) {
+        for (const old of await this.handovers.draftsForOthers(
+          tx,
+          mine.map((t) => t.id),
+          me.user,
+          to,
+          toTeam,
+        )) {
           await this.o.tasks.locked(tx, old.taskId);
           if ((await this.handovers.get(tx, old.id, true))?.state !== "draft") continue;
           await this.handovers.move(tx, old.id, "withdrawn");
@@ -185,7 +192,11 @@ export class HandoverCommands {
           dropped++;
         }
         // Before the limit, so that the next run reaches the rest and keeps what was edited.
-        const taken = await this.handovers.taken(tx, mine.map((t) => t.id), me.user);
+        const taken = await this.handovers.taken(
+          tx,
+          mine.map((t) => t.id),
+          me.user,
+        );
         skipped = taken.size;
         return mine.filter((t) => !taken.has(t.id));
       }
@@ -224,11 +235,7 @@ export class HandoverCommands {
 
   private async draft(t: TaskRecord, slack: SlackReader, me: Sender, to: Receiver, botUserId: string, brief: boolean): Promise<string> {
     const refusal = (x: TaskRecord) =>
-      !x.owner || !me.aliases.includes(x.owner)
-        ? `Only its owner can hand over \`${x.id}\`.`
-        : x.state === "done" || x.state === "cancelled"
-          ? `\`${x.id}\` is ${x.state}.`
-          : undefined;
+      !x.owner || !me.aliases.includes(x.owner) ? `Only its owner can hand over \`${x.id}\`.` : x.state === "done" || x.state === "cancelled" ? `\`${x.id}\` is ${x.state}.` : undefined;
     const offered = `\`${t.id}\` is already offered; \`handover list\`, then withdraw it first.`;
     const no = refusal(t) ?? ((await this.o.db.transaction((tx) => this.handovers.offeredFor(tx, t.id))) ? offered : undefined);
     if (no) return no;
@@ -274,7 +281,10 @@ export class HandoverCommands {
       .filter(([platform, workspace, channel, ts]) => platform === "slack" && workspace === team && channel && ts)
       .sort((a, b) => Number(b[3]) - Number(a[3]));
     for (const [, , channel, ts] of found as [string, string, string, string][]) {
-      const kind = await slack.channel(channel).then((c) => c.kind, () => undefined);
+      const kind = await slack.channel(channel).then(
+        (c) => c.kind,
+        () => undefined,
+      );
       const url = threads.length < MAX_LINKS ? await slack.permalink(channel, ts).catch(() => undefined) : undefined;
       if (url) threads.push(url);
       if (!kind) {
@@ -299,10 +309,8 @@ export class HandoverCommands {
         this.o.log.warn({ err, channel }, "handover: thread not read");
       }
     }
-    const drafted = await draftNote(
-      this.o.llm,
-      { title: t.title, ...(t.nextStep?.by === "person" && { personNextStep: t.nextStep.text }), transcripts, ...(memory && { memory }) },
-      (err) => this.o.log.warn({ err, taskId: t.id }, "handover: note drafted from records only"),
+    const drafted = await draftNote(this.o.llm, { title: t.title, ...(t.nextStep?.by === "person" && { personNextStep: t.nextStep.text }), transcripts, ...(memory && { memory }) }, (err) =>
+      this.o.log.warn({ err, taskId: t.id }, "handover: note drafted from records only"),
     );
     return { ...drafted, hidden, unread, threads };
   }
@@ -356,7 +364,13 @@ export class HandoverCommands {
       if (t.state === "done" || t.state === "cancelled") return `\`${t.id}\` is ${t.state}.`;
       await this.handovers.move(tx, h.id, "offered");
       await this.o.tasks.recordHandover(tx, t.id, `slack:${me.user}`, { step: "offered", handover: h.id, to: h.toOwner });
-      await this.dm(tx, h, "to", "offer", `<@${h.fromUser}> wants to hand a task over to you.\n${renderNote(t.title, h.note)}\nAnswer with \`handover accept ${h.id}\` or \`handover reject ${h.id} <reason>\`.`);
+      await this.dm(
+        tx,
+        h,
+        "to",
+        "offer",
+        `<@${h.fromUser}> wants to hand a task over to you.\n${renderNote(t.title, h.note)}\nAnswer with \`handover accept ${h.id}\` or \`handover reject ${h.id} <reason>\`.`,
+      );
       return `Sent to <@${h.toUser}>. You stay responsible until they accept. \`handover withdraw ${h.id}\` takes it back.`;
     });
   }
@@ -402,13 +416,7 @@ export class HandoverCommands {
   }
 
   /** A change to a handover by its owner or receiver, with the task and then the handover held. */
-  private change(
-    id: string,
-    me: Sender,
-    side: "from" | "to",
-    states: Handover["state"][],
-    fn: (tx: Tx, h: Handover, t: TaskRecord) => Promise<string>,
-  ): Promise<string> {
+  private change(id: string, me: Sender, side: "from" | "to", states: Handover["state"][], fn: (tx: Tx, h: Handover, t: TaskRecord) => Promise<string>): Promise<string> {
     return this.o.db.transaction(async (tx) => {
       const seen = await this.handovers.get(tx, id);
       if (!seen || (side === "from" ? seen.fromUser : seen.toUser) !== me.user) return UNKNOWN;
@@ -452,7 +460,9 @@ export class HandoverCommands {
         const h = await this.handovers.markReminded(tx, due.id, t.owner);
         if (!h) return false;
         await this.o.tasks.recordHandover(tx, t.id, "code", { step: "reminded", handover: h.id });
-        await inFlow({ flowId: await this.handovers.offerFlow(tx, h.id) }, () => this.dm(tx, h, "from", "remind", `<@${h.toUser}> has not answered the handover of *${escape(t.title)}*. You are still responsible; \`handover withdraw ${h.id}\` takes it back.`));
+        await inFlow({ flowId: await this.handovers.offerFlow(tx, h.id) }, () =>
+          this.dm(tx, h, "from", "remind", `<@${h.toUser}> has not answered the handover of *${escape(t.title)}*. You are still responsible; \`handover withdraw ${h.id}\` takes it back.`),
+        );
         return true;
       });
       if (reminded) this.o.wake();

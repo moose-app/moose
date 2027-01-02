@@ -9,13 +9,39 @@ export const WITHHELD = "[withheld]";
 
 /** Refused by name, and left out of searches, lists and differences. Whole path, ignoring case. */
 const SECRET_FILES = [
-  ".env*", "*.pem", "*.key", "id_rsa*", "id_ed25519*", "id_ecdsa*", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.tfvars", "*.tfvars.json", "*.tfstate*", "*kubeconfig*",
-  ".kube/config", ".npmrc", ".netrc", ".pypirc", ".git-credentials", ".htpasswd", ".docker/config.json", "credentials*", "*secret*.y*ml", "*secret*.json",
+  ".env*",
+  "*.pem",
+  "*.key",
+  "id_rsa*",
+  "id_ed25519*",
+  "id_ecdsa*",
+  "*.p12",
+  "*.pfx",
+  "*.jks",
+  "*.keystore",
+  "*.tfvars",
+  "*.tfvars.json",
+  "*.tfstate*",
+  "*kubeconfig*",
+  ".kube/config",
+  ".npmrc",
+  ".netrc",
+  ".pypirc",
+  ".git-credentials",
+  ".htpasswd",
+  ".docker/config.json",
+  "credentials*",
+  "*secret*.y*ml",
+  "*secret*.json",
 ];
 
 /** `*` stays in one segment, `**` does not. A pattern without a `/` in front matches at any depth. */
 function globRe(glob: string): RegExp {
-  const body = glob.replace(/^\/+/, "").split(/(\*\*\/?|\*|\?)/).map((t) => (t === "**/" ? "(?:[^/]+/)*" : t === "**" ? ".*" : t === "*" ? "[^/]*" : t === "?" ? "[^/]" : t.replace(/[.+^${}()|[\]\\]/g, "\\$&"))).join("");
+  const body = glob
+    .replace(/^\/+/, "")
+    .split(/(\*\*\/?|\*|\?)/)
+    .map((t) => (t === "**/" ? "(?:[^/]+/)*" : t === "**" ? ".*" : t === "*" ? "[^/]*" : t === "?" ? "[^/]" : t.replace(/[.+^${}()|[\]\\]/g, "\\$&")))
+    .join("");
   return new RegExp(`${glob.startsWith("/") ? "^" : "(?:^|/)"}${body}$`, "i");
 }
 

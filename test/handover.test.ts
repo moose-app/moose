@@ -27,7 +27,10 @@ const memory = {
     summary: "Disk is full [E1] [E9].",
     cause: "logs [E1]",
     actions: [{ action: "rotate logs", who: "owner" }],
-    evidence: [{ id: "E1", label: "disk at 100%" }, { id: "E9", label: "made up" }],
+    evidence: [
+      { id: "E1", label: "disk at 100%" },
+      { id: "E9", label: "made up" },
+    ],
   },
   evidence: [{ id: "E1" }, { id: "E2" }],
 } as unknown as TriageMemory;
@@ -97,11 +100,22 @@ it("is off by default, needs the database, and is never the model's choice", () 
     buildRoutes({ cfg: { routes: {} }, skills: [], context: () => undefined, notifier: {} as never, log: {} as never, ...(on && { handover: () => ({ run: async () => "" }) }) });
   const route = routes(true).find((r) => r.name === "handover")!;
   expect(route.offered!({} as never)).toBe(false);
-  expect(routes(false).find((r) => r.name === "handover")!.available({} as never)).toBe(false);
+  expect(
+    routes(false)
+      .find((r) => r.name === "handover")!
+      .available({} as never),
+  ).toBe(false);
   for (const text of ["handover", "handover <@U2>", "handover all <@U2> team=dev", "handover send all", "handover reject x too busy"]) {
-    expect(route.triggers.some((t) => t.test(text)), text).toBe(true);
+    expect(
+      route.triggers.some((t) => t.test(text)),
+      text,
+    ).toBe(true);
   }
-  for (const text of ["handover to <@U2> please", "how do we do handover?"]) expect(route.triggers.some((t) => t.test(text)), text).toBe(false);
+  for (const text of ["handover to <@U2> please", "how do we do handover?"])
+    expect(
+      route.triggers.some((t) => t.test(text)),
+      text,
+    ).toBe(false);
 });
 
 // MOOSE_TEST_DATABASE_URL: see test/database.test.ts.
@@ -162,7 +176,8 @@ describe.skipIf(!admin)("handover on PostgreSQL", () => {
     },
     channel: async (id: string) => ({ id, name: id, kind: id.startsWith("CPUB") ? "public" : "private" }),
     permalink: async (c: string, ts: string) => `https://example.com/${c}/${ts}`,
-    thread: async (c: string, ts: string) => c === "CPUBNOREAD" ? Promise.reject(new Error("not_in_channel")) : [{ ts: "1.0", userName: "a", text: c === "CPUB" ? `public words ${ts}` : "secret words", files: [], bot: false }],
+    thread: async (c: string, ts: string) =>
+      c === "CPUBNOREAD" ? Promise.reject(new Error("not_in_channel")) : [{ ts: "1.0", userName: "a", text: c === "CPUB" ? `public words ${ts}` : "secret words", files: [], bot: false }],
   } as unknown as SlackReader;
 
   const say = (user: string, text: string, o: { channel?: string; thread?: string } = {}) =>
@@ -186,8 +201,7 @@ describe.skipIf(!admin)("handover on PostgreSQL", () => {
   const get = async (id: string) => (await tx((t) => tasks.get(t, id)))!;
   const handoverId = async () => (await sql("SELECT id FROM task_handovers ORDER BY created_at DESC LIMIT 1"))[0].id as string;
   const dms = async () => (await sql("SELECT target->>'channel' AS to, body->>'text' AS text FROM reply_outbox ORDER BY seq")) as { to: string; text: string }[];
-  const steps = async (id: string) =>
-    (await tx((t) => tasks.timeline(t, id)))!.flatMap((i) => (i.type === "change" && i.action === "handover" ? [(i.after as { step: string }).step] : []));
+  const steps = async (id: string) => (await tx((t) => tasks.timeline(t, id)))!.flatMap((i) => (i.type === "change" && i.action === "handover" ? [(i.after as { step: string }).step] : []));
 
   it("moves the task only when the receiver accepts, and records each step", async () => {
     const id = await task();
@@ -330,7 +344,7 @@ describe.skipIf(!admin)("handover on PostgreSQL", () => {
 
   it("counts what it did not read, and reads the latest threads first", async () => {
     const id = await task("CPRIV", "slack:UANN", "9.0");
-    const { sessionId } = (await sql("SELECT session_id AS \"sessionId\" FROM tasks WHERE id = $1", [id]))[0];
+    const { sessionId } = (await sql('SELECT session_id AS "sessionId" FROM tasks WHERE id = $1', [id]))[0];
     const bind = (channel: string, ts: string) => tx((t) => sessions.bind(t, sessionId, sessionKey.slack("T1", channel, ts)));
     for (const ts of ["8.0", "7.0", "6.0"]) await bind("CPRIV", ts);
     await bind("CPUBNOREAD", "5.0");

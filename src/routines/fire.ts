@@ -62,7 +62,10 @@ interface PeriodStatus {
 type Reply = { ok: true; status: number; body: unknown } | { ok: false; why: string };
 
 class Exit extends Error {
-  constructor(public readonly code: number, message: string) {
+  constructor(
+    public readonly code: number,
+    message: string,
+  ) {
     super(message);
   }
 }

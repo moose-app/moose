@@ -37,9 +37,7 @@ const threshold = z.object({ operator: z.string(), value: z.number() });
 
 const group = z.object({
   group_key: z.string(),
-  labels: z
-    .record(text512, text512)
-    .refine((l) => Object.keys(l).length <= 100, "at most 100 labels"),
+  labels: z.record(text512, text512).refine((l) => Object.keys(l).length <= 100, "at most 100 labels"),
   value: z.number().nullable(),
   firing_started_at: micros.nullable(),
   escalated: z.boolean().default(false),

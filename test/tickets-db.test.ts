@@ -68,13 +68,25 @@ describe.skipIf(!admin).each(["cloud", "datacenter"] as const)("writes to Jira %
     beforeEach(() => void (outcomes.length = 0));
     const settled: OnSettled = async (_tx, s) => void outcomes.push(s);
     const worker = (o: Partial<TicketsOptions> = {}, replica = 0) => new Tickets({ db: dbs[replica]!, jira: api(), log, settled: { test: settled }, ...o });
-    const ticket = (over: Partial<NewTicket> = {}): NewTicket => ({ source: "test", key: "k", project: "OPS", type: "Task", summary: "Fix the rule", description: [{ md: "## Goal" }, { text: "words" }], labels: ["alert-rule"], ...over });
+    const ticket = (over: Partial<NewTicket> = {}): NewTicket => ({
+      source: "test",
+      key: "k",
+      project: "OPS",
+      type: "Task",
+      summary: "Fix the rule",
+      description: [{ md: "## Goal" }, { text: "words" }],
+      labels: ["alert-rule"],
+      ...over,
+    });
     const request = (over: Partial<NewTicket> = {}, perDay = 5, replica = 0) => dbs[replica]!.transaction((tx) => worker({}, replica).request(tx, ticket(over), perDay));
     const rows = () => sql("SELECT * FROM tickets ORDER BY created_at");
     const row = async () => (await rows())[0]!;
     /** As if this much time had passed. */
     const pass = (interval: string) =>
-      sql(`UPDATE tickets SET due_at = due_at - $1::interval, since = since - $1::interval, called_at = called_at - $1::interval, lost_at = lost_at - $1::interval, settled_at = settled_at - $1::interval`, [interval]);
+      sql(
+        `UPDATE tickets SET due_at = due_at - $1::interval, since = since - $1::interval, called_at = called_at - $1::interval, lost_at = lost_at - $1::interval, settled_at = settled_at - $1::interval`,
+        [interval],
+      );
 
     it("is created with its label, told to the caller in one transaction, and never again", async () => {
       const queued = await request();
@@ -83,7 +95,17 @@ describe.skipIf(!admin).each(["cloud", "datacenter"] as const)("writes to Jira %
       expect(jira.writes).toBe(0);
       // The caller's transaction fails after it: the outcome is saved with it, or not at all.
       let fail = true;
-      const w = worker({ settled: { test: async (tx, s) => { if (fail) { fail = false; throw new Error("deadlock"); } await settled(tx, s); } } });
+      const w = worker({
+        settled: {
+          test: async (tx, s) => {
+            if (fail) {
+              fail = false;
+              throw new Error("deadlock");
+            }
+            await settled(tx, s);
+          },
+        },
+      });
       expect(await w.runDue()).toBe(true);
       const { id } = await row();
       expect(jira.issues).toMatchObject([{ fields: { project: { key: "OPS" }, issuetype: { name: "Task" }, summary: "Fix the rule", labels: ["alert-rule", `moose-ref-${id}`] } }]);
@@ -141,7 +163,15 @@ describe.skipIf(!admin).each(["cloud", "datacenter"] as const)("writes to Jira %
     });
 
     it("waits a day at most, however long Jira asks for", async () => {
-      const huge: JiraApi = { ...api(), create: async () => Promise.reject(await new HttpJiraClient(jira.settings, async () => new Response("", { status: 429, headers: { "retry-after": "1000000000000000" } })).create({ project: "OPS", type: "Task", summary: "s", description: "d", labels: [] }).catch((e: unknown) => e)) };
+      const huge: JiraApi = {
+        ...api(),
+        create: async () =>
+          Promise.reject(
+            await new HttpJiraClient(jira.settings, async () => new Response("", { status: 429, headers: { "retry-after": "1000000000000000" } }))
+              .create({ project: "OPS", type: "Task", summary: "s", description: "d", labels: [] })
+              .catch((e: unknown) => e),
+          ),
+      };
       await request();
       await worker({ jira: huge }).runDue();
       expect(await row()).toMatchObject({ state: "pending" });
@@ -156,7 +186,12 @@ describe.skipIf(!admin).each(["cloud", "datacenter"] as const)("writes to Jira %
     });
 
     it("is not asked for when the caller's transaction fails", async () => {
-      await expect(dbs[0].transaction(async (tx) => { await worker().request(tx, ticket(), 5); throw new Error("no"); })).rejects.toThrow("no");
+      await expect(
+        dbs[0].transaction(async (tx) => {
+          await worker().request(tx, ticket(), 5);
+          throw new Error("no");
+        }),
+      ).rejects.toThrow("no");
       expect(await rows()).toEqual([]);
     });
 
@@ -246,7 +281,19 @@ describe.skipIf(!admin).each(["cloud", "datacenter"] as const)("writes to Jira %
       const dead = new Error("crash");
       const dying = (create: JiraApi["create"]) => {
         const db = { transaction: vi.fn(dbs[0].transaction.bind(dbs[0])) };
-        const w = worker({ db: db as unknown as Database, jira: { ...api(), create: async (i) => { try { return await create(i); } finally { db.transaction.mockRejectedValue(dead); } } } });
+        const w = worker({
+          db: db as unknown as Database,
+          jira: {
+            ...api(),
+            create: async (i) => {
+              try {
+                return await create(i);
+              } finally {
+                db.transaction.mockRejectedValue(dead);
+              }
+            },
+          },
+        });
         return w;
       };
       vi.useFakeTimers({ toFake: ["setTimeout"], shouldAdvanceTime: true, advanceTimeDelta: 1000 });
@@ -413,7 +460,9 @@ describe.skipIf(!admin).each(["cloud", "datacenter"] as const)("writes to Jira %
       dbs[0].transaction((tx) => outbox.add(tx, { idempotencyKey: key, sessionId: session, target: jiraTarget(issue), body: { parts } }));
     const deliver = async (replica = 0, over: Partial<PgReplyOutbox> = {}) => {
       const d = replyDelivery({ db: dbs[replica]!, outbox: Object.assign(new PgReplyOutbox(), over), senders: { jira: jiraReplySender(api()) }, holder: `w${replica}`, log, laneGapMs: 0, heldMs: 0 });
-      await (await d.tick()).done;
+      await (
+        await d.tick()
+      ).done;
     };
     const replies = () => dbs[0].transaction((tx) => outbox.list(tx, session));
     const lapse = () => sql("UPDATE reply_outbox SET expires_at = now() - interval '1 second', retry_at = NULL");
@@ -506,7 +555,13 @@ describe.skipIf(!admin).each(["cloud", "datacenter"] as const)("writes to Jira %
       await new Promise((r) => setTimeout(r, 350));
       await tick();
       await resume(id);
-      await vi.waitFor(async () => { await tick(); expect(comments()).toHaveLength(2); }, { timeout: 5000 });
+      await vi.waitFor(
+        async () => {
+          await tick();
+          expect(comments()).toHaveLength(2);
+        },
+        { timeout: 5000 },
+      );
       expect(JSON.stringify(comments()[0]!.body)).toContain("first");
     });
 
@@ -519,8 +574,21 @@ describe.skipIf(!admin).each(["cloud", "datacenter"] as const)("writes to Jira %
       const tick = async () => (await d.tick()).done;
       await tick();
       await resume(id);
-      await vi.waitFor(async () => { await tick(); expect(comments()).toHaveLength(1); jira.faults = [429]; }, { timeout: 5000 });
-      await vi.waitFor(async () => { await tick(); expect(jira.faults).toEqual([]); }, { timeout: 5000 });
+      await vi.waitFor(
+        async () => {
+          await tick();
+          expect(comments()).toHaveLength(1);
+          jira.faults = [429];
+        },
+        { timeout: 5000 },
+      );
+      await vi.waitFor(
+        async () => {
+          await tick();
+          expect(jira.faults).toEqual([]);
+        },
+        { timeout: 5000 },
+      );
       expect((await replies()).map((x) => x.state).sort()).toEqual(["pending", "sent"]);
     });
 

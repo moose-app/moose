@@ -11,10 +11,16 @@ const NEW: Subject = { waiting: false, ended: false };
 function rule(all: readonly Conclusion[]): string | undefined {
   const count = all.filter((c) => c.listed || !c.matches);
   const most = (of: Conclusion[], time: (c: Conclusion) => number) => of.filter((c) => of.every((o) => time(o) <= time(c)));
-  const askedLast = most(most(count, (c) => c.asked ?? 0), (c) => c.concluded);
+  const askedLast = most(
+    most(count, (c) => c.asked ?? 0),
+    (c) => c.concluded,
+  );
   const concludedLast = most(count, (c) => c.concluded);
   if (![...askedLast, ...concludedLast].every((c) => c.matches)) return undefined;
-  return askedLast.map((c) => c.event).sort().at(-1);
+  return askedLast
+    .map((c) => c.event)
+    .sort()
+    .at(-1);
 }
 
 type Kind = Omit<Conclusion, "event">;
@@ -65,23 +71,26 @@ describe("conclusions about one subject", () => {
     // 75 and 13: the orders, with ties, of four and of three concluding times.
     [4, LISTED_OR_NOT_MATCHING, 48 + 48 ** 2 + 48 ** 3 + 75 * 12 ** 4],
     [3, [...LISTED_OR_NOT_MATCHING, IGNORED], 36 + 36 ** 2 + 13 * 12 ** 3],
-  ])("give in every order of up to %i what the rule says of all of them", (n, of, sequences) => {
-    const delivery: (string | undefined)[] = [];
-    const wrong: unknown[] = [];
-    const count = everySequence(n, kinds(n, of), (_before, all, { subject, delivery: change }) => {
-      const i = all.length;
-      const expected = rule(all);
-      delivery[i] = apply(delivery[i - 1], change, subject);
-      // The same one again changes nothing.
-      const again = conclude(subject, all[i - 1]!);
-      const ok =
-        eventToActOn(subject) === expected && delivery[i] === expected && subject.waiting === (expected !== undefined) &&
-        again.delivery === "none" && eventToActOn(again.subject) === expected;
-      if (!ok && wrong.length < 3) wrong.push({ all: structuredClone(all), expected, subject, change });
-    });
-    expect(wrong).toEqual([]);
-    expect(count).toBe(sequences);
-  }, 60_000);
+  ])(
+    "give in every order of up to %i what the rule says of all of them",
+    (n, of, sequences) => {
+      const delivery: (string | undefined)[] = [];
+      const wrong: unknown[] = [];
+      const count = everySequence(n, kinds(n, of), (_before, all, { subject, delivery: change }) => {
+        const i = all.length;
+        const expected = rule(all);
+        delivery[i] = apply(delivery[i - 1], change, subject);
+        // The same one again changes nothing.
+        const again = conclude(subject, all[i - 1]!);
+        const ok =
+          eventToActOn(subject) === expected && delivery[i] === expected && subject.waiting === (expected !== undefined) && again.delivery === "none" && eventToActOn(again.subject) === expected;
+        if (!ok && wrong.length < 3) wrong.push({ all: structuredClone(all), expected, subject, change });
+      });
+      expect(wrong).toEqual([]);
+      expect(count).toBe(sequences);
+    },
+    60_000,
+  );
 
   it("keep the same whatever the order of arrival", () => {
     const wrong: unknown[] = [];
@@ -226,7 +235,12 @@ describe("an overturned triage", () => {
 
   it("keeps the greatest times of several contradictions, whenever each is saved", () => {
     const s = subject();
-    for (const [asked, concluded] of [[5, 9000], [7, 8000], [6, 1000]] as const) s.tell(again(asked, concluded, { ...real, ...elsewhere }));
+    for (const [asked, concluded] of [
+      [5, 9000],
+      [7, 8000],
+      [6, 1000],
+    ] as const)
+      s.tell(again(asked, concluded, { ...real, ...elsewhere }));
     expect(s.get()).toMatchObject({ askedLast: { asked: 7 }, concludedLast: { concluded: 9000 } });
   });
 
@@ -248,7 +262,11 @@ describe("an overturned triage", () => {
   });
 
   it("counts one that does not match as the later of two at the same time", () => {
-    for (const pair of [[first(1), first(1, real)], [again(5, 1), first(1, real)], [again(5, 1), again(5, 1, real)]]) {
+    for (const pair of [
+      [first(1), first(1, real)],
+      [again(5, 1), first(1, real)],
+      [again(5, 1), again(5, 1, real)],
+    ]) {
       for (const order of [pair, [...pair].reverse()]) {
         const s = subject();
         order.forEach(s.tell);

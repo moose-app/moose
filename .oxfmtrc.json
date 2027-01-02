@@ -1,0 +1,9 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 200,
+  "ignorePatterns": [
+    "**/*.{md,mdx,yaml,yml,json,jsonc,json5,toml,html}",
+    "docs/**",
+    "test/fixtures/**"
+  ]
+}

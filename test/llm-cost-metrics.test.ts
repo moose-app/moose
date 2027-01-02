@@ -135,7 +135,9 @@ describe("LLM gateway and cost telemetry", () => {
     });
     await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
     const gatewayUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
-    const agentCfg = loadConfig(base, () => `llm:
+    const agentCfg = loadConfig(
+      base,
+      () => `llm:
   baseUrl: https://llm.example.com/v1
   gateways:
     claude:
@@ -148,7 +150,8 @@ describe("LLM gateway and cost telemetry", () => {
     job: [{ model: agent-gw }]
     gate: [{ model: agent-gw }]
     summary: [{ model: agent-gw }]
-`);
+`,
+    );
     const runner = new PiAgentRunner({
       llmModels: createLlmModels(agentCfg),
       index: new SkillPackIndex(),

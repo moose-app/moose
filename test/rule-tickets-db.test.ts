@@ -34,7 +34,9 @@ const quiet = { info: () => {}, warn: () => {}, error: () => {} };
 
 const env = { SLACK_BOT_TOKEN: "x", SLACK_SIGNING_SECRET: "y", O2_AGENT_API_KEY: "k", MOOSE_CONFIG: "f", DATABASE_URL: "postgres://x" };
 const config = (mode = "shadow") =>
-  loadConfig(env, () => `
+  loadConfig(
+    env,
+    () => `
 mcp: { servers: [ { name: o2, url: http://o2.test/mcp, allowTools: [PrometheusRangeQuery, tools_call], innerAllow: [GetAlert] } ] }
 skillPacks: { packs: [p] }
 o2Gateway: { enabled: true }
@@ -43,7 +45,8 @@ jira: { projects: [OPS] }
 database: { urlFromEnv: DATABASE_URL }
 triage: { enabled: true, channels: [C1, C2], platforms: [ { baseUrl: https://o2.example.com, orgs: { default: o2 } } ], burst: { quietSec: 0 }, grouping: { enabled: true } }
 ruleTickets: { mode: ${mode}, project: OPS, channels: [C1], rules: [ { id: r, orgs: [default], names: ["[*]_{rule}"] } ] }
-`);
+`,
+  );
 
 let n = 0;
 const event = (over: Partial<AlertEvent> = {}): AlertEvent => ({
@@ -117,7 +120,15 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
       return typeof next === "function" ? next() : next;
     });
     const t = new RuleTickets({ cfg: config(), db, replay, allowed: async () => true, idOf: (e) => recordKey(e), log: quiet, waitMs: 0, retryMs: 0, ...o });
-    return { t, replay, metrics: () => t.render().filter((l) => !l.startsWith("#")).sort() };
+    return {
+      t,
+      replay,
+      metrics: () =>
+        t
+          .render()
+          .filter((l) => !l.startsWith("#"))
+          .sort(),
+    };
   }
   const conclusion = (e = event(), out: Partial<TriageOutput> = {}, over: Partial<Conclusion> = {}): Conclusion => ({ event: e, record: recordKey(e), out: output(out), unread: false, ...over });
   const tickets = () => sql("SELECT * FROM rule_tickets ORDER BY created_at");
@@ -214,7 +225,11 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     const log = pino({ level: "info" }, { write: (l: string) => void lines.push(l) });
     const { t } = recorder([fires], { log });
     const labels = { url: "https://u:Sup3rS3cret@h/" };
-    for (const [cluster, pw] of [["c1", "Sup3rS3cretOne"], ["c2", "Sup3rS3cretOne"], ["c1", "Sup3rS3cretTwo"]]) {
+    for (const [cluster, pw] of [
+      ["c1", "Sup3rS3cretOne"],
+      ["c2", "Sup3rS3cretOne"],
+      ["c1", "Sup3rS3cretTwo"],
+    ]) {
       await t.concluded(conclusion(event({ alertName: `[${cluster}]_Login password=${pw}`, groupLabels: labels })));
     }
     // Known by its text: the title is in the firing's key too.
@@ -318,8 +333,14 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
   });
 
   it("records a rule that does not reproduce the firing, and each reason a rule is not covered", async () => {
-    const refusals = [{ code: "cron" as const, detail: "trigger_condition.frequency_type: cron" }, { code: "vrl" as const, detail: "query_condition.vrl_function" }];
-    const { t, metrics } = recorder([{ outcome: "does_not_fire", settings, checks: [] }, { outcome: "refused", refusals }]);
+    const refusals = [
+      { code: "cron" as const, detail: "trigger_condition.frequency_type: cron" },
+      { code: "vrl" as const, detail: "query_condition.vrl_function" },
+    ];
+    const { t, metrics } = recorder([
+      { outcome: "does_not_fire", settings, checks: [] },
+      { outcome: "refused", refusals },
+    ]);
     await t.concluded(conclusion());
     await t.runDue();
     await t.concluded(conclusion());
@@ -339,7 +360,11 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
   });
 
   it("tries again while O2 is down, and gives up after a day", async () => {
-    const { t, replay } = recorder([{ outcome: "down", error: "503" }, { outcome: "early", until: new Date() }, { outcome: "down", error: "503" }]);
+    const { t, replay } = recorder([
+      { outcome: "down", error: "503" },
+      { outcome: "early", until: new Date() },
+      { outcome: "down", error: "503" },
+    ]);
     await t.concluded(conclusion());
     await t.runDue();
     expect((await tickets())[0]).toMatchObject({ outcome: null, tries: 1, lease: null });
@@ -351,7 +376,11 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     // The wait grows from the configured one to an hour.
     const slow = recorder([{ outcome: "down", error: "503" }], { retryMs: 300_000 });
     await slow.t.concluded(conclusion());
-    for (const [tries, min] of [[0, 5], [1, 10], [9, 60]] as const) {
+    for (const [tries, min] of [
+      [0, 5],
+      [1, 10],
+      [9, 60],
+    ] as const) {
       await sql("UPDATE rule_tickets SET due_at = now(), tries = $1 WHERE outcome IS NULL", [tries]);
       await slow.t.runDue();
       const [row] = await sql("SELECT extract(epoch FROM due_at - now())::float8 / 60 AS min FROM rule_tickets WHERE outcome IS NULL");
@@ -578,13 +607,32 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
     const store = new PgRuleTickets();
     const e = event();
     const id = recordKey(e);
-    const late = { id, firing: "f", record: id, ruleKey: "k", alertName: "n", event: e, channel: "C1", ts: "1.1", verdict: "false_positive", ruleFault: "defect", answer: {}, late: true, asked: 0, at: 0 } as const;
+    const late = {
+      id,
+      firing: "f",
+      record: id,
+      ruleKey: "k",
+      alertName: "n",
+      event: e,
+      channel: "C1",
+      ts: "1.1",
+      verdict: "false_positive",
+      ruleFault: "defect",
+      answer: {},
+      late: true,
+      asked: 0,
+      at: 0,
+    } as const;
     const steps: Record<string, (tx: Tx) => Promise<unknown>> = { overturn: (tx: Tx) => store.overturn(tx, { id, asked: 5, at: Date.now() }), conclude: (tx: Tx) => store.conclude(tx, late, 0) };
     const one = await held(steps[first]!);
     let ended = false;
     const other = db.transaction(steps[first === "overturn" ? "conclude" : "overturn"]!).finally(() => (ended = true));
     // On its own connection, and held up by the first.
-    await vi.waitFor(async () => expect(ended || (await sql("SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")).length > 0).toBe(true));
+    await vi.waitFor(async () =>
+      expect(
+        ended || (await sql("SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())")).length > 0,
+      ).toBe(true),
+    );
     await one.commit();
     expect(await other).toBe(first === "overturn" ? "known" : true);
     expect(await tickets()).toEqual([]);
@@ -654,7 +702,17 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
         inputs.push(input);
         input.annotateTool?.({ id: "q", name: "o2__PrometheusRangeQuery", args: { query: "up", start: "2026-12-01T00:00:00Z", end: "2026-12-01T00:01:00Z" }, isError: false });
         const out = input.phase === "full" ? outs.shift() : undefined;
-        const result = { id: `r${inputs.length}`, sessionId: input.sessionId, state: out ? "done" : "failed", answer: "", ...(out && { output: out }), steps: 1, toolCalls: 1, usage: { inputTokens: 1, outputTokens: 1 }, durationMs: 1 } as RunResult;
+        const result = {
+          id: `r${inputs.length}`,
+          sessionId: input.sessionId,
+          state: out ? "done" : "failed",
+          answer: "",
+          ...(out && { output: out }),
+          steps: 1,
+          toolCalls: 1,
+          usage: { inputTokens: 1, outputTokens: 1 },
+          durationMs: 1,
+        } as RunResult;
         return { ok: true, run: { id: result.id, sessionId: input.sessionId, state: "done", result: Promise.resolve(result) } } as unknown as SubmitResult;
       },
     };
@@ -666,7 +724,19 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
         ...(o.root && {
           metadata: {
             event_type: "o2_alert",
-            event_payload: { v: 1, org: o.root.org, alert_id: o.root.alertId, alert_name: o.root.alertName, group_key: o.root.groupKey, group_labels: o.root.groupLabels, firing_started_at: o.root.firingStartedAt, status: "firing", priority: 3, refire_count: 0, base_url: o.root.baseUrl },
+            event_payload: {
+              v: 1,
+              org: o.root.org,
+              alert_id: o.root.alertId,
+              alert_name: o.root.alertName,
+              group_key: o.root.groupKey,
+              group_labels: o.root.groupLabels,
+              firing_started_at: o.root.firingStartedAt,
+              status: "firing",
+              priority: 3,
+              refire_count: 0,
+              base_url: o.root.baseUrl,
+            },
           },
         }),
       }),
@@ -676,7 +746,15 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
       notice: async () => {},
     } as unknown as TriageSlack;
     const observer = o.observer ?? recorder([], { waitMs: 600_000 }).t;
-    const t = new TriageService({ cfg, runs, slack, state: new MemoryTriageState(), incidents: new PgIncidents(db, new PgSessions()), ...(mode !== "off" && { observer }), log: pino({ level: "silent" }) });
+    const t = new TriageService({
+      cfg,
+      runs,
+      slack,
+      state: new MemoryTriageState(),
+      incidents: new PgIncidents(db, new PgSessions()),
+      ...(mode !== "off" && { observer }),
+      log: pino({ level: "silent" }),
+    });
     const settled = async () => expect(await t.drain(5000)).toBe(true);
     return { t, inputs, posted, settled };
   }
@@ -800,12 +878,13 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
   describe("the bot", () => {
     let mcp: Server;
     let bot: ChildProcess | undefined;
-    const freePort = () => new Promise<number>((resolve) => {
-      const s = createServer().listen(0, "127.0.0.1", () => {
-        const { port } = s.address() as AddressInfo;
-        s.close(() => resolve(port));
+    const freePort = () =>
+      new Promise<number>((resolve) => {
+        const s = createServer().listen(0, "127.0.0.1", () => {
+          const { port } = s.address() as AddressInfo;
+          s.close(() => resolve(port));
+        });
       });
-    });
     afterAll(() => {
       bot?.kill("SIGKILL");
       mcp?.close();
@@ -822,7 +901,8 @@ describe.skipIf(!admin)("rule tickets on PostgreSQL", () => {
         const server = new McpServer({ name: "fake-o2", version: "1" });
         server.registerTool("tools_call", { description: "call", inputSchema: { tool: z.string(), args: z.any(), detail: z.string().optional() } }, async () => text(rule));
         server.registerTool("PrometheusRangeQuery", { description: "range", inputSchema: { query: z.string(), start: z.string(), end: z.string(), step: z.string() } }, async ({ end }) =>
-          text({ status: "success", data: { resultType: "matrix", result: [{ metric: {}, values: [[Date.parse(end) / 1000, "1"]] }] } }));
+          text({ status: "success", data: { resultType: "matrix", result: [{ metric: {}, values: [[Date.parse(end) / 1000, "1"]] }] } }),
+        );
         const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
         await server.connect(transport);
         await transport.handleRequest(req, res);
@@ -868,7 +948,11 @@ ruleTickets: { mode: shadow, project: OPS, channels: [C1] }
       const body = `payload=${encodeURIComponent(JSON.stringify({ type: "block_actions", team: { id: "T" }, user: { id: "UAAA" }, channel: { id: "C1" }, container: { type: "message", message_ts: "1.1", channel_id: "C1" }, actions: [action] }))}`;
       const at = String(Math.floor(Date.now() / 1000));
       const signature = `v0=${createHmac("sha256", "s").update(`v0:${at}:${body}`).digest("hex")}`;
-      await fetch(`http://127.0.0.1:${slackPort}/slack/events`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-slack-request-timestamp": at, "x-slack-signature": signature }, body });
+      await fetch(`http://127.0.0.1:${slackPort}/slack/events`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", "x-slack-request-timestamp": at, "x-slack-signature": signature },
+        body,
+      });
       for (let i = 0; i < 200 && (await tickets()).length > 1; i++) await new Promise((r) => setTimeout(r, 50));
       expect(await tickets(), out.slice(-3000)).toHaveLength(1);
       bot.kill("SIGTERM");

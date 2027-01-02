@@ -21,10 +21,24 @@ const cfgOf = (admission: string) =>
 const log = { info: () => {}, warn: () => {} } as never;
 const history = { flappingGroups: async () => undefined, firingOnCluster: async () => undefined } as never;
 
-const live = "marginMs: 100, maxDeadlineMs: 20000, policy: { holdout: { ratio: 0 } }, model: { enabled: true, minRemainingMs: 100, liveCheck: { enabled: true, queryBudgetMs: 300, followUpBudgetMs: 300 } }";
+const live =
+  "marginMs: 100, maxDeadlineMs: 20000, policy: { holdout: { ratio: 0 } }, model: { enabled: true, minRemainingMs: 100, liveCheck: { enabled: true, queryBudgetMs: 300, followUpBudgetMs: 300 } }";
 const PROMQL = 'up{job="node"} == 0';
 
-const matrix = (...series: [Record<string, string>, string][]) => JSON.stringify({ status: "success", data: { resultType: "matrix", result: series.map(([metric, v]) => ({ metric, values: [[1, v], [2, v]] })) } });
+const matrix = (...series: [Record<string, string>, string][]) =>
+  JSON.stringify({
+    status: "success",
+    data: {
+      resultType: "matrix",
+      result: series.map(([metric, v]) => ({
+        metric,
+        values: [
+          [1, v],
+          [2, v],
+        ],
+      })),
+    },
+  });
 type Args = Record<string, string> & { query: string };
 type Exec = (args: Args, signal: AbortSignal) => Promise<string>;
 
@@ -59,7 +73,12 @@ const healthy: Exec = async (a) => {
 
 const request = (edit: (r: AdmissionRequest) => void = () => {}, deadlineMs = 20000): AdmissionRequest => {
   const r = AdmissionRequest.parse(JSON.parse(readFileSync(new URL("./fixtures/admission/single-admit.request.json", import.meta.url), "utf8")));
-  const out: AdmissionRequest = { ...r, deadline_ms: deadlineMs, alert: { ...r.alert, name: "Rule", priority: 3, promql: PROMQL }, groups: [{ ...r.groups[0]!, labels: { cluster: "c1", job: "node" }, value: 1 }] };
+  const out: AdmissionRequest = {
+    ...r,
+    deadline_ms: deadlineMs,
+    alert: { ...r.alert, name: "Rule", priority: 3, promql: PROMQL },
+    groups: [{ ...r.groups[0]!, labels: { cluster: "c1", job: "node" }, value: 1 }],
+  };
   edit(out);
   return out;
 };
@@ -89,7 +108,10 @@ function build(replies: (string | Error)[], exec: Exec = healthy, admission = li
       exporter.reset();
       const out = await handle(async () => req);
       await telemetry.flush();
-      const events = exporter.getFinishedSpans().flatMap((s) => s.events).filter((e) => e.name === "admission.evidence");
+      const events = exporter
+        .getFinishedSpans()
+        .flatMap((s) => s.events)
+        .filter((e) => e.name === "admission.evidence");
       return { out, evidence: events.map((e) => String(e.attributes?.evidence)).join(" ") };
     },
   };
@@ -129,7 +151,7 @@ describe("selectors", () => {
   });
   it("skips comments, also ones with an apostrophe or a bracket", () => {
     expect(names("# it's up {x}\nup == 0 # and (a)\n")).toEqual(["up"]);
-    expect(names("sum by (a) ( # don't\n up{j=\"1\"}) > 0")).toEqual(["up[j=1]"]);
+    expect(names('sum by (a) ( # don\'t\n up{j="1"}) > 0')).toEqual(["up[j=1]"]);
   });
   it("keeps at most 3 distinct selectors", () => {
     expect(names("a + b + c + d + a")).toEqual(["a", "b", "c"]);
@@ -184,7 +206,10 @@ describe("live queries", () => {
     await run(l, [q("a", "m"), q("b", "m", "day")], 500, req);
     const end = Math.floor(req.evaluation.end_time / 1e6);
     const span = (a: Record<string, string>) => [(Date.parse(a.end!) - Date.parse(a.start!)) / 1000, end - Date.parse(a.end!) / 1000, a.step];
-    expect(l.calls.map(span)).toEqual([[60, 0, "60s"], [86400, 0, "3600s"]]);
+    expect(l.calls.map(span)).toEqual([
+      [60, 0, "60s"],
+      [86400, 0, "3600s"],
+    ]);
   });
 
   it("uses the results that came back when one query hangs", async () => {
@@ -289,7 +314,7 @@ describe("admission live check", () => {
   });
 
   it("unknown in round 1 goes to round 2 and the second answer decides", async () => {
-    const t = build([answer("unknown", { queries: ["up{job=\"renamed\"}"] }), answer("likely_false", { cause: "test_rule" })]);
+    const t = build([answer("unknown", { queries: ['up{job="renamed"}'] }), answer("likely_false", { cause: "test_rule" })]);
     const { out, evidence } = await t.ask(request());
     expect(t.chat).toHaveBeenCalledTimes(2);
     expect(evidence).toBe("model=unknown,round2=likely_false");
@@ -326,7 +351,11 @@ describe("admission live check", () => {
     const t = build([answer("unknown", { queries: ["q1", "q2", "q3", "q4"] }), answer("unknown")]);
     await t.ask(request());
     const follow = t.calls.map((c) => c.query).filter((x) => /\(q\d\n\)/.test(x));
-    expect(follow.sort()).toEqual(["max((q1\n))", "max((q2\n))", "max((q3\n))", "min((q1\n))", "min((q2\n))", "min((q3\n))", "topk(5, (q1\n))", "topk(5, (q2\n))", "topk(5, (q3\n))"].concat(["bottomk(5, (q1\n))", "bottomk(5, (q2\n))", "bottomk(5, (q3\n))"]).sort());
+    expect(follow.sort()).toEqual(
+      ["max((q1\n))", "max((q2\n))", "max((q3\n))", "min((q1\n))", "min((q2\n))", "min((q3\n))", "topk(5, (q1\n))", "topk(5, (q2\n))", "topk(5, (q3\n))"]
+        .concat(["bottomk(5, (q1\n))", "bottomk(5, (q2\n))", "bottomk(5, (q3\n))"])
+        .sort(),
+    );
   });
 
   it("round 2 is skipped when every follow-up query fails (nodata)", async () => {
@@ -348,7 +377,9 @@ describe("admission live check", () => {
   });
 
   it("a hanging query does not hold the answer past the budget", async () => {
-    const t = build([answer("likely_real")], async (a, signal) => (/^(?:topk|bottomk)\(8/.test(a.query) ? new Promise((_, rej) => signal.addEventListener("abort", () => rej(new Error("x")))) : healthy(a, signal)));
+    const t = build([answer("likely_real")], async (a, signal) =>
+      /^(?:topk|bottomk)\(8/.test(a.query) ? new Promise((_, rej) => signal.addEventListener("abort", () => rej(new Error("x")))) : healthy(a, signal),
+    );
     const started = Date.now();
     const { evidence } = await t.ask(request());
     expect(Date.now() - started).toBeLessThan(2000);
@@ -398,7 +429,15 @@ describe("admission live check", () => {
         "up series per job, without the job filter: now node (3)",
       ].join("\n"),
     );
-    expect(r2).toBe([r1, "first assessment: unknown: Because.", 'follow-up query: up{job="x"}', "follow-up result now: 1 series; {job=node, instance=i1} 1", "follow-up result over the last 24 h: min 1, max 1"].join("\n"));
+    expect(r2).toBe(
+      [
+        r1,
+        "first assessment: unknown: Because.",
+        'follow-up query: up{job="x"}',
+        "follow-up result now: 1 series; {job=node, instance=i1} 1",
+        "follow-up result over the last 24 h: min 1, max 1",
+      ].join("\n"),
+    );
   });
 
   it("label values and replies are data: whitespace cannot start a new line, and only PrometheusRangeQuery runs the model's statements", async () => {
@@ -469,14 +508,20 @@ describe("admission live check", () => {
     const r = request();
     // The first group's own statements use up the limit.
     const first = r.groups[0]!;
-    r.groups = [{ ...first, labels: { cluster: "c1", a: "1", b: "2", c: "3" } }, { ...first, group_key: "g2", labels: { cluster: "c2", a: "1", b: "2", c: "3" } }];
+    r.groups = [
+      { ...first, labels: { cluster: "c1", a: "1", b: "2", c: "3" } },
+      { ...first, group_key: "g2", labels: { cluster: "c2", a: "1", b: "2", c: "3" } },
+    ];
     const { evidence } = await t.ask({ ...r, alert: { ...r.alert, promql: "m1 + m2 + m3" } });
     expect(evidence).toContain("model=skipped:limit");
     expect(t.seen.every((s) => !s.user.includes("query failed"))).toBe(true);
   });
 
   it("output budget: the larger of llm.outputTokens.admission and 1200 for round 1, 600 for round 2", async () => {
-    for (const [configured, want] of [[undefined, [1200, 600]], [3000, [3000, 3000]]] as const) {
+    for (const [configured, want] of [
+      [undefined, [1200, 600]],
+      [3000, [3000, 3000]],
+    ] as const) {
       const t = build([answer("unknown", { queries: ["q1"] }), answer("unknown")], healthy, live, configured);
       await t.ask(request());
       expect(t.limits).toEqual(want);
@@ -488,20 +533,38 @@ describe("admission live check", () => {
     const LAST = END - 54 * 3600;
     const val = (x: number) => String(x);
     /** The job label: `node` vanished at LAST; `shop-node` appeared then; `sibling` has been there for 6 days. */
-    const world = (o: { now?: [string, string][]; last?: string | null; first?: [string, number][]; alive?: boolean | "fail"; request?: never } = {}): Exec => async (a, signal) => {
-      const row = ([v, n]: [string, string]): [Record<string, string>, string] => [{ job: v }, n];
-      if (a.query.startsWith("topk(15, count by (job)")) return matrix(...(o.now ?? [["shop-node", "1"], ["sibling", "3"]]).map(row));
-      if (a.query.startsWith("count(up{")) {
-        if (o.alive === "fail") throw new Error("down");
-        return o.alive ? matrix([{}, "1"]) : matrix();
-      }
-      if (a.query.startsWith("topk(15, min by (job)")) return matrix(...(o.first ?? [["shop-node", LAST + 600], ["sibling", END - 6 * 86400]]).map(([v, t]) => row([v, val(t)])));
-      if (a.query.startsWith("max(max_over_time(timestamp(")) {
-        if (o.last === null) throw new Error("down");
-        return o.last === "never" ? matrix() : matrix([{}, o.last ?? val(LAST)]);
-      }
-      return healthy(a, signal);
-    };
+    const world =
+      (o: { now?: [string, string][]; last?: string | null; first?: [string, number][]; alive?: boolean | "fail"; request?: never } = {}): Exec =>
+      async (a, signal) => {
+        const row = ([v, n]: [string, string]): [Record<string, string>, string] => [{ job: v }, n];
+        if (a.query.startsWith("topk(15, count by (job)"))
+          return matrix(
+            ...(
+              o.now ?? [
+                ["shop-node", "1"],
+                ["sibling", "3"],
+              ]
+            ).map(row),
+          );
+        if (a.query.startsWith("count(up{")) {
+          if (o.alive === "fail") throw new Error("down");
+          return o.alive ? matrix([{}, "1"]) : matrix();
+        }
+        if (a.query.startsWith("topk(15, min by (job)"))
+          return matrix(
+            ...(
+              o.first ?? [
+                ["shop-node", LAST + 600],
+                ["sibling", END - 6 * 86400],
+              ]
+            ).map(([v, t]) => row([v, val(t)])),
+          );
+        if (a.query.startsWith("max(max_over_time(timestamp(")) {
+          if (o.last === null) throw new Error("down");
+          return o.last === "never" ? matrix() : matrix([{}, o.last ?? val(LAST)]);
+        }
+        return healthy(a, signal);
+      };
     const ask = async (replies: string[], exec: Exec) => {
       const t = build(replies.length === 1 ? [answer("unknown", { queries: ["q1"] }), replies[0]!] : replies, exec);
       return { t, ...(await t.ask(request())) };
@@ -516,7 +579,20 @@ describe("admission live check", () => {
 
     it("points out the candidates that end with the old name", async () => {
       const at = LAST + 600;
-      const w = world({ now: [["shop-node", "1"], ["nodes", "2"], ["shop/node", "1"], ["node-worker", "1"]], first: [["shop-node", at], ["nodes", at], ["shop/node", at], ["node-worker", at]] });
+      const w = world({
+        now: [
+          ["shop-node", "1"],
+          ["nodes", "2"],
+          ["shop/node", "1"],
+          ["node-worker", "1"],
+        ],
+        first: [
+          ["shop-node", at],
+          ["nodes", at],
+          ["shop/node", at],
+          ["node-worker", at],
+        ],
+      });
       const { t } = await ask([second(null)], w);
       expect(t.seen[0]!.user).toContain("values that appeared when it vanished: shop-node, nodes, shop/node, node-worker; of these, shop-node, shop/node end with the old name");
     });
@@ -558,7 +634,16 @@ describe("admission live check", () => {
     });
 
     it("an old value that still has series has no line and no candidates", async () => {
-      const { t, evidence } = await ask([second("renamed", "shop-node")], world({ now: [["node", "1"], ["shop-node", "1"]], alive: true }));
+      const { t, evidence } = await ask(
+        [second("renamed", "shop-node")],
+        world({
+          now: [
+            ["node", "1"],
+            ["shop-node", "1"],
+          ],
+          alive: true,
+        }),
+      );
       expect(t.seen[0]!.user).not.toContain("last seen");
       expect(evidence).toBe("model=unknown,round2=unverified");
     });
@@ -610,7 +695,10 @@ describe("admission live check", () => {
   });
 
   it("a rule with ~1000-character label sets still fits the output limit", async () => {
-    const fat = (n: number) => matrix(...Array.from({ length: n }, (_, i): [Record<string, string>, string] => [{ id: `/${"a".repeat(300)}${i}`, image: "i".repeat(300), name: "n".repeat(200), pod: `p${i}`, job: "node" }, "1"]));
+    const fat = (n: number) =>
+      matrix(
+        ...Array.from({ length: n }, (_, i): [Record<string, string>, string] => [{ id: `/${"a".repeat(300)}${i}`, image: "i".repeat(300), name: "n".repeat(200), pod: `p${i}`, job: "node" }, "1"]),
+      );
     const t = build([answer("unknown", { queries: ["q1"] }), answer("unknown")], async (a, s) => {
       const top = /^(?:topk|bottomk)\((\d+)/.exec(a.query);
       return top && !a.query.includes("count by") && !a.query.includes("min by") ? fat(Number(top[1])) : healthy(a, s);
@@ -624,7 +712,9 @@ describe("admission live check", () => {
     const t = build([answer("unknown", { queries: ["q1"] }), answer("unknown")], async (a, s) => {
       if (!a.query.includes("(q1\n)") || a.query.startsWith("m")) return healthy(a, s);
       const hi = a.query.startsWith("topk(5");
-      return a.query.startsWith("topk(5") || a.query.startsWith("bottomk(5") ? matrix(...(hi ? ["9", "8", "3", "2", "1"] : ["1", "2", "3", "4", "5"]).map((v): [Record<string, string>, string] => [{ n: v }, v])) : healthy(a, s);
+      return a.query.startsWith("topk(5") || a.query.startsWith("bottomk(5")
+        ? matrix(...(hi ? ["9", "8", "3", "2", "1"] : ["1", "2", "3", "4", "5"]).map((v): [Record<string, string>, string] => [{ n: v }, v]))
+        : healthy(a, s);
     });
     await t.ask(request());
     const line = t.seen[1]!.user.split("\n").find((l) => l.startsWith("follow-up result now"))!;

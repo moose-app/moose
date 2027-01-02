@@ -47,9 +47,7 @@ function git(env: Record<string, string>): Git {
         (err, stdout, stderr) => {
           if (!err) return resolve(stdout);
           const why =
-            (err as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
-              ? `output over ${o.maxBytes ?? LIST_BYTES} bytes`
-              : stderr.toString("utf8").trim().slice(0, 500) || err.message;
+            (err as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? `output over ${o.maxBytes ?? LIST_BYTES} bytes` : stderr.toString("utf8").trim().slice(0, 500) || err.message;
           const command = args[0] === "-C" ? args[2] : args[0];
           reject(Object.assign(new HarnessError("patch", `git ${command}: ${why}`), { exitCode: err.code }));
         },
@@ -206,7 +204,12 @@ export class BaseTree {
       const written: string[] = [];
       for (const name of tops) {
         const path = join(this.workspace, name);
-        if (await lstat(path).then(() => true, () => false)) {
+        if (
+          await lstat(path).then(
+            () => true,
+            () => false,
+          )
+        ) {
           written.push(name);
           await rm(path, { recursive: true, force: true });
         }

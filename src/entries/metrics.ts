@@ -29,15 +29,7 @@ const llmTokens = new Map<string, number>();
 const llmCostUsd = new Map<string, number>();
 
 /** Count one LLM call's tokens and, for a priced model, its cost, by model and gateway (labels as on the chat span). */
-export function recordLlmUsage(o: {
-  model: string;
-  gateway: string;
-  input?: number;
-  output?: number;
-  cacheRead?: number;
-  cacheWrite?: number;
-  costUsd?: number;
-}): void {
+export function recordLlmUsage(o: { model: string; gateway: string; input?: number; output?: number; cacheRead?: number; cacheWrite?: number; costUsd?: number }): void {
   const labels = `model="${labelValue(o.model)}",gateway="${labelValue(o.gateway)}"`;
   const kinds: [LlmTokenKind, number | undefined][] = [
     ["input", o.input],
